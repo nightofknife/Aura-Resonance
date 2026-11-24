@@ -7,6 +7,7 @@ import math
 import cv2
 import numpy as np
 
+from ._deep_dive_event_matching import find_selection_cards, score_option_text
 from ._deep_dive_match_cache import exact_roi_cache
 from ._deep_dive_option_priority import choose_event_option
 from ._deep_dive_template_paths import template_path
@@ -51,19 +52,7 @@ def heading_present(gray):
 
 
 def text_score(roi, name):
-    ref = template(name, True)
-    if roi.shape[0] < ref.shape[0] or roi.shape[1] < ref.shape[1]:
-        return None
-    r = cv2.matchTemplate(roi, ref, cv2.TM_CCOEFF_NORMED)
-    if not np.isfinite(r).all():
-        return None
-    _, ncc, _, (x,y) = cv2.minMaxLoc(r)
-    patch = roi[y:y+ref.shape[0],x:x+ref.shape[1]]
-    mae = np.abs(patch.astype(float)-ref.astype(float)).mean()
-    means = [a.mean(axis=(0,1)) for a in (patch,ref)]
-    chroma = [(m-m.mean())/max(m.mean(),1.) for m in means]
-    similarity = max(0.,1.-float(np.abs(chroma[0]-chroma[1]).sum()))
-    return .65*float(ncc)+.20*max(0.,1.-float(mae)/64.)+.15*similarity, [x+ref.shape[1]//2,y+12]
+    return score_option_text(roi, template(name, True))
 
 
 def event_options(bgr):
@@ -118,22 +107,7 @@ def event_options(bgr):
 
 
 def cards(gray):
-    found=[]
-    for name,selected in [('card_unselected',False),('card_selected',True)]:
-        ref=template(name)
-        response=cv2.matchTemplate(gray[470:575,90:1190],ref,cv2.TM_CCOEFF_NORMED)
-        if not np.isfinite(response).all():
-            return []
-        for _ in range(5):
-            _,score,_,(x,y)=cv2.minMaxLoc(response)
-            if score<.85:break
-            found.append({'point':[x+90+ref.shape[1]//2,y+470+ref.shape[0]//2-180],
-                          'selected':selected,'score':score})
-            response[max(0,y-40):y+41,max(0,x-90):x+91]=-1
-    unique=[]
-    for row in sorted(found,key=lambda r:-r['score']):
-        if all(abs(row['point'][0]-o['point'][0])>100 for o in unique):unique.append(row)
-    return sorted(unique,key=lambda r:r['point'][0])
+    return find_selection_cards(gray, template)
 
 
 def detect_event_page(rgb, *, read_choices=True):
