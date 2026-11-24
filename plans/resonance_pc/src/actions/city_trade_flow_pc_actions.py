@@ -58,8 +58,8 @@ from ._city_shop_entry import CityShopEntryError, probe_menu_template, valid_pro
 from .city_shop_navigation_pc_actions import enter_resolved_city_shop
 from .market_data_pc_actions import _market_request_options, resonance_pc_market_refresh
 from .purchase_book_pc_actions import resonance_pc_use_purchase_books
-from .rubbish_recycling_pc_actions import (
-    _execute_rubbish_recycling_from_city_panel,
+from ._rubbish_recycling_flow import (
+    execute_rubbish_recycling_from_city_panel as _execute_rubbish_recycling_from_city_panel,
     is_rubbish_recycling_arrival,
 )
 from ._sparkling_water_policy import validate_recovery_snapshot
