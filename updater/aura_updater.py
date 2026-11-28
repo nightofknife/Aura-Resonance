@@ -268,7 +268,7 @@ def download_asset(
     opener: Callable[..., Any] | None = None,
     timeout_sec: float = 60.0,
     max_bytes: int | None = None,
-    progress: Callable[[int], None] | None = None,
+    progress: Callable[[int, int | None], None] | None = None,
 ) -> str:
     destination = _filesystem_path(_resolve_path(destination))
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -281,6 +281,15 @@ def download_asset(
     request = _request(asset.url, accept="application/octet-stream")
     try:
         with _open_url(request, opener=opener, timeout_sec=timeout_sec) as response:
+            total = None
+            if progress is not None:
+                headers = getattr(response, "headers", {})
+                try:
+                    length = int(headers.get("Content-Length", 0))
+                except (TypeError, ValueError):
+                    length = 0
+                total = length if length > 0 else None
+                progress(0, total)
             with partial.open("wb") as handle:
                 while True:
                     chunk = response.read(1024 * 1024)
@@ -292,7 +301,9 @@ def download_asset(
                     digest.update(chunk)
                     handle.write(chunk)
                     if progress is not None:
-                        progress(size)
+                        progress(size, total)
+            if progress is not None and total is None and size:
+                progress(size, size)
         os.replace(partial, destination)
     except (Exception, KeyboardInterrupt):
         partial.unlink(missing_ok=True)
@@ -771,10 +782,11 @@ def _download_and_verify(
     *,
     opener: Callable[..., Any] | None,
     max_bytes: int = MAX_DOWNLOAD_BYTES,
-    progress: Callable[[int], None] | None = None,
 ) -> Path:
     LOG.info("phase=download asset=%s", asset.name)
-    actual = download_asset(asset, destination, opener=opener, max_bytes=max_bytes, progress=progress)
+    _write_console_line("正在从 GitHub 下载更新包……", "Downloading the update from GitHub...")
+    with _console_download_progress() as report:
+        actual = download_asset(asset, destination, opener=opener, max_bytes=max_bytes, progress=report)
     if actual.lower() != expected_checksum(checksums, asset):
         _filesystem_path(destination).unlink(missing_ok=True)
         raise AssetVerificationError(f"SHA-256 verification failed for {asset.name}")
@@ -817,23 +829,21 @@ def _download_from_mirror(
         try:
             with client.stream(release, offset=offset, on_wait=waiting, timeout=60) as (response, start):
                 downloaded = start
-                displayed = start * 100 // release.size
+                percent = start * 100 // release.size
                 if start:
-                    _write_console_line(f"正在从 VPS 续传 {release.tag}（{displayed}%）……",
-                                        f"Resuming {release.tag} from the VPS at {displayed}%...")
+                    _write_console_line(f"正在从 VPS 续传 {release.tag}（{percent}%）……",
+                                        f"Resuming {release.tag} from the VPS at {percent}%...")
                 else:
                     _write_console_line(f"正在从 VPS 下载 {release.tag}……",
                                         f"Downloading {release.tag} from the VPS...")
-                with partial.open("ab" if start else "wb") as handle:
+                with _console_download_progress() as report, partial.open("ab" if start else "wb") as handle:
+                    report(downloaded, release.size)
                     while downloaded < release.size:
                         chunk = response.read(min(1024 * 1024, release.size - downloaded))
                         if not chunk:
                             raise ConnectionError(f"VPS download ended at {downloaded}/{release.size} bytes")
                         downloaded += handle.write(chunk)
-                        percent = downloaded * 100 // release.size
-                        if percent >= displayed + 10 or percent == 100:
-                            displayed = percent
-                            _write_console_line(f"已下载 {percent}%", f"Downloaded {percent}%")
+                        report(downloaded, release.size)
         except NETWORK_ERRORS as exc:
             LOG.warning("phase=mirror_download_interrupted tag=%s attempt=%s received=%s size=%s reason=%s",
                         release.tag, attempt + 1, downloaded, release.size, type(exc).__name__)
@@ -977,6 +987,7 @@ def _perform_update_locked(
         assert release is not None
         main_asset = select_asset(release, f"-win-x64-{profile}.zip")
         main_archive = _download_and_verify(main_asset, work_root / main_asset.name, release.checksums, opener=opener)
+    _write_console_line("下载校验通过，正在解压更新包……", "Download verified. Extracting the update...")
     staged_root = extract_release_archive(
         main_archive,
         work_root / "staging",
@@ -984,6 +995,7 @@ def _perform_update_locked(
     )
     validate_staged_release(staged_root, tag=selected_tag, profile=profile)
     LOG.info("phase=staged tag=%s", selected_tag)
+    _write_console_line("正在安装更新……", "Installing the update...")
     terminate_installed_processes(root)
     install_staged_release(staged_root, root)
     if partial is not None:
@@ -1087,6 +1099,43 @@ def _write_console_line(message: str, ascii_fallback: str) -> None:
     except UnicodeEncodeError:
         sys.stdout.write(ascii_fallback + "\n")
     sys.stdout.flush()
+
+
+@contextmanager
+def _console_download_progress():
+    stream = sys.stdout
+    interactive = stream.isatty()
+    next_frame = 0.0
+    next_log_percent = 10
+    displayed = False
+
+    def report(received: int, total: int | None) -> None:
+        nonlocal next_frame, next_log_percent, displayed
+        now = time.monotonic()
+        if displayed and now < next_frame and (total is None or received < total):
+            return
+        next_frame = now + (0.2 if interactive else 3.0)
+        received_mib = received / (1024 * 1024)
+        if total is None:
+            line = f"Downloaded {received_mib:.1f} MiB"
+        else:
+            percent = min(100, received * 100 // total)
+            filled = percent * 24 // 100
+            bar = "#" * filled + "-" * (24 - filled)
+            line = f"[{bar}] {percent:3d}%  {received_mib:.1f} / {total / (1024 * 1024):.1f} MiB"
+            if percent >= next_log_percent:
+                LOG.info("phase=download_progress received=%s total=%s percent=%s", received, total, percent)
+                next_log_percent = (percent // 10 + 1) * 10
+        stream.write(f"\r{line}" if interactive else f"{line}\n")
+        stream.flush()
+        displayed = True
+
+    try:
+        yield report
+    finally:
+        if displayed and interactive:
+            stream.write("\n")
+            stream.flush()
 
 
 def _describe_error(error: BaseException) -> tuple[str, str]:

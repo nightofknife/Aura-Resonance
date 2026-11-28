@@ -122,6 +122,25 @@ def test_cpu_update_replaces_updater_and_preserves_user_files(tmp_path):
         assert (root / name).read_bytes() == b"user-content"
 
 
+@pytest.mark.parametrize("has_length", [True, False])
+def test_github_update_reports_download_progress(tmp_path, capsys, has_length):
+    root = make_release(tmp_path / "installed", "v1.9.9")
+    release_opener, _ = release_server(make_release(tmp_path / "source", "v1.9.10"))
+
+    def opener(request, **kwargs):
+        response = release_opener(request, **kwargs)
+        if has_length and request.full_url.endswith(".zip"):
+            response.headers = {"Content-Length": str(len(response.getvalue()))}
+        return response
+
+    assert updater.perform_update(root, opener=opener) is True
+    messages = capsys.readouterr().out
+    start = "[------------------------]   0%" if has_length else "Downloaded 0.0 MiB"
+    assert start in messages
+    assert "[########################] 100%" in messages
+    assert messages.index("100%") < messages.index("下载校验通过") < messages.index("正在安装更新")
+
+
 def test_completed_update_allows_relocated_installation_to_update(tmp_path):
     root = make_release(tmp_path / "installed", "v1.9.9")
     updater.install_staged_release(make_release(tmp_path / "first", "v1.9.10"), root)
@@ -212,6 +231,7 @@ def test_vps_queue_and_pinned_fallback(tmp_path, monkeypatch, capsys, condition)
     assert changed
     assert updater.load_installed_release(root) == (tag, "cpu")
     assert "前面还有 2 位" in messages and "前面还有 1 位" in messages
+    assert "[########################] 100%" in messages
     if condition in {"offline", "corrupt"}:
         assert [url for _, url in requests if not url.startswith(mirror)] == [
             base + "SHA256SUMS.txt", base + filename,
