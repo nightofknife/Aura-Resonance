@@ -442,6 +442,7 @@ def test_yaml_stages_and_termination_contract():
     assert stages['single']['params']['task_ref'].endswith(':consciousness_deep_dive_planned_run_pc')
     assert stages['single']['params']['inputs']=={
         'planning_time_budget_sec':0.35,
+        'strategy': "{{ state[inputs.session_key].strategy | default('encounter_then_inspiration') }}",
         'interval_policy': '{{ state[inputs.session_key].interval_policy | default({}) }}',
         'battle_retry_limit': '{{ state[inputs.session_key].battle_retry_limit | default(0) }}',
         'shop_policy': '{{ state[inputs.session_key].shop_policy | default({}) }}',
@@ -500,7 +501,7 @@ def test_full_outer_dag_stops_at_finite_count_or_blocked_cycle(count, record_fai
     root=Path(__file__).resolve().parents[2]
     tasks=yaml.safe_load((root/'plans/resonance_pc/tasks/consciousness_deep_dive_loop_pc.yaml').read_text(encoding='utf8'))
     async def run():
-        store=Store();calls=[];entry_inputs=[]
+        store=Store();calls=[];entry_inputs=[];single_strategies=[]
         async def run_task(key,inputs):
             engine=ExecutionEngine(SimpleNamespace(services={'state_store':store},debug_mode=False),None)
             async def execute(node,ctx):
@@ -510,7 +511,8 @@ def test_full_outer_dag_stops_at_finite_count_or_blocked_cycle(count, record_fai
                 if name.endswith('loop_initialize'):
                     await store.set('test',dict(seed(params['loop_count']),
                         count_failed_runs=params['count_failed_runs'],
-                        dive_depth=params['dive_depth'], opening_strategy=params['opening_strategy']))
+                        dive_depth=params['dive_depth'], opening_strategy=params['opening_strategy'],
+                        strategy=params['strategy']))
                     return {'session_key':'test','status':'running'}
                 if name=='aura.run_task':
                     ref=params['task_ref']
@@ -519,6 +521,8 @@ def test_full_outer_dag_stops_at_finite_count_or_blocked_cycle(count, record_fai
                     stage='cleanup' if 'cleanup' in ref else 'single' if 'planned_run' in ref else 'entry'
                     if stage == 'entry':
                         entry_inputs.append(params['inputs'])
+                    if stage == 'single':
+                        single_strategies.append(params['inputs']['strategy'])
                     calls.append(stage)
                     return child(stage, not (count == 0 and stage == 'cleanup' and len(entry_inputs) == attempts),
                                  outcome='failure' if len(entry_inputs) == 1 else 'victory')
@@ -529,13 +533,14 @@ def test_full_outer_dag_stops_at_finite_count_or_blocked_cycle(count, record_fai
             return await engine.run(tasks[key],key,ExecutionContext(inputs=inputs))
         context=await run_task('consciousness_deep_dive_loop_pc',
                                {'loop_count':count,'count_failed_runs':record_failures,
-                                'dive_depth':7,'opening_strategy':'revival'})
+                                'dive_depth':7,'opening_strategy':'revival','strategy':'score'})
         result=context.data['nodes']['finish']['output']
         assert result['status'] == ('completed' if count else 'blocked')
         assert result['completed_runs'] == 2
         assert result['count_failed_runs'] is record_failures
         assert calls==['entry','single','cleanup']*attempts
         assert entry_inputs==[{'dive_depth':7,'opening_strategy':'revival'}]*attempts
+        assert single_strategies==['score']*attempts
         assert len(context.data['nodes']['cycles']['output'])==1
         assert await store.get('test') is None
     asyncio.run(run())

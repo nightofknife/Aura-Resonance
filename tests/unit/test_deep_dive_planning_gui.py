@@ -117,21 +117,23 @@ def test_planned_run_uses_its_safety_limit_and_consumes_progress_snapshot(window
     window._settings.set_value("game/use_input_bridge", True)
     panel = window.small_tasks_page.consciousness_deep_dive_panel
     panel.planned_run_safety_limit_spin.setValue(19)
+    panel.run_strategy_combo.setCurrentIndex(panel.run_strategy_combo.findData("speedrun"))
     calls = []
     window.requestRunPcTask.connect(lambda *args: calls.append(args))
     panel.planned_run_button.click()
     assert calls[0][0] == PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF
-    assert calls[0][1] == {"safety_round_limit": 19, "interval_policy": panel.interval_settings.policy(),
+    assert calls[0][1] == {"strategy": "speedrun", "safety_round_limit": 19,
+                            "interval_policy": panel.interval_settings.policy(),
                             "battle_retry_limit": 0, "shop_policy": panel.shop_settings.policy(),
                             "event_option_policy": []}
     assert calls[0][3] == 0.0
     window._active_game_name = PC_GAME_NAME
     window._on_run_updated({"user_data": {"deep_dive_planned_run": {
         "schema": "resonance_pc.deep_dive_planned_run.v1", "phase": "scan_turn",
-        "strategy": "encounter_then_inspiration",
+        "strategy": "speedrun",
         "scan_progress": {"view_index": 2}, "turns_completed": 3}}})
     assert "视角 2/4" in panel.status_label.text()
-    assert "奇点相遇概率优先" in panel.summary_label.text()
+    assert "速通" in panel.summary_label.text()
     assert "已完成回合：3" in panel.summary_label.text()
 
 

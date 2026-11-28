@@ -8,6 +8,8 @@ import math
 from numbers import Integral, Real
 import time
 
+from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, RUN_STRATEGY_LABELS
+
 from ._deep_dive_chase_planner import plan_chase
 from ._deep_dive_inspiration_planner import (
     MAX_FREE_INSPIRATIONS, PlanningBudgetExceeded, PlanningCancelled, plan_inspiration,
@@ -21,7 +23,6 @@ from ._deep_dive_target_readiness import is_targets_layout, required_cells, targ
 from ._deep_dive_realtime_planner import REALTIME_BUDGET_SEC, solve_realtime
 
 SCHEMA = "resonance_pc.deep_dive_plan.v1"
-ENCOUNTER_THEN_INSPIRATION = "encounter_then_inspiration"
 STRATEGIES = ("chase", "inspiration", ENCOUNTER_THEN_INSPIRATION)
 
 
@@ -266,8 +267,9 @@ def plan_current_state(layout: dict, strategy: str = "chase", rounds_remaining: 
     """
     clock = time.perf_counter if realtime else time.monotonic
     started = clock()
-    if strategy not in STRATEGIES:
-        raise ValueError(f"strategy must be one of {', '.join(STRATEGIES)}")
+    strategies = tuple(RUN_STRATEGY_LABELS) if realtime else STRATEGIES
+    if strategy not in strategies:
+        raise ValueError(f"strategy must be one of {', '.join(strategies)}")
     rounds = _integer(rounds_remaining, "rounds_remaining", 0, None if realtime else 30)
     moves = _integer(moves_left, "moves_left", 0)
     rotations = _integer(rotations_left, "rotations_left", 0)
@@ -277,8 +279,6 @@ def plan_current_state(layout: dict, strategy: str = "chase", rounds_remaining: 
         raise ValueError("time_budget_sec must be positive and finite")
     if chase_objective not in ("min_expected_encounter_turns", "max_deadline_encounter_probability"):
         raise ValueError("Unsupported chase objective")
-    if realtime and strategy != ENCOUNTER_THEN_INSPIRATION:
-        raise ValueError("The realtime planner requires encounter_then_inspiration")
     if not realtime and max(moves, rotations) > 1:
         raise ValueError("Extra action quotas require realtime planning")
     budget = min(float(time_budget_sec), REALTIME_BUDGET_SEC) if realtime else float(time_budget_sec)
@@ -340,7 +340,8 @@ def plan_current_state(layout: dict, strategy: str = "chase", rounds_remaining: 
                         reward_round_limit = 8 if move_distance == 1 else 5
                     else:
                         reward_round_limit = 6 if move_distance == 1 else 0
-                if (budget >= .2 and rounds <= reward_round_limit and move_distance <= 2
+                if (strategy == ENCOUNTER_THEN_INSPIRATION and budget >= .2
+                        and rounds <= reward_round_limit and move_distance <= 2
                         and max(moves, rotations) <= 1 and future_distance == move_distance
                         and future_quotas == enemy_quotas == (1, 1) and get_native_solver() is not None):
                     reward_deadline = started + min(.175, budget * .55)
@@ -363,7 +364,7 @@ def plan_current_state(layout: dict, strategy: str = "chase", rounds_remaining: 
                 if calculated is None:
                     calculated = solve_realtime(
                         player, boss, inspirations, rounds, moves, rotations, collected,
-                        size=cube_size, move_distance=move_distance, future_distance=future_distance,
+                        strategy=strategy, size=cube_size, move_distance=move_distance, future_distance=future_distance,
                         future_quotas=future_quotas, enemy_quotas=enemy_quotas,
                         finish_by=started + min(.240, budget * .84), checkpoint=checkpoint,
                     )
@@ -400,7 +401,7 @@ def plan_current_state(layout: dict, strategy: str = "chase", rounds_remaining: 
             checkpoint()
             result["success"] = result.get("status") == "solved"
             probability = result.get("metrics", {}).get("deadline_encounter_probability")
-            if result["success"] and probability == 0 and strategy != ENCOUNTER_THEN_INSPIRATION:
+            if result["success"] and probability == 0 and not realtime and strategy != ENCOUNTER_THEN_INSPIRATION:
                 result.update(status="blocked", success=False,
                               reason="selected_policy_cannot_encounter_within_turn_budget")
     except PlanningCancelled:

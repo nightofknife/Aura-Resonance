@@ -28,6 +28,7 @@ from packages.resonance_shared.deep_dive_interval import (
 )
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
+from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 
 from ._deep_dive_planned_run_vision import (
@@ -37,7 +38,7 @@ from .consciousness_deep_dive_scan_pc_actions import reset_layout_view
 from ._deep_dive_native_layout import NODE_INFO, layout_from_board, native_cell_for_slot
 from ._deep_dive_native_choices import is_formation_page, observe_choice
 from ._deep_dive_scan_budget import normalize_scan_route, resolve_scan_budget, post_scan_recognition_budget
-from ._deep_dive_movement_planner import ENCOUNTER_THEN_INSPIRATION, STRATEGIES, plan_current_state
+from ._deep_dive_movement_planner import plan_current_state
 from ._deep_dive_realtime_planner import REALTIME_BUDGET_SEC
 from ._deep_dive_target_readiness import targets_readiness, check_required_cells
 from ._deep_dive_required_cell_reader import read_required_cells, promote_read_reference
@@ -617,8 +618,7 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
                                           scan_route: str = 'cells', interval_policy: dict | None = None,
                                           battle_retry_limit: int = 0, shop_policy: dict | None = None,
                                           event_option_policy: list | None = None, context=None):
-    if strategy not in STRATEGIES:
-        raise ValueError('Unknown planning strategy')
+    strategy = normalize_run_strategy(strategy)
     if isinstance(safety_round_limit, bool) or not isinstance(safety_round_limit, Integral) or not 1 <= safety_round_limit <= 100:
         raise ValueError('safety_round_limit must be an integer from 1 to 100')
     scan_route = normalize_scan_route(scan_route)
@@ -639,7 +639,7 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
     run_cid = context.data.get('cid') if context is not None else current_cid()
     state = dict(schema=SCHEMA, session_key=key, cid=str(run_cid or ''), sequence=0,
                  parent_cid=str(context.data.get('parent_cid') or '') if context is not None else '',
-                 strategy=ENCOUNTER_THEN_INSPIRATION, safety_round_limit=int(safety_round_limit),
+                 strategy=strategy, safety_round_limit=int(safety_round_limit),
                  scan_route=scan_route, scan_time_budget_sec=scan_budget, interval_policy=interval_policy,
                  battle_retry_limit=battle_retry_limit, shop_policy=shop_policy, event_option_policy=preferences,
                  planning_time_budget_sec=min(float(planning_time_budget_sec), REALTIME_BUDGET_SEC),
@@ -1063,7 +1063,7 @@ async def _plan(state, state_store, event_bus):
                  collected_count=state['collected_count'], move_distance=layout.get('move_distance', 1))
     layout['planning_state'] = quota
     state['input_owner'] = None
-    state['strategy'] = ENCOUNTER_THEN_INSPIRATION
+    state['strategy'] = normalize_run_strategy(state.get('strategy', ENCOUNTER_THEN_INSPIRATION))
     await _save(state, state_store, event_bus)
     cancellation = threading.Event()
     def cancel():

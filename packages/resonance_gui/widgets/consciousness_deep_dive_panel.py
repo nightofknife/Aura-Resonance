@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from packages.resonance_shared.deep_dive_run_strategy import RUN_STRATEGY_LABELS
+
 from .deep_dive_event_settings import DeepDiveEventSettings
 from .deep_dive_interval_settings import DeepDiveIntervalSettings
 from .deep_dive_shop_settings import DeepDiveShopSettings
@@ -123,6 +125,12 @@ class ConsciousnessDeepDivePanel(QWidget):
                 self.opening_strategy_combo.addItem(label, strategy)
             loop_form.addRow("开局策略", self.opening_strategy_combo)
 
+            self.run_strategy_combo = QComboBox(self)
+            for strategy, label in RUN_STRATEGY_LABELS.items():
+                self.run_strategy_combo.addItem(label, strategy)
+            self.run_strategy_combo.setToolTip("适用于完整循环和关卡内自动运行。刷分尽量多走回合，速通尽早追上奇点。")
+            loop_form.addRow("运行策略", self.run_strategy_combo)
+
             self.loop_count_spin = QSpinBox(self)
             self.loop_count_spin.setRange(0, 2147483647)
             self.loop_count_spin.setValue(1)
@@ -155,7 +163,7 @@ class ConsciousnessDeepDivePanel(QWidget):
             layout.addLayout(loop_form)
 
             planned_run_note = QLabel(
-                "从玩家棋盘或位面间隙开始，每回合读取最新棋盘。优先提高期限内遇到奇点的概率，概率相同时尽量多拿灵感。"
+                "从玩家棋盘或位面间隙开始，按所选运行策略读取棋盘并规划。"
                 "队员不足五人且无法补位时进入结算。关卡内运行会保留结算画面。", self
             )
             planned_run_note.setWordWrap(True)
@@ -293,6 +301,7 @@ class ConsciousnessDeepDivePanel(QWidget):
         if self._runner_busy or self._task_running:
             return
         self.runPlannedRunRequested.emit({
+            "strategy": self.run_strategy_combo.currentData(),
             "safety_round_limit": self.planned_run_safety_limit_spin.value(),
             "interval_policy": self.interval_settings.policy(),
             "shop_policy": self.shop_settings.policy(),
@@ -351,10 +360,7 @@ class ConsciousnessDeepDivePanel(QWidget):
 
     def _render_planned_run_snapshot(self) -> None:
         payload = self._planned_run_snapshot
-        strategy = {"encounter_then_inspiration": "奇点相遇概率优先", "chase": "只追奇点",
-                    "inspiration": "灵感收益优先"}.get(
-            str(payload.get("strategy") or ""), ""
-        )
+        strategy = RUN_STRATEGY_LABELS.get(str(payload.get("strategy") or ""), "")
         summary = [f"运行策略：{strategy}"] if strategy else []
         for key, label in (("plane_index", "当前位面"), ("turns_completed", "已完成回合"),
                            ("rounds_remaining", "剩余回合")):
@@ -541,6 +547,7 @@ class ConsciousnessDeepDivePanel(QWidget):
             "count_failed_runs": self.count_failed_runs_check.isChecked(),
             "dive_depth": self.dive_depth_combo.currentData(),
             "opening_strategy": self.opening_strategy_combo.currentData(),
+            "strategy": self.run_strategy_combo.currentData(),
             "interval_policy": self.interval_settings.policy(),
             "shop_policy": self.shop_settings.policy(),
             "event_option_policy": self.event_settings.policy(),
@@ -567,6 +574,7 @@ class ConsciousnessDeepDivePanel(QWidget):
         count = payload.get("loop_count", self._loop_inputs.get("loop_count"))
         depth = payload.get("dive_depth", self._loop_inputs.get("dive_depth"))
         strategy = payload.get("opening_strategy", self._loop_inputs.get("opening_strategy"))
+        run_strategy = payload.get("strategy", self._loop_inputs.get("strategy"))
         summary = [f"已计入 {completed} 局"]
         if count is not None:
             summary.append("持续循环" if count == 0 else f"目标 {count} 局")
@@ -574,6 +582,8 @@ class ConsciousnessDeepDivePanel(QWidget):
             summary.append(f"深度{_DIVE_DEPTH_LABELS[depth]}")
         if strategy in _OPENING_STRATEGY_LABELS:
             summary.append(_OPENING_STRATEGY_LABELS[strategy])
+        if run_strategy in RUN_STRATEGY_LABELS:
+            summary.append(RUN_STRATEGY_LABELS[run_strategy])
         return summary
 
     def apply_loop_progress(self, event: Mapping[str, Any]) -> None:
@@ -621,7 +631,7 @@ class ConsciousnessDeepDivePanel(QWidget):
 
     def _sync_controls(self) -> None:
         idle = not self._runner_busy and not self._task_running
-        for name in ("loop_button", "loop_count_spin", "dive_depth_combo", "opening_strategy_combo",
+        for name in ("loop_button", "loop_count_spin", "dive_depth_combo", "opening_strategy_combo", "run_strategy_combo",
                      "count_failed_runs_check", "battle_retry_limit_spin",
                      "planned_run_button",
                      "planned_run_safety_limit_spin",
