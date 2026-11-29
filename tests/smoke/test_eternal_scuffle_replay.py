@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ast
+from contextlib import closing
 import json
 import re
+import sqlite3
 import time
 from pathlib import Path
 
@@ -84,7 +86,7 @@ def build_replay_project(tmp_path, *, missing_finish=False, missing_returns=Fals
     return base
 
 
-def assert_existing_logger_only(base, *, expected_kind):
+def assert_existing_logger_only(base, *, expected_kind, root_cid):
     """No Scuffle journal/diagnostic artifacts; details reach real framework log."""
     from packages.aura_core.observability.logging import coordinator
 
@@ -96,6 +98,22 @@ def assert_existing_logger_only(base, *, expected_kind):
     assert len(logs) == 1, "Each replay launch must write exactly one unified session log"
     assert str(logs[0]) == coordinator.get_current_log_path()
     text = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in logs)
+    task_lines = [line for line in text.splitlines() if "[TaskRun] " in line and f" root:{root_cid} " in line]
+    with closing(sqlite3.connect(base / "logs/runs/run_store.sqlite3")) as db:
+        runs = db.execute("SELECT cid, parent_cid, status FROM runs").fetchall()
+        assert len(runs) > 1
+        for cid, parent, status in runs:
+            boundary = [line for line in task_lines if f"[cid:{cid}]" in line]
+            assert len(boundary) == 2
+            started, finished = boundary
+            assert "phase=started" in started and f" parent={parent or '-'} " in started
+            if parent is not None:
+                assert " caller_node=- " not in started
+            assert f" status={status} nodes=" in finished
+            recorded_nodes = dict(pair.split("=") for pair in finished.split(" nodes=")[1].split())
+            assert recorded_nodes == dict(db.execute(
+                "SELECT node_id, status FROM node_terminal_events WHERE cid=?", (cid,),
+            ))
     rows = [json.loads(line.split("[EternalScuffle] ", 1)[1])
             for line in text.splitlines() if "[EternalScuffle] " in line]
     assert rows, "Scuffle details did not reach the existing logger"
@@ -146,7 +164,7 @@ def test_real_scuffle_graph_two_round_replay(tmp_path, monkeypatch, subprocess):
         assert sequences == sorted(set(sequences))
         assert progress[-1]["stage"] == progress[-1]["status"] == "completed"
         runner.close()  # Join the worker and its logging flush before reading the host file.
-        rows = assert_existing_logger_only(base, expected_kind="round_completed")
+        rows = assert_existing_logger_only(base, expected_kind="round_completed", root_cid=result["dispatch"]["cid"])
         assert any(row.get("type") == "equipment_assigned" for row in rows)
         completed = [row for row in rows if row.get("type") == "run_completed"]
         assert len(completed) == 1
@@ -172,7 +190,7 @@ def test_real_scuffle_graph_failure_stops_before_next_coin(tmp_path, monkeypatch
         assert "summary" not in audit
         assert len([c for c in audit["clicks"] if c["scene"] == "role_select"]) == 1
         assert len([c for c in audit["clicks"] if c["scene"] == "initial_equipment"]) == 1
-        assert_existing_logger_only(base, expected_kind="failure")
+        assert_existing_logger_only(base, expected_kind="failure", root_cid=result["dispatch"]["cid"])
     finally:
         runner.close()
 
@@ -204,7 +222,7 @@ def test_real_scuffle_subprocess_cancellation_stops_next_choice_and_coin(tmp_pat
         after = json.loads((base / "replay_audit.json").read_text(encoding="utf-8"))
         assert after["clicks"] == audit["clicks"]
         runner.close()
-        rows = assert_existing_logger_only(base, expected_kind="cancelled")
+        rows = assert_existing_logger_only(base, expected_kind="cancelled", root_cid=dispatch["cid"])
         assert any("state" in row and "observation" in row and "last_target" in row for row in rows)
     finally:
         runner.close()

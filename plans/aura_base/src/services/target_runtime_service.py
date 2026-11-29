@@ -306,7 +306,7 @@ class TargetRuntimeService:
         resolved = self._resolve_runtime_config()
         session = self._get_or_create_session(resolved=resolved)
         if method_name in _INPUT_METHODS:
-            log_event("input.target", method=method_name, **self._trace_runtime)
+            log_event("input.target", debug_only=True, method=method_name, **self._trace_runtime)
         last_error: TargetRuntimeError | None = None
         try:
             with target_operation_guard(self):

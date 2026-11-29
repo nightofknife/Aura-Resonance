@@ -17,7 +17,7 @@ import win32process
 
 from packages.aura_core.api import service_info
 from packages.aura_core.context.plan import current_plan_name
-from packages.aura_core.observability.logging.core_logger import current_cid, logger
+from packages.aura_core.observability.logging.core_logger import current_cid
 from packages.aura_core.observability.runtime_trace import (
     activity, current_root_cid, log_event, update_runtime, register_diagnostic_provider, tracked_to_thread,
 )
@@ -76,7 +76,7 @@ class ResonancePcInputBridgeService:
         self._identity = None
         self._needs_hello = True
         self._capabilities = {}
-        self._deep_dive_trace = os.environ.get("AURA_DEEP_DIVE_EVENT_TRACE", "1") == "1"
+        self._deep_dive_trace = os.environ.get("AURA_DEEP_DIVE_EVENT_TRACE") == "1"
         self._deep_dive_trace_state = None
         self._trace_mode = None
         self._trace_cids = set()
@@ -212,7 +212,7 @@ class ResonancePcInputBridgeService:
         if not pid:
             return {"state": "no_target"}
         try:
-            status = BridgeClient(pid).request("status", timeout=0.5).get("result") or {}
+            status = BridgeClient(pid, record_requests=False).request("status", timeout=0.5).get("result") or {}
         except TargetRuntimeError as exc:
             state = "unavailable" if exc.code == "input_bridge_unavailable" else "unknown"
             return {"state": state}
@@ -299,19 +299,19 @@ class ResonancePcInputBridgeService:
             self._session_root_cid = root_cid
             client = BridgeClient(pid)
             try:
-                reply = hello(client)
-            except TargetRuntimeError as exc:
-                if client.uncertain:
-                    self._client = client
-                if exc.code != "input_bridge_unavailable":
-                    raise
-                self._load(pid)
                 try:
-                    reply = hello(client, wait_for_pipe=True)
-                except TargetRuntimeError:
+                    reply = hello(client)
+                except TargetRuntimeError as exc:
                     if client.uncertain:
                         self._client = client
-                    raise
+                    if exc.code != "input_bridge_unavailable":
+                        raise
+                    self._load(pid)
+                    reply = hello(client, wait_for_pipe=True)
+            finally:
+                if client.uncertain:
+                    self._client = client
+                client.flush_request_log()
             self._client = client
             self._accept(reply)
             self._session_generation += 1
@@ -345,7 +345,7 @@ class ResonancePcInputBridgeService:
                       if key in {"x", "y", "to_x", "to_y", "button", "clicks", "interval", "post_delay",
                                  "duration", "hold", "stop_inertia", "signed_detents"}}
         with target_operation_guard(self.target_runtime, cleanup=op == "button_up"), activity(
-                "input", op, backend="bridge", parameters=parameters, target=self._identity):
+                "input", op, log_lifecycle=False, backend="bridge", parameters=parameters, target=self._identity):
             return self._execute_request(op, args, capability, endpoint, timeout, complete)
 
     def _execute_request(self, op, args, capability, endpoint, timeout, complete):
@@ -432,7 +432,7 @@ class ResonancePcInputBridgeService:
     def _read_deep_dive_choice(self, formation_policy, *, include_screen, observe_event=False):
         if not self.enabled:
             raise TargetRuntimeError("input_bridge_required", "识海深潜选项需要桥接输入器。")
-        with target_operation_guard(self.target_runtime), activity("data", "bridge.deep_dive_choice"), self._lock:
+        with target_operation_guard(self.target_runtime), activity("data", "bridge.deep_dive_choice", log_lifecycle=False), self._lock:
             self._ready()
             if not self._capabilities.get("deep_dive_choices"):
                 raise TargetRuntimeError("deep_dive_choice_unsupported", "当前桥接宿主未提供识海深潜选项。")
@@ -454,8 +454,9 @@ class ResonancePcInputBridgeService:
                 trace["choice_kind"] = snapshot.get("kind")
                 trace["choice_status"] = snapshot.get("status")
                 trace["choice_wait_reason"] = snapshot.get("wait_reason")
-                if self._deep_dive_trace and (records or trace != self._deep_dive_trace_state):
-                    log_event("deep_dive.event_trace", snapshot=trace, records=records)
+                if records or trace != self._deep_dive_trace_state:
+                    # The RPC receipt already carries the sampled protocols. Keep this view for failure diagnostics.
+                    log_event("deep_dive.event_trace", detail=True, snapshot=trace, records=records)
                 self._deep_dive_trace_state = trace
         if (not isinstance(snapshot, dict) or snapshot.get("schema") != "resonance_pc.deep_dive_choice.v1"
                 or snapshot.get("kind") not in {"none", "options", "cards", "replacement",
@@ -493,15 +494,13 @@ class ResonancePcInputBridgeService:
                           "rotation_previewed", "submitted", "preview_changed",
                           "unsupported_move_options"}:
             raise TargetRuntimeError("deep_dive_action_invalid", "桥接器返回了无效的识海深潜操作状态。")
-        if status == "waiting" and result.get("waiting_reason"):
-            logger.debug("Deep Dive native action %s waiting: %s", command, result["waiting_reason"])
         return status
 
     def _read_deep_dive(self, kind):
         if not self.enabled:
             raise TargetRuntimeError("input_bridge_required", "请启用桥接输入器后读取识海深潜棋盘。")
         capability = f"deep_dive_{kind}"
-        with target_operation_guard(self.target_runtime), activity("data", f"bridge.{capability}"), self._lock:
+        with target_operation_guard(self.target_runtime), activity("data", f"bridge.{capability}", log_lifecycle=False), self._lock:
             self._ready()
             if not self._capabilities.get(capability):
                 raise TargetRuntimeError("deep_dive_board_unsupported", "当前桥接宿主未提供识海深潜棋盘读取。")
@@ -633,15 +632,17 @@ class ResonancePcInputBridgeService:
         self._execute("scroll", {"signed_detents": signed}, "scroll")
 
     def release_all(self):
-        with activity("input", "release_all", backend="bridge"), self._lock:
+        with activity("input", "release_all", log_lifecycle=False, backend="bridge"), self._lock:
+            had_held_buttons = bool(self._held)
             if self._client:
                 self._accept(self._client.request("release_all", viewport=self._viewport))
                 self._held.clear()
-            log_event("input.release_result", backend="bridge", success=not self._held,
-                      remaining_mouse_buttons=sorted(self._held))
+            if self._client or self._held:
+                log_event("input.release_result", backend="bridge", detail=not had_held_buttons, success=not self._held,
+                          remaining_mouse_buttons=sorted(self._held))
 
     def cancel_input(self):
-        with activity("input", "cancel_input", backend="bridge"):
+        with activity("input", "cancel_input", log_lifecycle=False, backend="bridge"):
             return self._cancel_input()
 
     def _cancel_input(self):
@@ -651,8 +652,11 @@ class ResonancePcInputBridgeService:
         if client:
             self._accept(client.request("cancel", viewport=self._viewport))
             client.uncertain = False
+        had_held_buttons = bool(self._held)
         self._held.clear()
-        log_event("input.release_result", backend="bridge", success=True, remaining_mouse_buttons=[])
+        if client or had_held_buttons:
+            log_event("input.release_result", backend="bridge", detail=not had_held_buttons,
+                      success=True, remaining_mouse_buttons=[])
 
     async def run_async(self, function, *args, **kwargs):
         # Shield keeps the worker alive until native cancellation and cleanup complete.
@@ -688,7 +692,7 @@ class ResonancePcInputBridgeService:
                 self.close()
 
     def close(self, *, unload=False):
-        with activity("input", "close", backend="bridge"), self._lock:
+        with activity("input", "close", log_lifecycle=False, backend="bridge"), self._lock:
             client = self._client
             stream = self._frame_stream
             if stream is not None:

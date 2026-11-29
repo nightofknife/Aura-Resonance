@@ -61,7 +61,9 @@ def select(scene, **kwargs):
     )
 
 
-def test_long_native_route_finishes_entire_blind_batch_before_first_capture(scene):
+def test_long_native_route_finishes_entire_blind_batch_before_first_capture(scene, monkeypatch):
+    info = []
+    monkeypatch.setattr(travel.logger, "info", lambda fmt, *args: info.append(fmt % args))
     scene.frames = [[label("栖羽站", 650, 405)]]
     result = select(scene)
 
@@ -74,6 +76,24 @@ def test_long_native_route_finishes_entire_blind_batch_before_first_capture(scen
     assert result["mode"] == "native_coarse"
     assert result["screen_scale"] == pytest.approx(2 / 3)
     assert result["total_drag_count"] == 4 and result["ocr_count"] == 1
+    assert [record["step"] for record in result["attempt_trace"]] == [1, 2, 3, 4]
+    assert [line.split()[0] for line in info] == ["[IntercityNativeBatch]", "[IntercitySelectHit]"]
+
+
+def test_bridge_drag_failure_retains_ordered_successes(scene):
+    error = travel.TargetRuntimeError("bridge_input_failed", "drag rejected", {"command": "drag"})
+
+    def fail_on_second_drag():
+        if len(scene.drags) == 2:
+            raise error
+
+    scene.on_drag = fail_on_second_drag
+    with pytest.raises(travel.TargetRuntimeError) as exc:
+        select(scene)
+
+    assert exc.value is error
+    assert error.detail["command"] == "drag" and error.detail["map_phase"] == "coarse"
+    assert [record["step"] for record in error.detail["attempt_trace"]] == [1]
 
 
 def test_correction_uses_observed_anchor_then_reobserves_target_before_click(scene):

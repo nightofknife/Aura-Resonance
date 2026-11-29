@@ -38,7 +38,7 @@ def test_png_does_not_create_unowned_session(monkeypatch, tmp_path):
 
 def test_diagnostic_replays_every_buffered_event_with_shared_identity(owned_session, monkeypatch):
     records = []
-    monkeypatch.setattr(runtime_trace.logger, "info", lambda fmt, *args: records.append((fmt, args)))
+    monkeypatch.setattr(runtime_trace.logger, "info", lambda fmt, *args, **kw: records.append((fmt, args)))
     monkeypatch.setattr(runtime_trace, "_providers", {})
     events = [{"event": "capture", "index": index} for index in range(256)]
     ref = runtime_trace._write_diagnostic({"cid": "task-cid", "reason": "test", "events": events})

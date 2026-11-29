@@ -45,6 +45,54 @@ def _subscriber(descriptor, ready, finished):
     logs.close_session()
 
 
+def _verbosity_worker(descriptor):
+    # The running session owns verbosity even if a worker has different local settings.
+    os.environ["AURA_LOG_LEVEL"] = "INFO" if descriptor["debug_logging"] else "DEBUG"
+    logs.attach_session(descriptor, role="verbosity-worker")
+    logger.debug("WORKER_DEBUG_MARKER")
+    logger.warning("WORKER_WARNING_MARKER")
+    logs.close_session()
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_session_verbosity_covers_bootstrap_worker_and_resume(tmp_path, monkeypatch, verbose):
+    from packages.aura_core.observability import runtime_trace
+    from packages.aura_core.observability.logging.core_logger import BootstrapHandler
+
+    logs.close_session()
+    monkeypatch.delenv("AURA_LOG_LEVEL", raising=False)
+    if verbose:
+        monkeypatch.setenv("AURA_LOG_LEVEL", "debug")
+    bootstrap = BootstrapHandler()
+    logger.logger.addHandler(bootstrap)
+    try:
+        logger.debug("STARTUP_DEBUG_MARKER")
+        descriptor = logs.start_session(tmp_path, descriptor={})
+        with runtime_trace.activity("worker", "successful_sample"):
+            pass
+        child = multiprocessing.get_context("spawn").Process(target=_verbosity_worker, args=(descriptor,))
+        child.start()
+        child.join(15)
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+        assert child.exitcode == 0
+        resume = logs.make_resume_descriptor()
+        logs.close_session()
+        monkeypatch.setenv("AURA_LOG_LEVEL", "INFO" if verbose else "DEBUG")
+        logs.start_session(tmp_path, descriptor=resume)
+        logging.getLogger("Vendor").debug("RESUME_DEBUG_MARKER")
+        assert logs.flush()
+        output = Path(resume["log_path"]).read_text(encoding="utf-8")
+        for marker in ["STARTUP_DEBUG_MARKER", "WORKER_DEBUG_MARKER", "RESUME_DEBUG_MARKER",
+                       "activity.queued", "activity.started", "activity.finished"]:
+            assert (marker in output) == verbose, marker
+        assert "WORKER_WARNING_MARKER" in output
+    finally:
+        logger.logger.removeHandler(bootstrap)
+        logs.close_session()
+
+
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     logs.close_session()

@@ -136,9 +136,9 @@ class TradePageEntry:
             state = self.state(observation, self.kind)
             stable = stable + 1 if state == previous else 1
             previous = state
-            logger.info('[TradePageEntry] target=%s state=%s stable=%s/2 clicks=%s elapsed=%.3f '
-                        'observation=%s context=%s', self.kind, state, stable, len(self.clicks),
-                        time.monotonic()-started, observation, self.context)
+            logger.debug('[TradePageEntry] target=%s state=%s stable=%s/2 clicks=%s elapsed=%.3f '
+                         'observation=%s context=%s', self.kind, state, stable, len(self.clicks),
+                         time.monotonic()-started, observation, self.context)
             self.guard()
             if time.monotonic() >= deadline:
                 break

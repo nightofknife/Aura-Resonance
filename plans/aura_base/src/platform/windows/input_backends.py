@@ -847,7 +847,7 @@ def _send_window_message(hwnd: int, message: int, wparam: int, lparam: int):
     except Exception as exc:
         log_event("input.edge", success=False, error_type=type(exc).__name__, **fields)
         raise
-    log_event("input.edge", detail=message == win32con.WM_MOUSEMOVE, success=True, **fields)
+    log_event("input.edge", debug_only=True, detail=message == win32con.WM_MOUSEMOVE, success=True, **fields)
     return result
 
 
@@ -867,8 +867,8 @@ def _send_mouse_input(*, flags: int, mouse_data: int = 0, dx: int = 0, dy: int =
     )
     sent = ctypes.windll.user32.SendInput(1, ctypes.byref(command), ctypes.sizeof(command))
     # Motion can run at 60 Hz; keep it in the bounded detail buffer only.
-    log_event("input.edge", detail=flags == win32con.MOUSEEVENTF_MOVE, device="mouse",
-              flags=int(flags), mouse_data=int(mouse_data), dx=int(dx), dy=int(dy), success=sent == 1)
+    log_event("input.edge", debug_only=sent == 1, detail=sent == 1 and flags == win32con.MOUSEEVENTF_MOVE,
+              device="mouse", flags=int(flags), mouse_data=int(mouse_data), dx=int(dx), dy=int(dy), success=sent == 1)
     if sent != 1:
         raise TargetRuntimeError(
             "windows_input_failed",
@@ -892,7 +892,8 @@ def _send_key_input(vk_code: int, *, key_up: bool) -> None:
         ),
     )
     sent = ctypes.windll.user32.SendInput(1, ctypes.byref(command), ctypes.sizeof(command))
-    log_event("input.edge", device="key", vk_code=int(vk_code), edge="up" if key_up else "down", success=sent == 1)
+    log_event("input.edge", debug_only=sent == 1, device="key", vk_code=int(vk_code),
+              edge="up" if key_up else "down", success=sent == 1)
     if sent != 1:
         raise TargetRuntimeError(
             "windows_input_failed",
@@ -935,8 +936,8 @@ def _send_unicode_char(char: str) -> None:
     )
     commands = (_INPUT * 2)(down, up)
     sent = ctypes.windll.user32.SendInput(2, commands, ctypes.sizeof(_INPUT))
-    log_event("input.edge", device="unicode", edge="down", success=sent >= 1)
-    log_event("input.edge", device="unicode", edge="up", success=sent == 2)
+    log_event("input.edge", debug_only=sent >= 1, device="unicode", edge="down", success=sent >= 1)
+    log_event("input.edge", debug_only=sent == 2, device="unicode", edge="up", success=sent == 2)
     if sent != 2:
         raise TargetRuntimeError(
             "windows_input_failed",

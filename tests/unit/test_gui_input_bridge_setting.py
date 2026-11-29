@@ -115,7 +115,7 @@ def test_version_probe_only_queries_existing_host(monkeypatch, tmp_path, reply, 
     monkeypatch.setattr(input_bridge_service, "BridgeClient", new_client)
     result = service.loaded_version(42)
     assert result["state"] == expected
-    new_client.assert_called_once_with(42)
+    new_client.assert_called_once_with(42, record_requests=False)
     client.request.assert_called_once_with("status", timeout=0.5)
     assert service._client is None and service._last_host is None
     if expected == "loaded":

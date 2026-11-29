@@ -15,7 +15,6 @@ from packages.aura_core.config.loader import get_config_value
 from packages.aura_core.observability.events import Event, EventBus
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.run_store import RunStore
-from packages.aura_core.observability.runtime_trace import log_poll
 
 
 class ObservabilityService:
@@ -451,6 +450,15 @@ class ObservabilityService:
                 self._obs_delayed.pop(cid, None)
                 metrics_changed = metrics_changed or self._update_metrics_from_event(name, p)
 
+        if name == "task.finished" and run_snapshot:
+            # The scheduler resolves a root deadline into TIMEOUT before publishing
+            # this event. The DAG finishing alone does not settle the task result.
+            nodes = " ".join(f"{node['node_id']}={node['status']}" for node in run_snapshot["nodes"])
+            logger.info(
+                "[TaskRun] phase=finished task=%s/%s parent=%s status=%s nodes=%s",
+                run_snapshot.get("plan_name"), run_snapshot.get("task_name"), parent_cid or "-", run_snapshot["status"],
+                nodes or "-", extra={"cid": cid},
+            )
         if persist_event and run_snapshot and self.persist_runs:
             await self._persist_run_snapshot(cid, run_snapshot)
         if metrics_changed and self._event_bus and self._should_publish_metrics_event(name):
@@ -663,8 +671,6 @@ class ObservabilityService:
                 if run_data and run_data.get("status") == "running":
                     active_list.append(run_data)
                 else:
-                    log_poll("task.snapshot_pending", "awaiting_observation", cid=cid)
-
                     ready_item = self._obs_ready.get(cid, {})
 
                     active_list.append(
@@ -698,7 +704,6 @@ class ObservabilityService:
                         }
                     )
 
-            log_poll("task.active_snapshot", [(row.get("cid"), row.get("status")) for row in active_list])
             return active_list
 
     def get_batch_task_status(self, cids: List[str]) -> List[Dict[str, Any]]:

@@ -4,7 +4,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -104,12 +104,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter by log level. Repeat the flag to include multiple levels.",
     )
     parser.add_argument("--cid", help="Filter by correlation id.")
+    parser.add_argument("--bridge-chain", action="store_true",
+                        help="Replay BridgeRPC reads, sends and receipts. --cid also includes children of a root task.")
     parser.add_argument("--keyword", help="Case-insensitive keyword filter on log message text.")
     parser.add_argument(
         "--limit",
         type=int,
-        default=20,
-        help="Maximum number of matched entries shown in text or JSON output.",
+        help="Maximum entries shown (default 20, or all calls for --bridge-chain --json).",
     )
     parser.add_argument(
         "--json",
@@ -328,11 +329,220 @@ def format_summary_text(summary: dict[str, object], *, levels: set[str], cid: st
     return "\n".join(lines)
 
 
+def _bridge_patch(value, path, replacement):
+    """Copy only branches on the changed path. A missing replacement deletes a dict key."""
+    if not path:
+        if not replacement:
+            raise ValueError("cannot delete the result root")
+        return replacement[0]
+    key = path[0]
+    if isinstance(value, dict) and isinstance(key, str):
+        updated = value.copy()
+    elif isinstance(value, list) and type(key) is int and 0 <= key < len(value):
+        updated = value.copy()
+    else:
+        raise ValueError("invalid change path")
+    if len(path) == 1 and not replacement:
+        if not isinstance(value, dict):
+            raise ValueError("unexpected array deletion")
+        del updated[key]
+    elif len(path) == 1:
+        updated[key] = replacement[0]
+    else:
+        updated[key] = _bridge_patch(value[key], path[1:], replacement)
+    return updated
+
+
+def _restore_bridge_results(calls):
+    """A concurrent read may refer to a *higher* wire sequence which completed first."""
+    children = defaultdict(list)
+    ready = deque()
+    for key, call in calls.items():
+        reference = call.get("same_as", call.get("base_seq"))
+        if reference is None:
+            ready.append(key)
+            continue
+        parent_key = (key[0], reference)
+        parent = calls.get(parent_key)
+        if (not parent or parent["kind"] != "read" or parent["op"] != call["op"]
+                or parent["cid"] != call["cid"] or parent["root_cid"] != call["root_cid"]):
+            call["issues"].append("missing or mismatched read baseline")
+            ready.append(key)
+        else:
+            children[parent_key].append(key)
+
+    while ready:
+        key = ready.popleft()
+        parent = calls[key]
+        for child_key in children.pop(key, ()):
+            child = calls[child_key]
+            if "same_as" in child or child.get("same_request"):
+                for field in ("args", "viewport", "timeout_ms", "process_created", "host_instance"):
+                    if field in parent:
+                        child[field] = parent[field]
+            if "result" not in parent:
+                child["issues"].append("baseline result unavailable")
+            else:
+                result = parent["result"]
+                try:
+                    for change in child.get("changes", ()):
+                        if not isinstance(change, list) or len(change) not in (1, 2) or not isinstance(change[0], list):
+                            raise ValueError("invalid change")
+                        result = _bridge_patch(result, change[0], change[1:])
+                    child["result"] = result
+                except (KeyError, TypeError, ValueError, RecursionError):
+                    child["issues"].append("invalid changes for baseline")
+            ready.append(child_key)
+    for dependents in children.values():
+        for key in dependents:
+            calls[key]["issues"].append("cyclic read baseline")
+
+
+def _bridge_receipts(record):
+    if type(record.get("started_ms")) is not int:
+        raise ValueError("missing or invalid start time")
+    if record["phase"] != "repeat":
+        if record["phase"] not in {"send", "reply", "read"} or type(record.get("seq")) is not int:
+            raise ValueError("invalid phase or sequence")
+        if "frames" in record and not isinstance(record["frames"], dict):
+            raise ValueError("invalid frame counters")
+        yield record
+        return
+
+    first, last, samples = record["first_seq"], record["last_seq"], record["samples"]
+    if (type(first) is not int or type(last) is not int or type(record["same_as"]) is not int
+            or not isinstance(samples, list) or not samples
+            or last - first + 1 != len(samples) or record["count"] != len(samples)):
+        raise ValueError("inconsistent repeat range or missing samples")
+    for offset, sample in enumerate(samples):
+        delta, duration, activity, frames = sample
+        if type(delta) is not int or not isinstance(frames, dict):
+            raise ValueError(f"invalid repeat sample for sequence {first + offset}")
+        yield {"phase": "repeat", "op": record["op"], "seq": first + offset, "same_as": record["same_as"],
+               "started_ms": record["started_ms"] + delta, "duration_ms": duration,
+               "activity": activity, "frames": frames, "status": "completed"}
+
+
+def replay_bridge_calls(entries):
+    calls = {}
+    warnings = []
+    for entry in entries:
+        if not entry.message.startswith("[BridgeRPC] "):
+            continue
+        try:
+            record = json.loads(entry.message[len("[BridgeRPC] "):])
+            connection, op = record["connection"], record["op"]
+            if not isinstance(connection, str) or not connection or not isinstance(op, str):
+                raise ValueError("missing connection or operation")
+            for evidence in _bridge_receipts(record):
+                key = (connection, evidence["seq"])
+                phase = evidence["phase"]
+                call = calls.setdefault(key, {
+                    "connection": connection, "seq": key[1], "op": op, "pid": record.get("pid"),
+                    "cid": entry.cid, "root_cid": entry.root_cid,
+                    "kind": "read" if phase in {"read", "repeat"} else "write",
+                    "status": "unconfirmed", "issues": [],
+                })
+                line_field = "send_line" if phase == "send" else "receipt_line"
+                if line_field in call or op != call["op"]:
+                    call["issues"].append(f"conflicting {phase} at line {entry.line_number}")
+                    continue
+                call[line_field] = entry.line_number
+                call[line_field.replace("line", "level")] = entry.level
+                if phase != "send":
+                    call["receipt_phase"] = phase
+                for field in ("started_ms", "duration_ms", "activity", "args", "viewport", "timeout_ms", "process_created", "host_instance",
+                              "frames", "status", "result", "code", "message", "wire_status", "base_seq",
+                              "changes", "same_as", "same_request", "oversized_request_bytes"):
+                    if field in evidence:
+                        call[field] = evidence[field]
+                if phase != "send":
+                    if "base_seq" in evidence and (type(evidence["base_seq"]) is not int
+                                                   or not isinstance(evidence.get("changes"), list)):
+                        call.pop("base_seq")
+                        call["issues"].append("invalid read baseline or changes")
+                    if evidence.get("status") == "completed" and not any(
+                            name in evidence for name in ("same_as", "base_seq", "result")):
+                        call["issues"].append("receipt result unavailable")
+        except (ValueError, TypeError, KeyError) as exc:
+            warnings.append({"line": entry.line_number, "reason": str(exc)})
+
+    for call in calls.values():
+        if call["kind"] == "write" and "send_line" not in call:
+            call["issues"].append("missing send")
+        if "receipt_line" not in call:
+            call["issues"].append("missing receipt")
+    _restore_bridge_results(calls)
+    previous = {}
+    for (connection, seq), call in sorted(calls.items()):
+        expected = previous.get(connection, 0) + 1
+        if seq > expected:
+            call["issues"].append(f"missing evidence for sequence {expected}..{seq - 1}")
+        previous[connection] = seq
+    return sorted(calls.values(), key=lambda call: (
+        call.get("started_ms", 0), call["connection"], call["seq"],
+    )), warnings
+
+
+def _bridge_details(call):
+    result = call.get("result") or {}
+    args = call.get("args") or {}
+    parts = []
+    if args and isinstance(args, dict):
+        command = args.get("command")
+        if command:
+            parts.append(str(command))
+        elif call["kind"] == "write":
+            parts.append(json.dumps(args, ensure_ascii=False, separators=(",", ":"))[:70])
+    if isinstance(result, dict):
+        for key, body in result.items():
+            if isinstance(body, dict):
+                parts.extend(f"{field}={body[field]}" for field in ("scene", "kind", "status", "wait_reason")
+                             if body.get(field))
+            elif key in {"state", "host_state", "error"} and body:
+                parts.append(f"{key}={body}")
+    if call.get("code"):
+        parts.append(str(call["code"]))
+    return " ".join(parts)[:120]
+
+
+def _show_bridge_chain(file_path, entries, args, levels):
+    calls, warnings = replay_bridge_calls(entries)
+    matches = [call for call in calls if
+               (not args.cid or args.cid in (call["cid"], call["root_cid"]))
+               and (not levels or levels.intersection((call.get("send_level"), call.get("receipt_level"))))
+               and (not args.keyword or args.keyword.lower() in json.dumps(call, ensure_ascii=False).lower())]
+    shown = matches[:args.limit]
+    if args.json:
+        print(json.dumps({"file": str(file_path), "matched_calls": len(matches), "calls": shown,
+                          "warnings": warnings}, ensure_ascii=False, indent=2))
+        return
+    print(f"{file_path}\nBridge calls: showing {len(shown)} of {len(matches)}")
+    print("Start (local)  Connection / seq  CID  Kind  Operation  Status  Duration (ms)  Evidence lines  Frames  Details")
+    for call in shown:
+        try:
+            at = datetime.fromtimestamp(call["started_ms"] / 1000).strftime("%H:%M:%S.%f")[:-3]
+        except (OverflowError, OSError, ValueError):
+            at = str(call["started_ms"])
+        status = call.get("wire_status") or call["status"]
+        issue = " | " + ", ".join(call["issues"]) if call["issues"] else ""
+        frames = ",".join(f"{key}={value}" for key, value in (call.get("frames") or {}).items())
+        source = str(call.get("receipt_line", "?"))
+        if call["kind"] == "write":
+            source = f"{call.get('send_line', '?')}->{source}"
+        print(f"{at}  {call['connection']}#{call['seq']}  {call['cid']}  {call['kind']}  {call['op']}  "
+              f"{status}  {call.get('duration_ms', '?')}  {source}  {frames or '-'}  {_bridge_details(call)}{issue}")
+    for warning in warnings:
+        print(f"L{warning['line']} unreadable bridge evidence: {warning['reason']}")
+
+
 def run_cli(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.limit <= 0:
+    if args.limit is None and not (args.bridge_chain and args.json):
+        args.limit = 20
+    if args.limit is not None and args.limit <= 0:
         parser.error("--limit must be greater than 0")
 
     levels = normalize_levels(args.level)
@@ -343,6 +553,10 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+
+    if args.bridge_chain:
+        _show_bridge_chain(file_path, entries, args, levels)
+        return 0
 
     matched_entries = filter_entries(
         entries,

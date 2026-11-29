@@ -1041,7 +1041,7 @@ def read_inventory_count(
     value = int(digits)
     if value <= 0:
         raise _inventory_error(f"inventory count must be positive for {item_id}; digits={digits}")
-    logger.info(
+    logger.debug(
         "Inventory digit-template count: item_id=%s count=%s scores=%s margins=%s",
         item_id,
         value,
@@ -1141,7 +1141,7 @@ def read_inventory_expiry(
         raise _inventory_error(
             f"inventory expiry must be between 1 and 99 days for {item_id}; digits={digits}"
         )
-    logger.info(
+    logger.debug(
         "Inventory expiry digit-template count: item_id=%s days=%s scores=%s margins=%s",
         item_id,
         value,
@@ -1299,17 +1299,11 @@ def scan_inventory_page(
     candidates: List[Dict[str, Any]] = []
     for item, multi_match_result in zip(items, batch_results, strict=True):
         matches = list(getattr(multi_match_result, "matches", []) or [])
-        best_confidence = max(
-            (float(getattr(match, "confidence", 0.0)) for match in matches),
-            default=0.0,
-        )
-        log_template_scan = logger.info if matches else logger.debug
-        log_template_scan(
-            "Inventory framework template scan: item_id=%s best_match_confidence=%.4f matches=%s",
-            item.get("item_id"),
-            best_confidence,
-            len(matches),
-        )
+        if matches:
+            logger.debug(
+                "Inventory framework template scan: item_id=%s matches=%s",
+                item.get("item_id"), len(matches),
+            )
         for match in matches:
             confidence = float(getattr(match, "confidence", 0.0))
             if confidence < threshold:
@@ -1365,7 +1359,7 @@ def scan_inventory_page(
                     "name": str(item.get("name") or item_id),
                     "owned": True,
                 })
-                logger.info("Inventory equipment observed: item_id=%s owned=true", item_id)
+                logger.debug("Inventory equipment observed: item_id=%s owned=true", item_id)
             continue
         card_x, card_y = (int(value) for value in candidate["card_top_left"])
         card_image = page_image[
@@ -1401,7 +1395,7 @@ def scan_inventory_page(
                 item_id=str(item["item_id"]),
             )
         observations.append(observation)
-        logger.info(
+        logger.debug(
             "Inventory observation: item_id=%s count=%s expiry=%s confidence=%.4f anchor=%s",
             observation["item_id"],
             observation["count"],

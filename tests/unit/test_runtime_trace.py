@@ -50,7 +50,7 @@ def test_operation_pairing_details_redaction_and_bound(isolated):
         trace.log_event("capture.poll", detail=True, token="secret", index=i)
     assert len(trace._events) == 2048
     assert trace._events[-1]["token"] == "<redacted>"
-    assert len(isolated) == 4
+    assert [json.loads(args[1])["event"] for args in isolated] == ["input.edge"]
 
 
 def test_child_work_remains_visible_to_root(isolated):
@@ -174,6 +174,8 @@ def test_input_failure_requests_diagnostic_but_keeps_original_exception(isolated
             raise OSError("input failed")
     assert requests[0][0] == ("input_failed",)
     assert trace._events[-1]["status"] == "failed"
+    finish = json.loads(isolated[-1][1])
+    assert (finish["event"], finish["name"], finish["error"]["message"]) == ("activity.finished", "click", "input failed")
     assert not trace.pending_activities("trace-test")
 
 

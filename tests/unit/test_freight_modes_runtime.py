@@ -345,8 +345,10 @@ def test_fill_rules_reach_real_fixed_preview_execution_and_plan_logs(
     monkeypatch.setattr(api.market_data, "get_snapshot", lambda **kw: api.market_data.get_latest(), raising=False)
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
                         planner_action.resonance_pc_trade_plan_optimal_route)
-    logs = []
+    logs, debug_logs = [], []
     monkeypatch.setattr(trade.logger, "info", lambda message, *args, **kwargs: logs.append(message % args))
+    monkeypatch.setattr(trade.logger, "is_debug_enabled", lambda: True)
+    monkeypatch.setattr(trade.logger, "debug", lambda message, *args, **kwargs: debug_logs.append(message % args))
     request = dict(trade_mode="fixed", fatigue_budget=5, cargo_capacity=3,
                    book_budget=books, book_limit_per_stop=stop_limit,
                    book_policy="fill", book_profit_threshold=10**12,
@@ -374,7 +376,10 @@ def test_fill_rules_reach_real_fixed_preview_execution_and_plan_logs(
         assert all(leg["remaining_book_budget_after"] >= 0 for leg in preview["route"])
     if books == 0:
         assert all(leg["books_used"] == 0 for leg in actual["route"])
-    leg_logs = [entry for entry in logs if "[FreightPlan] phase=leg kind=run" in entry]
+    plan_logs = [entry for entry in logs if "[FreightPlan]" in entry]
+    assert plan_logs and all("phase=completed" in entry for entry in plan_logs)
+    assert all('"leg_count":' in entry and '"solver_stats"' not in entry for entry in plan_logs)
+    leg_logs = [entry for entry in debug_logs if "[FreightPlan] phase=leg kind=run" in entry]
     assert len(leg_logs) == len(actual["route"])
     for entry, expected in zip(leg_logs, actual["route"]):
         assert json.loads(entry.split("detail=", 1)[1]) == expected

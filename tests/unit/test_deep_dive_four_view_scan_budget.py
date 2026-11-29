@@ -72,7 +72,8 @@ class WindowSizeOnly:
 
 
 @pytest.mark.parametrize('route,expected', [('cells', 90.), ('four_views', 300.)])
-def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, route, expected):
+@pytest.mark.parametrize('debug', [False, True])
+def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, route, expected, debug):
     saved = {}
     bridge_calls = []
 
@@ -85,6 +86,7 @@ def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, 
         return 'ready'
 
     async def capture_evidence():
+        bridge_calls.append('capture')
         return SimpleNamespace(success=False)
 
     async def save(key, state):
@@ -93,10 +95,14 @@ def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, 
     bridge = SimpleNamespace(read_deep_dive_screen=read_screen, execute_deep_dive_action=execute)
     app = SimpleNamespace(controller=SimpleNamespace(bridge=bridge), capture_async=capture_evidence)
     monkeypatch.setattr(flow, 'resolve_base_path', lambda: tmp_path)
+    monkeypatch.setattr(flow.logger, 'is_debug_enabled', lambda: debug)
     outcome = asyncio.run(flow.initialize_deep_dive_planned_run(scan_route=route,
         app=app, state_store=SimpleNamespace(set=save)))
     assert outcome['status'] == 'running'
-    assert bridge_calls == ['read_screen', 'normalize']
+    expected_calls = ['read_screen', 'normalize']
+    if debug:
+        expected_calls.append('capture')
+    assert bridge_calls == expected_calls
     state = saved[outcome['session_key']]
     assert state['observation_backend'] == 'bridge'
     assert state['scan_route'] == route and state['scan_time_budget_sec'] == expected
