@@ -17,6 +17,15 @@ local function opening_button_ready(widget)
     return not button or (not button:IsNull() and button.isActiveAndEnabled and button:IsInteractable())
 end
 
+local function opening_formation_entry_finished(owner)
+    local animator = owner:GetComponent(typeof(CS.UnityEngine.Animator))
+    if not animator or animator:IsNull() or not animator.isActiveAndEnabled
+        or animator.layerCount ~= 1 or animator:IsInTransition(0) then return false end
+    local state = animator:GetCurrentAnimatorStateInfo(0)
+    -- Team_CubeNew can leave IsPlayAnimator set after its entry animation ends.
+    return state:IsName('Base Layer.Team_CubeNew_in') and not state.loop and state.normalizedTime >= 1
+end
+
 local function opening_click(handler, parameter)
     if type(handler) ~= 'function' then return nil end
     return function()
@@ -41,7 +50,8 @@ local function read_opening(url)
     local view = package.loaded[prefix .. 'View']
     local model = package.loaded[prefix .. 'DataModel']
     local buttons = package.loaded[prefix .. 'ViewFunction']
-    if not (owner and not owner.IsPlayAnimator and visible(view) and model and buttons) then return panel end
+    if not (owner and (page == 'opening_formation' or not owner.IsPlayAnimator)
+        and visible(view) and model and buttons) then return panel end
     local cache = PlayerData and PlayerData.TempCache
     local run = cache and cache.CubeRogueData
     local config = cache and cache.RogueCache
@@ -97,7 +107,7 @@ local function read_opening(url)
             interval_row(panel, id, action, apply, {selected=selected})
         end
     else
-        if model.mode ~= 'InitCube' then return panel end
+        if model.mode ~= 'InitCube' or not opening_formation_entry_finished(owner) then return panel end
         opening_control(panel, 'back', view.Btn_Back, buttons.Team_CubeNew_Btn_Back_Click)
         local slots = model.levelRoleList
         local confirm = buttons.Team_CubeNew_Btn_Battle_Click
