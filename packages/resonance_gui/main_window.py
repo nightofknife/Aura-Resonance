@@ -637,12 +637,14 @@ class ResonanceMainWindow(QMainWindow):
         self.settings_page.use_input_bridge.setEnabled(not active)
         if active:
             return
+        self.requestInputBridgeEnabled.emit(self._input_bridge_enabled())
+
+    def _input_bridge_enabled(self) -> bool:
         value = self._settings.value("game/use_input_bridge", False)
-        enabled = (
+        return (
             value.strip().lower() in {"1", "true", "yes", "on"}
             if isinstance(value, str) else bool(value)
         )
-        self.requestInputBridgeEnabled.emit(enabled)
 
     def _sync_workflow_settings(self) -> None:
         path = str(self._settings.value("game/executable_path", "") or "")
@@ -960,9 +962,21 @@ class ResonanceMainWindow(QMainWindow):
         )
 
 
+    def _require_deep_dive_bridge(self) -> bool:
+        if self._input_bridge_enabled():
+            return True
+        QMessageBox.warning(
+            self,
+            "识海深潜需要桥接",
+            "请先在「设置 → 执行设置」中开启「使用桥接输入器」并保存，再启动识海深潜任务。",
+        )
+        return False
+
     def _run_deep_dive_scan(self) -> None:
         if self._busy or self._workflow_active or self._small_task_active_ref:
             self.statusBar().showMessage("当前有任务正在运行，请稍后再试。")
+            return
+        if not self._require_deep_dive_bridge():
             return
         self._small_task_active_ref = PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF
         self.small_tasks_page.begin_consciousness_deep_dive_scan()
@@ -976,6 +990,8 @@ class ResonanceMainWindow(QMainWindow):
         if self._busy or self._workflow_active or self._small_task_active_ref:
             panel.show_loop_error('当前有任务正在运行，请稍后再试。')
             return
+        if not self._require_deep_dive_bridge():
+            return
         self._small_task_active_ref=PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF
         panel.begin_loop()
         # A sustained loop must not inherit the GUI's short per-task timeout.
@@ -984,6 +1000,8 @@ class ResonanceMainWindow(QMainWindow):
     def _run_deep_dive_planned_run(self, inputs: dict[str, Any]) -> None:
         if self._busy or self._workflow_active or self._small_task_active_ref:
             self.statusBar().showMessage("当前有任务正在运行，请稍后再试。")
+            return
+        if not self._require_deep_dive_bridge():
             return
         self._small_task_active_ref = PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF
         self.small_tasks_page.begin_consciousness_deep_dive_planned_run()
@@ -998,6 +1016,8 @@ class ResonanceMainWindow(QMainWindow):
     def _run_deep_dive_plan(self, inputs: dict[str, Any]) -> None:
         if self._busy or self._workflow_active or self._small_task_active_ref:
             self.statusBar().showMessage("当前有任务正在运行，请稍后再试。")
+            return
+        if not self._require_deep_dive_bridge():
             return
         self._small_task_active_ref = PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF
         self.small_tasks_page.begin_consciousness_deep_dive_plan()

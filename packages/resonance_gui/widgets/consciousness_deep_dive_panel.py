@@ -89,6 +89,11 @@ class ConsciousnessDeepDivePanel(QWidget):
         layout.addWidget(title)
         layout.addWidget(note)
 
+        bridge_note = QLabel("运行前须在「设置 → 执行设置」中开启「使用桥接输入器」并保存。", self)
+        bridge_note.setWordWrap(True)
+        bridge_note.setProperty("caption", True)
+        layout.addWidget(bridge_note)
+
         self.status_label = QLabel("尚未运行", self)
         self.status_label.setObjectName("deepDiveStatus")
         self.status_label.setWordWrap(True)
