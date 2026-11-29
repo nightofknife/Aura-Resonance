@@ -267,13 +267,30 @@ def _log(state, kind, **fields):
 
 
 def _summary(state):
-    keys = ('schema', 'session_key', 'cid', 'sequence', 'status', 'phase', 'reason', 'strategy',
+    keys = ('schema', 'session_key', 'cid', 'parent_cid', 'sequence', 'status', 'phase', 'reason', 'strategy',
             'plane_index', 'planes_completed', 'turns_completed', 'rounds_remaining',
             'scan_epoch', 'map_revision', 'known_cells', 'terminal_reached', 'terminal',
             'outcome', 'final_frame', 'last_frame', 'output_dir', 'json_path', 'report_path',
             'latest_scan', 'latest_plan', 'reward_ledger', 'recognition_elapsed_sec',
-            'scan_route', 'scan_time_budget_sec', 'post_scan_recognition_elapsed_sec','scan_progress')
+            'scan_route', 'scan_time_budget_sec', 'post_scan_recognition_elapsed_sec','scan_progress',
+            'observed_party', 'observed_formation', 'encounter_level')
     result = {key: _jsonable(state.get(key)) for key in keys}
+    result['encounter_confirmed'] = state.get('encounter_level') is not None
+    result['current_plan'] = None
+    plan = state.get('plan') or {}
+    action = state.get('pending_action') or {}
+    if (state.get('phase') == 'operation' and state.get('status') == 'running'
+            and not action.get('submitted') and not action.get('confirmed')
+            and plan.get('status') == 'solved' and state.get('layout')
+            and plan.get('rounds_remaining') == state.get('rounds_remaining')
+            and action.get('before_hud') and state.get('hud')
+            and all(action['before_hud'].get(key) == state['hud'].get(key) for key in TURN_FIELDS)
+            and plan.get('evidence_version') == action.get('snapshot_version') == directed.snapshot_version(_snapshot(state))):
+        result['current_plan'] = {
+            'metrics': plan.get('metrics') or {},
+            'remaining': plan.get('rounds_remaining'), 'solver': plan.get('solver') or {},
+            'encounter_route': plan.get('encounter_route'), 'solve_seconds': plan.get('computation_elapsed_sec'),
+        }
     result['success'] = state['status'] == 'completed' and state['terminal_reached']
     result['game_success'] = (True if state.get('outcome') == 'victory' else
                               False if state.get('outcome') == 'failure' else None)
@@ -418,7 +435,7 @@ def _adopt_plane(state, hud):
         _complete_plane(state)
     if previous != index:
         state.update(plane_index=index, plane_epoch=uuid4().hex, plane_turns=0,
-                     awaiting_plane_end=False, collected_count=hud['collected_count'])
+                     awaiting_plane_end=False, collected_count=hud['collected_count'], encounter_level=None)
         state['reward_ledger'].setdefault(str(index), dict(initial=hud['collected_count'],
                                                         confirmed=hud['collected_count'], gained=0))
         _log(state, 'plane_observed', index=index)
@@ -598,7 +615,7 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
                                           app: Any = None, state_store: Any = None, event_bus: Any = None,
                                           scan_route: str = 'cells', interval_policy: dict | None = None,
                                           battle_retry_limit: int = 0, shop_policy: dict | None = None,
-                                          event_option_policy: list | None = None):
+                                          event_option_policy: list | None = None, context=None):
     if strategy not in STRATEGIES:
         raise ValueError('Unknown planning strategy')
     if isinstance(safety_round_limit, bool) or not isinstance(safety_round_limit, Integral) or not 1 <= safety_round_limit <= 100:
@@ -618,7 +635,9 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
     key = 'deep_dive_planned_run:' + uuid4().hex
     directory = resolve_base_path() / 'logs' / 'deep_dive_planned_run' / key.split(':')[-1]
     directory.mkdir(parents=True, exist_ok=False)
-    state = dict(schema=SCHEMA, session_key=key, cid=str(current_cid() or ''), sequence=0,
+    run_cid = context.data.get('cid') if context is not None else current_cid()
+    state = dict(schema=SCHEMA, session_key=key, cid=str(run_cid or ''), sequence=0,
+                 parent_cid=str(context.data.get('parent_cid') or '') if context is not None else '',
                  strategy=ENCOUNTER_THEN_INSPIRATION, safety_round_limit=int(safety_round_limit),
                  scan_route=scan_route, scan_time_budget_sec=scan_budget, interval_policy=interval_policy,
                  battle_retry_limit=battle_retry_limit, shop_policy=shop_policy, event_option_policy=preferences,
@@ -1051,6 +1070,9 @@ async def _plan(state, state_store, event_bus):
     _cancel_check()
     result = _jsonable(result)
     result['snapshot_version'] = directed.snapshot_version(_snapshot(state))
+    # Supplemental recognition can rebind an executable primitive to a newer
+    # map. Its original probability and move sequence still describe this map.
+    result['evidence_version'] = dict(result['snapshot_version'])
     plan_path = _directory(state) / 'plans' / f"{state['scan_epoch']:04d}.json"
     _write_json(plan_path, result)
     state['latest_plan'] = dict(status=result.get('status'), metrics=result.get('metrics'),
@@ -1062,6 +1084,12 @@ async def _plan(state, state_store, event_bus):
     if not result.get('success') or result.get('status') != 'solved' or not result.get('next_action'):
         _stop(state, 'planning_not_actionable:' + str(result.get('reason', result.get('status'))))
         return
+    # The inspector must not interrupt a valid first action when an optional
+    # solver trace is absent or uses a different representation.
+    try:
+        result['encounter_route'] = _encounter_route(result, layout)
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        result['encounter_route'] = None
     state['plan'] = result
     primitive = result['next_action']
     required = check_required_cells(state['layout'], primitive)
@@ -1075,6 +1103,32 @@ async def _plan(state, state_store, event_bus):
         _phase(state, 'supplement_cells')
         return
     _begin_planned_action(state, primitive)
+
+
+def _encounter_route(plan, layout):
+    """Count current-turn moves only when the final destination is the observed boss tile."""
+    sequence = plan.get('player_turn_actions') or []
+    if not plan.get('player_turn_terminal') or not sequence or sequence[-1].get('kind') != 'move':
+        return None
+    size = layout.get('size', 3)
+    actor = cell_to_slot(layout['player_cell'], cube_size=size)
+    boss = cell_to_slot(plan['boss_cell'], cube_size=size)
+    moves = rotations = cells = 0
+    for primitive in sequence:
+        if primitive['kind'] == 'move':
+            start, end = primitive['origin'], primitive['destination']
+            if cell_to_slot(start, cube_size=size) != actor or start['face'] != end['face']:
+                return None
+            actor = cell_to_slot(end, cube_size=size)
+            moves += 1
+            cells += abs(start['row'] - end['row']) + abs(start['col'] - end['col'])
+        elif primitive['kind'] == 'rotate_layer':
+            permutation = geometry(size).rotations[primitive['rotation_id']]
+            actor, boss = int(permutation[actor]), int(permutation[boss])
+            rotations += 1
+        else:
+            return None
+    return dict(moves=moves, cells=cells, rotations=rotations) if actor == boss and cells else None
 
 
 def _begin_planned_action(state, primitive):
@@ -1839,6 +1893,19 @@ async def _settle_for_node_event_restart(state, app, observation, hud):
 
 async def _advance_state(state, app, state_store, event_bus, image, observation, raw_hud):
     scene = observation.get('scene')
+    if observation.get('valid'):
+        interval = observation.get('interval') or {}
+        formation = scene == 'battle_formation'
+        party = observation.get('battle_party') if formation else interval.get('party')
+        if isinstance(party, list) and all(type(member) is int and member > 0 for member in party):
+            state['observed_party'] = dict(members=party, source='formation' if formation else 'interval',
+                                           plane_index=state.get('plane_index'))
+        level = observation.get('formation_level_id')
+        if formation and type(level) is int and level > 0:
+            boss = observation.get('formation_boss_encounter') is True
+            state['observed_formation'] = dict(level_id=level, boss=boss)
+            if boss:
+                state['encounter_level'] = level
     waiting_for_player = state['phase'] == 'enemy_wait'
     player_board = scene == 'board' and observation.get('player_turn')
     if waiting_for_player and not player_board:

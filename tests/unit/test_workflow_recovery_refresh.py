@@ -584,6 +584,15 @@ def test_trade_preview_strips_runtime_recovery_fields_without_refresh(window, mo
               "start_city_id": "11", "fatigue_budget": 100}
     before = deepcopy(source)
     window._preview_pc_trade(source, 0.0)
+    assert len(calls) == 1
+    window._preview_pc_trade(source, 0.0)
+    assert len(calls) == 1
+
+    item = {"game_name": PC_GAME_NAME, "kind": "trade_preview"}
+    window._on_task_started(item)
+    window._on_task_dispatched({"item": item, "cid": "preview-1", "inputs": calls[0]})
+    window._on_task_finished({"status": "success", "gui_item": item, "cid": "preview-1"})
+
     window.small_tasks_page.show_trade_preview()
     preview = window.small_tasks_page.trade_preview_panel
     preview.start_city.setCurrentIndex(preview.start_city.findData("11"))

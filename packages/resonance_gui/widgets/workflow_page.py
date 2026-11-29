@@ -58,6 +58,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from shiboken6 import isValid
+from PySide6.QtWidgets import QCheckBox as ParticipationCheckBox
 
 from ..config_repository import ResonanceConfigRepository
 from ..battle_plan import battle_editor_day_summary
@@ -361,7 +362,8 @@ class _TaskRow(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
-        self.enabled_check = QCheckBox("执行", self)
+        self.enabled_check = ParticipationCheckBox("参与流程", self)
+        self.enabled_check.setAccessibleName(f"{title}参与流程")
         self.enabled_check.setToolTip("启用后，运行流程时执行此任务；关闭后跳过，不删除参数。")
         self.number_label = QLabel("", self)
         self.number_label.setObjectName("taskNumber")
@@ -384,6 +386,10 @@ class _TaskRow(QFrame):
         action_row = QHBoxLayout()
         action_row.addWidget(self.enabled_check)
         action_row.addStretch(1)
+        self.validation_label = QLabel("需修正", self)
+        self.validation_label.setProperty("status", "warning")
+        self.validation_label.hide()
+        action_row.addWidget(self.validation_label)
         action_row.addWidget(self.status_label)
         layout.addLayout(title_row)
         layout.addLayout(action_row)
@@ -514,10 +520,12 @@ class WorkflowPage(QWidget):
         self._settings = settings
         self._busy = False
         self._locked_editors: list[QWidget] = []
+        self._runner_busy = False
+        self._has_run = False
         self._freight_validation_error = ""
         self._loading_state = False
         self._task_status: dict[str, QLabel] = {}
-        self._task_checks: dict[str, QCheckBox] = {}
+        self._task_checks: dict[str, ParticipationCheckBox] = {}
         self._task_rows: dict[str, _TaskRow] = {}
         self._task_order = [task_id for task_id, _title in WORKFLOW_TASKS]
         self._selected_task = "startup"
@@ -533,6 +541,7 @@ class WorkflowPage(QWidget):
         self._build_ui()
         self._load_state()
         self._select_row(0)
+        self._sync_run_availability()
 
     def _build_ui(self) -> None:
         root = QHBoxLayout(self)
@@ -657,8 +666,8 @@ class WorkflowPage(QWidget):
 
     def _sync_compact_controls(self) -> None:
         self.compact_run_button.setText("停止中" if self._stopping else "停止" if self._busy else "运行")
-        self.compact_run_button.setEnabled(not self._stopping)
-        self.compact_run_button.setToolTip(self.runtime_task_label.text())
+        self.compact_run_button.setEnabled(self.run_button.isEnabled())
+        self.compact_run_button.setToolTip(self.run_button.toolTip() or self.runtime_task_label.text())
 
     def _build_task_panel(self) -> QWidget:
         panel = QFrame(self)
@@ -1026,12 +1035,17 @@ class WorkflowPage(QWidget):
         header.addWidget(self.run_button)
         layout.addLayout(header)
         terminal_row = QHBoxLayout()
-        self.runtime_task_label = QLabel("正在运行：无", panel)
+        self.runtime_task_label = QLabel("待运行", panel)
         self.runtime_task_label.setWordWrap(True)
         terminal_row.addWidget(self.runtime_task_label, 1)
         self.failure_detail_button = FailureDetailsButton(panel)
         terminal_row.addWidget(self.failure_detail_button)
         layout.addLayout(terminal_row)
+        self.run_notice = QLabel(panel)
+        self.run_notice.setProperty("status", "warning")
+        self.run_notice.setWordWrap(True)
+        self.run_notice.hide()
+        layout.addWidget(self.run_notice)
         self.runtime_tabs = QTabWidget(panel)
         self.runtime_tabs.setObjectName("workflowRuntimeTabs")
         self.runtime_progress_page = QWidget(panel)
@@ -1143,11 +1157,16 @@ class WorkflowPage(QWidget):
         log_layout.addWidget(self.log_view, 1)
         self.runtime_tabs.addTab(log_page, "日志 · 0")
         self.runtime_tabs.currentChanged.connect(self._runtime_tab_changed)
+        self.runtime_tabs.hide()
+        self._idle_spacer = QWidget(panel)
+        layout.addWidget(self._idle_spacer, 1)
         return panel
 
     def _toggle_log(self, visible: bool) -> None:
         if hasattr(self, "runtime_tabs"):
             self.runtime_tabs.setCurrentIndex(1 if visible else 0)
+            self.runtime_tabs.setVisible(self._has_run or visible)
+            self._idle_spacer.setVisible(not self._has_run and not visible)
         arrow = "﹀" if visible else "›"
         self.log_toggle.setText(f"详细日志 · {self._log_count} 条  {arrow}")
 
@@ -1156,6 +1175,9 @@ class WorkflowPage(QWidget):
         self.log_toggle.setChecked(index == 1)
         self.log_toggle.blockSignals(False)
         self.log_toggle.setText(f"详细日志 · {self._log_count} 条  {'﹀' if index == 1 else '›'}")
+        if not self._has_run:
+            self.runtime_tabs.setVisible(index == 1)
+            self._idle_spacer.setVisible(index != 1)
 
     def _refresh_operation_elapsed(self) -> None:
         if self._busy and self._active_runtime_kind:
@@ -1214,6 +1236,7 @@ class WorkflowPage(QWidget):
         self._stopping = True
         self.run_button.setText("停止中…")
         self.run_button.setEnabled(False)
+        self.run_button.setToolTip("等待执行端确认停止")
         self._sync_compact_controls()
         self.current_operation_label.setText("当前操作：正在停止，等待执行端确认")
 
@@ -1329,6 +1352,7 @@ class WorkflowPage(QWidget):
         self.current_operation_label.setText("当前操作：准备开始")
         self.operation_elapsed_label.clear()
         self._busy = True
+        self._has_run = True
         self._sync_run_availability()
         self.run_button.setText("停止")
         self.run_button.setObjectName("dangerButton")
@@ -1543,7 +1567,6 @@ class WorkflowPage(QWidget):
         self._stopping = False
         self._active_runtime_kind = ""
         self._sync_run_availability()
-        self.run_button.setText("运行流程")
         self.run_button.setObjectName("primaryButton")
         self.run_button.style().unpolish(self.run_button)
         self.run_button.style().polish(self.run_button)
@@ -2047,6 +2070,7 @@ class WorkflowPage(QWidget):
         if not self._loading_state:
             selected = [component for component, checked in self.reward_inputs().items() if checked]
             self._settings.set_value("workflow/reward_components", ",".join(selected))
+            self._sync_run_availability()
 
     def _save_state(self, *_args: object) -> None:
         if self._loading_state:
@@ -2061,11 +2085,33 @@ class WorkflowPage(QWidget):
         self._freight_validation_error = str(error)
         self._sync_run_availability()
 
+    def set_runner_busy(self, busy: bool) -> None:
+        self._runner_busy = busy
+        self._sync_run_availability()
 
     def _sync_run_availability(self) -> None:
-        if not hasattr(self, "run_button"):
-            return
-        trade_check = self._task_checks.get("trade")
-        blocked = not self._busy and trade_check is not None and trade_check.isChecked() and bool(self._freight_validation_error)
-        self.run_button.setEnabled(not blocked)
-        self.run_button.setToolTip(f"货运参数：{self._freight_validation_error}" if blocked else "")
+        steps = self.workflow_steps()
+        reason = ""
+        if self._stopping:
+            reason = "等待执行端确认停止"
+        elif not self._busy:
+            if self._runner_busy:
+                reason = "请等待当前任务结束。"
+            elif not steps:
+                reason = "请至少勾选一项参与流程的任务。"
+            elif "trade" in steps and self._freight_validation_error:
+                reason = f"货运参数需修正：{self._freight_validation_error}"
+            elif "rewards" in steps and not any(self.reward_inputs().values()):
+                reason = "奖励领取需至少选择一种奖励。"
+            self.run_button.setText(f"运行流程（{len(steps)} 项）")
+            if not self._has_run:
+                names = dict(WORKFLOW_TASKS)
+                self.runtime_task_label.setText(" → ".join(names[step] for step in steps) or "待选择任务")
+        self.run_button.setEnabled(not reason)
+        self.run_button.setToolTip(reason)
+        self.run_notice.setText(reason)
+        self.run_notice.setVisible(bool(reason) and not self._stopping)
+        trade_warning = self._task_rows["trade"].validation_label
+        trade_warning.setVisible(not self._busy and "trade" in steps and bool(self._freight_validation_error))
+        trade_warning.setToolTip(self._freight_validation_error)
+        self._sync_compact_controls()

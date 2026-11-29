@@ -277,22 +277,32 @@ def test_full_window_visual_qa_all_surfaces(window, tmp_path, size, surface):
         assert_freight_parameters_reflow(window, size, columns, surface.removeprefix("trade-"))
 
 
-def test_workflow_startup_and_close_parameters_sync_with_settings(window):
+def test_workflow_startup_and_close_parameters_sync_after_explicit_save(window):
     workflow, settings = window.workflow_page, window.settings_page
-    for task_field, setting_field in ((workflow.startup_window_timeout, settings.window_timeout),
-                                      (workflow.startup_rounds, settings.settle_rounds),
-                                      (workflow.close_timeout, settings.close_timeout)):
+    field_pairs = (
+        (workflow.startup_window_timeout, settings.window_timeout),
+        (workflow.startup_rounds, settings.settle_rounds),
+        (workflow.close_timeout, settings.close_timeout),
+    )
+    for task_field, setting_field in field_pairs:
         task_field.setValue(15)
         assert setting_field.value() == 15
         setting_field.setValue(23)
-        assert task_field.value() == 23
+        assert task_field.value() == 15
     workflow.startup_launch.setChecked(False)
     assert not settings.launch_if_needed.isChecked()
     settings.launch_if_needed.setChecked(True)
-    assert workflow.startup_launch.isChecked()
+    assert not workflow.startup_launch.isChecked()
     workflow.close_force.setChecked(False)
     assert settings.close_mode.currentData() is False
     settings.close_mode.setCurrentIndex(0)
+    assert not workflow.close_force.isChecked()
+
+    settings.save_values()
+
+    assert settings.save_result.text() == "设置已保存"
+    assert all(task_field.value() == 23 for task_field, _ in field_pairs)
+    assert workflow.startup_launch.isChecked()
     assert workflow.close_force.isChecked()
 
 
