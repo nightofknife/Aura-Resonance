@@ -260,7 +260,46 @@ class ResonancePcInputBridgeService:
             return {**version, "state": "legacy"}
         return {**version, "state": "unknown"}
 
-    def reinstall(self) -> None:
+    def installation_status(self) -> dict:
+        """Inspect the selected game without preparing a host or opening an input session."""
+        result = {"host_hash": "", "bundled_hash": ""}
+        try:
+            result["bundled_hash"] = bundled_host_hash(self._assets)
+        except OSError as exc:
+            result["bundle_error"] = str(exc)
+
+        try:
+            pid, _ = self._find_bridge_target()
+        except TargetRuntimeError as exc:
+            if exc.code == "window_not_found":
+                return {**result, "state": "no_game"}
+            return {**result, "state": "unreachable", "error": str(exc)}
+
+        try:
+            status = BridgeClient(pid).request("status", timeout=0.5)["result"]
+        except TargetRuntimeError as exc:
+            if self._missing_bridge_pipe(exc):
+                return {**result, "state": "not_detected"}
+            return {**result, "state": "unreachable", "error": str(exc)}
+
+        result["host_hash"] = str(status.get("host_hash") or "").upper()
+        if status.get("bootstrap_abi") != 1:
+            return {**result, "state": "restart_required"}
+        if status.get("state") == "failed" or status.get("host_state") == "unload_failed":
+            error = status.get("error") or status.get("lifecycle_error")
+            return {**result, "state": "failed", "error": str(error or "")}
+        if status.get("host_state") == "loaded":
+            if status.get("state") != "ready":
+                state = "starting"
+            else:
+                state = "ready" if status.get("capabilities", {}).get("frame_stream") else "capture_unsupported"
+        elif status.get("host_state") == "unloaded":
+            state = "bootstrap_only"
+        else:
+            state = "transition"
+        return {**result, "state": state}
+
+    def reinstall(self) -> dict:
         """Reload the packaged host with the existing bootstrap lifecycle."""
         with self._lock:
             if self._client is not None or self._frame_stream is not None:
@@ -273,12 +312,12 @@ class ResonancePcInputBridgeService:
                 raise TargetRuntimeError(exc.code, "请先启动雷索纳斯，再重装桥接器。") from exc
             client = BridgeClient(pid)
             try:
-                self._connect_bridge(client, reinstall=True)
+                return self._connect_bridge(client, reinstall=True)
             except TargetRuntimeError as exc:
                 if not self._missing_bridge_pipe(exc):
                     raise
                 self._load(pid)
-                self._connect_bridge(client, wait_for_pipe=True, reinstall=True)
+                return self._connect_bridge(client, wait_for_pipe=True, reinstall=True)
 
     def _connect_bridge(self, client, *, hwnd=None, wait_for_pipe=False, reinstall=False):
         deadline = time.monotonic() + 10.0
@@ -321,7 +360,7 @@ class ResonancePcInputBridgeService:
                 if not status["capabilities"].get("frame_stream"):
                     raise TargetRuntimeError("bridge_capture_unsupported", "当前 Unity 配置不支持桥接截图。")
                 if reinstall:
-                    return None
+                    return {"state": "ready", "host_hash": status["host_hash"], "bundled_hash": host_hash}
                 args = {"hwnd": hwnd}
                 if self._position is not None:
                     args["position"] = self._position

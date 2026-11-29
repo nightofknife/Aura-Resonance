@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -46,18 +46,21 @@ class SettingsHubPage(QWidget):
     gamePathSaved = Signal(str)
     hotkeyRecordingChanged = Signal(bool)
     inputBridgeEnabledChanged = Signal(bool)
-    inputBridgeRefreshRequested = Signal()
+    inputBridgeStatusRequested = Signal()
     inputBridgeReinstallRequested = Signal()
 
     def __init__(self, settings: ResonanceConfigRepository, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._settings = settings
         self._hotkey_binder: Callable[[str, str], Callable[[], None]] | None = None
-        self._saved_input_bridge_enabled = False
-        self._input_bridge_version: dict = {}
+        self._bridge_status_pending = False
         self._bridge_reinstalling = False
         self._bridge_task_active = False
+        self._bridge_refresh_timer = QTimer(self)
+        self._bridge_refresh_timer.setInterval(5000)
+        self._bridge_refresh_timer.timeout.connect(self._refresh_input_bridge)
         self._build_ui()
+        self.stack.currentChanged.connect(self._refresh_input_bridge)
         self.load_values()
 
     def _build_ui(self) -> None:
@@ -267,71 +270,109 @@ class SettingsHubPage(QWidget):
         self.advanced_button.setText("高级参数  ﹀" if expanded else "高级参数  ›")
 
     def _build_input_bridge_panel(self, parent: QWidget) -> QWidget:
-        panel = QFrame(parent)
+        self.input_bridge_panel = panel = QFrame(parent)
         panel.setObjectName("linenInset")
         layout = QVBoxLayout(panel)
         layout.addWidget(self._section("桥接器", panel))
-
         self.use_input_bridge = QCheckBox("使用桥接输入器", panel)
         self.use_input_bridge.setToolTip("切换后立即保存，供下一次任务使用。")
         self.use_input_bridge.clicked.connect(self._change_input_bridge_enabled)
+        layout.addWidget(self.use_input_bridge)
+        bridge_save_note = QLabel("更改后立即保存，下次任务生效。", panel)
+        bridge_save_note.setProperty("caption", True)
+        layout.addWidget(bridge_save_note)
+
+        self.bridge_status = QLabel("等待检测", panel)
+        self.bridge_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.bridge_status.setWordWrap(True)
+        self.bridge_loaded_version = QLabel("—", panel)
+        self.bridge_bundled_version = QLabel("—", panel)
+        form = QFormLayout()
+        form.addRow("当前游戏状态", self.bridge_status)
+        form.addRow("游戏内宿主版本", self.bridge_loaded_version)
+        form.addRow("本包宿主版本", self.bridge_bundled_version)
+        layout.addLayout(form)
+
         actions = QHBoxLayout()
-        actions.addWidget(self.use_input_bridge)
-        actions.addStretch(1)
         self.bridge_reinstall_button = QPushButton("重装桥接器", panel)
         self.bridge_reinstall_button.setToolTip("将本包的桥接宿主加载到当前游戏。")
         self.bridge_reinstall_button.clicked.connect(self._request_input_bridge_reinstall)
         actions.addWidget(self.bridge_reinstall_button)
         self.bridge_refresh_button = QPushButton("刷新状态", panel)
         self.bridge_refresh_button.setObjectName("quietButton")
-        self.bridge_refresh_button.clicked.connect(self.inputBridgeRefreshRequested.emit)
+        self.bridge_refresh_button.clicked.connect(self._refresh_input_bridge)
         actions.addWidget(self.bridge_refresh_button)
+        actions.addStretch(1)
         layout.addLayout(actions)
 
-        self.input_bridge_status = QLabel(panel)
-        self.input_bridge_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.input_bridge_status.setWordWrap(True)
-        self.bridge_bundled_version = QLabel("随包桥接版本未确认", panel)
-        self.bridge_bundled_version.setProperty("caption", True)
         self.bridge_feedback = QLabel(panel)
         self.bridge_feedback.setTextFormat(Qt.TextFormat.PlainText)
         self.bridge_feedback.setWordWrap(True)
         self.bridge_feedback.hide()
-        layout.addWidget(self.input_bridge_status)
-        layout.addWidget(self.bridge_bundled_version)
         layout.addWidget(self.bridge_feedback)
         return panel
 
-    def _change_input_bridge_enabled(self, checked: bool) -> None:
-        if checked:
-            QMessageBox.warning(
-                self,
-                "风险提示",
-                "有违规风险，自行使用。\n\n"
-                "切换后立即保存，下一次桥接任务会自动加载输入器。"
-                "如果游戏中仍加载着不支持热更新的旧版桥接器，需要重启游戏一次。",
-            )
-        try:
-            self._settings.set_value("game/use_input_bridge", checked)
-            self._settings.sync_checked()
-        except OSError as exc:
-            self._settings.set_value("game/use_input_bridge", self._saved_input_bridge_enabled)
-            self.use_input_bridge.setChecked(self._saved_input_bridge_enabled)
-            self._show_bridge_feedback(f"输入设置保存失败。{exc}", error=True)
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._refresh_input_bridge)
+        self._bridge_refresh_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._bridge_refresh_timer.stop()
+        super().hideEvent(event)
+
+    @Slot()
+    def _refresh_input_bridge(self) -> None:
+        if not self.input_bridge_panel.isVisible() or self._bridge_status_pending or self._bridge_reinstalling:
             return
-        self._saved_input_bridge_enabled = checked
-        self._refresh_input_bridge_status()
-        self.inputBridgeEnabledChanged.emit(checked)
+        self._bridge_status_pending = True
+        self.bridge_refresh_button.setEnabled(False)
+        self.inputBridgeStatusRequested.emit()
 
     def set_input_bridge_task_active(self, active: bool) -> None:
         self._bridge_task_active = active
         self._sync_input_bridge_controls()
 
     def _sync_input_bridge_controls(self) -> None:
-        editable = not self._bridge_task_active and not self._bridge_reinstalling
-        self.use_input_bridge.setEnabled(editable)
-        self.bridge_reinstall_button.setEnabled(editable)
-        self.bridge_refresh_button.setEnabled(not self._bridge_reinstalling)
+        self.use_input_bridge.setEnabled(not self._bridge_task_active and not self._bridge_reinstalling)
+        self.bridge_reinstall_button.setEnabled(not self._bridge_task_active and not self._bridge_reinstalling)
+        self.bridge_refresh_button.setEnabled(not self._bridge_status_pending and not self._bridge_reinstalling)
+
+    @Slot(dict)
+    def show_input_bridge_status(self, payload: dict) -> None:
+        self._bridge_status_pending = False
+        self._sync_input_bridge_controls()
+        state = payload.get("state")
+        label = {
+            "no_game": "未找到游戏窗口",
+            "not_detected": "未检测到桥接器",
+            "bootstrap_only": "引导器已加载，运行模块待加载",
+            "starting": "运行模块已加载，正在初始化",
+            "ready": "桥接器已加载，可用",
+            "capture_unsupported": "桥接器已加载，当前配置不支持桥接截图",
+            "transition": "桥接器正在加载或卸载",
+            "failed": "桥接器初始化失败",
+            "restart_required": "游戏中的桥接器版本较旧，请重启游戏",
+            "unreachable": "无法读取桥接器状态",
+        }.get(state, "状态未知")
+        error = payload.get("error")
+        self.bridge_status.setText(f"{label}。{self._bridge_error_text(error)}" if error else label)
+
+        loaded = payload.get("host_hash") or ""
+        bundled = payload.get("bundled_hash") or ""
+        comparison = ""
+        if loaded and bundled:
+            comparison = "（与本包一致）" if loaded == bundled else "（与本包不同）"
+        self.bridge_loaded_version.setText(f"{loaded[:12]}{comparison}" if loaded else "—")
+        self.bridge_loaded_version.setToolTip(loaded)
+        self.bridge_bundled_version.setText(bundled[:12] if bundled else "无法读取")
+        self.bridge_bundled_version.setToolTip(bundled or str(payload.get("bundle_error") or ""))
+
+    @staticmethod
+    def _bridge_error_text(message: str) -> str:
+        if "No profile matches GameAssembly, UnityPlayer and metadata fingerprints" in message:
+            return "当前游戏客户端与桥接器配置不匹配。如果刚更新过桥接器，请重启游戏后再试。"
+        return message.removeprefix("TargetRuntimeError: ")
 
     def _request_input_bridge_reinstall(self) -> None:
         self._bridge_reinstalling = True
@@ -355,58 +396,25 @@ class SettingsHubPage(QWidget):
         self.bridge_feedback.style().polish(self.bridge_feedback)
         self.bridge_feedback.show()
 
-    @staticmethod
-    def _bridge_error_text(message: str) -> str:
-        if "No profile matches GameAssembly, UnityPlayer and metadata fingerprints" in message:
-            return "当前游戏客户端与桥接器配置不匹配。如果刚更新过桥接器，请重启游戏后再试。"
-        return message.removeprefix("TargetRuntimeError: ").removeprefix("RuntimeError: ")
-
-    def set_input_bridge_version(self, version: dict | None) -> None:
-        self._input_bridge_version = version if isinstance(version, dict) else {"state": "unknown"}
-        self._refresh_input_bridge_status()
-
-    def _refresh_input_bridge_status(self) -> None:
-        enabled = self._saved_input_bridge_enabled
-        text = "已启用" if enabled else "未启用"
-        tooltip = "输入开关决定下一次任务使用的方式。"
-        state = self._input_bridge_version.get("state")
-        host = self._input_bridge_version.get("host_hash")
-        bundled = self._input_bridge_version.get("bundled_hash")
-        appearance = "success" if enabled else ""
-        if state and state != "loaded":
-            version_text = {
-                "no_target": "未检测到游戏",
-                "unavailable": "未检测到桥接器",
-                "unloaded": "桥接器未加载",
-                "bootstrap_only": "引导器已加载，运行模块待加载",
-                "transition": "桥接器切换中",
-                "starting": "桥接器正在初始化",
-                "legacy": "旧版桥接器 · 版本未知",
-                "failed": "桥接器初始化或卸载失败",
-                "capture_unsupported": "桥接器已加载，当前配置不支持桥接截图",
-            }.get(state, "桥接版本未确认")
-            text += f" · {version_text}"
-            if state in {"legacy", "failed", "capture_unsupported"}:
-                appearance = "warning"
-        if host:
-            text += f" · 游戏内版本 {host[:10]}"
-            tooltip += f"\n游戏内桥接版本 SHA-256 {host}"
-            if bundled:
-                matches = host == bundled
-                text += "（与随包一致）" if matches else "（与随包不同）"
-                tooltip += f"\n随包桥接版本 SHA-256 {bundled}"
-                if not matches:
-                    appearance = "warning"
-        if error := self._input_bridge_version.get("error"):
-            text += f"。{self._bridge_error_text(error)}"
-            appearance = "warning"
-        self.input_bridge_status.setText(text)
-        self.input_bridge_status.setToolTip(tooltip)
-        self.input_bridge_status.setProperty("status", appearance)
-        self.input_bridge_status.style().unpolish(self.input_bridge_status)
-        self.input_bridge_status.style().polish(self.input_bridge_status)
-        self.bridge_bundled_version.setText(f"随包桥接版本 {bundled[:10]}" if bundled else "随包桥接版本未确认")
-        self.bridge_bundled_version.setToolTip(bundled or "")
+    def _change_input_bridge_enabled(self, checked: bool) -> None:
+        previous = self._bool_value("game/use_input_bridge", False)
+        if checked:
+            QMessageBox.warning(
+                self,
+                "风险提示",
+                "有违规风险，自行使用。\n\n"
+                "切换后立即保存，下一次桥接任务会自动加载输入器。"
+                "如果游戏中仍加载着不支持热更新的旧版桥接器，需要重启游戏一次。",
+            )
+        try:
+            self._settings.set_value("game/use_input_bridge", checked)
+            self._settings.sync_checked()
+        except OSError as exc:
+            self._settings.set_value("game/use_input_bridge", previous)
+            self.use_input_bridge.setChecked(previous)
+            self._show_bridge_feedback(f"输入设置保存失败。{exc}", error=True)
+            return
+        self.inputBridgeEnabledChanged.emit(checked)
 
     @staticmethod
     def _section(text: str, parent: QWidget) -> QLabel:
@@ -478,9 +486,7 @@ class SettingsHubPage(QWidget):
             self.show_hotkey_status(f"保存的快捷键无效，请重新设置：{invalid_hotkey}", error=True)
         self.executable_path.setText(str(self._settings.value("game/executable_path", "") or ""))
         self.launch_if_needed.setChecked(self._bool_value("game/launch_if_not_running", True))
-        self._saved_input_bridge_enabled = self._bool_value("game/use_input_bridge", False)
-        self.use_input_bridge.setChecked(self._saved_input_bridge_enabled)
-        self._refresh_input_bridge_status()
+        self.use_input_bridge.setChecked(self._bool_value("game/use_input_bridge", False))
         self.window_timeout.setValue(int(self._settings.value("game/window_timeout_sec", 90)))
         self.settle_rounds.setValue(int(self._settings.value("game/max_settle_rounds", 300)))
         force = self._bool_value("game/force_after_timeout", True)

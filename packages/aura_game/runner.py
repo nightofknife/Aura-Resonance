@@ -293,40 +293,39 @@ class EmbeddedGameRunner:
         token = current_plan_name.set(str(game_name))
         try:
             target_runtime = service_registry.get_service_instance("target_runtime")
-            input_bridge_status = getattr(target_runtime, "input_bridge_status", None)
-            try:
-                summary = target_runtime.target_summary()
-            except Exception as exc:
-                if not callable(input_bridge_status) or getattr(exc, "code", None) != "window_not_found":
-                    raise
-                return {"ok": False, "game_name": game_name, "error": str(exc),
-                        "input_bridge": input_bridge_status({})}
+            summary = target_runtime.target_summary()
             runtime_health = target_runtime.self_check()
             capture = (
                 dict(runtime_health.get("capture") or {})
                 if isinstance(runtime_health, Mapping)
                 else {}
             )
-            result = {
+            return {
                 "ok": True,
                 "game_name": game_name,
                 "target": summary,
                 "capture": capture,
             }
-            if callable(input_bridge_status):
-                result["input_bridge"] = input_bridge_status(summary)
-            return result
         finally:
             current_plan_name.reset(token)
 
-    def reinstall_input_bridge(self) -> None:
+    def input_bridge_status(self) -> Dict[str, Any]:
+        self._ensure_running_runtime()
+        token = current_plan_name.set("resonance_pc")
+        try:
+            bridge = service_registry.get_service_instance("plans/resonance_pc/resonance_pc_input_bridge")
+            return bridge.installation_status()
+        finally:
+            current_plan_name.reset(token)
+
+    def reinstall_input_bridge(self) -> Dict[str, Any]:
         runtime = self._ensure_running_runtime()
         if runtime.get_active_runs_snapshot():
             raise RuntimeError("请先停止正在运行的任务，再重装桥接器。")
         token = current_plan_name.set("resonance_pc")
         try:
             bridge = service_registry.get_service_instance("plans/resonance_pc/resonance_pc_input_bridge")
-            bridge.reinstall()
+            return bridge.reinstall()
         finally:
             current_plan_name.reset(token)
 
@@ -759,8 +758,11 @@ class SubprocessGameRunner:
     def target_status(self, *, game_name: str) -> Dict[str, Any]:
         return self._request("target_status", game_name=game_name)
 
-    def reinstall_input_bridge(self) -> None:
-        self._request("reinstall_input_bridge")
+    def input_bridge_status(self) -> Dict[str, Any]:
+        return self._request("input_bridge_status")
+
+    def reinstall_input_bridge(self) -> Dict[str, Any]:
+        return self._request("reinstall_input_bridge")
 
     def target_snapshot(self, *, game_name: str, backend: Optional[str] = None) -> Dict[str, Any]:
         return self._request("target_snapshot", game_name=game_name, backend=backend)
