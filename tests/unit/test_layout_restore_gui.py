@@ -69,11 +69,16 @@ def test_stopping_waits_for_runner_and_converges_task_row(window):
     assert page.run_button.isEnabled()
 
 
-def test_arrival_setting_has_one_value_and_game_path_label_updates(window):
+def test_arrival_setting_waits_for_explicit_save_and_game_path_label_updates(window):
     window.trade_page.arrival_timeout_minutes.setValue(90)
     assert window.settings_page.trade_arrival_timeout.value() == 90
     window.settings_page.trade_arrival_timeout.setValue(45)
+    assert window.trade_page.arrival_timeout_minutes.value() == 90
+
+    window.settings_page.save_values()
+
     assert window.trade_page.arrival_timeout_minutes.value() == 45
+    assert window._settings.load_trade_inputs()["arrival_timeout_seconds"] == 45 * 60
     window.settings_page.gamePathSaved.emit("D:/game/雷索纳斯.exe")
     assert "D:/game/雷索纳斯.exe" in window.workflow_page.startup_path_label.text()
 

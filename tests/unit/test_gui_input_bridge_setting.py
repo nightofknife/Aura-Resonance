@@ -33,6 +33,8 @@ def test_checkbox_defaults_warning_and_persistence(repository, monkeypatch):
     warning = Mock()
     monkeypatch.setattr(QMessageBox, "warning", warning)
     page = SettingsHubPage(repository)
+    changes = []
+    page.inputBridgeEnabledChanged.connect(changes.append)
     assert not page.use_input_bridge.isChecked()
     assert page.use_input_bridge.text() == "使用桥接输入器"
     assert page.input_bridge_status.text() == "未启用"
@@ -41,38 +43,38 @@ def test_checkbox_defaults_warning_and_persistence(repository, monkeypatch):
         page,
         "风险提示",
         "有违规风险，自行使用。\n\n"
-        "保存设置后，下一次桥接任务会自动加载输入器。"
+        "切换后立即保存，下一次桥接任务会自动加载输入器。"
         "如果游戏中仍加载着不支持热更新的旧版桥接器，需要重启游戏一次。",
     )
-    assert not repository.value("game/use_input_bridge", False)
-    assert page.input_bridge_status.text() == "未启用（待保存）"
-    page.save_values()
+    assert repository.value("game/use_input_bridge", False) is True
+    assert changes == [True]
     assert page.input_bridge_status.text() == "已启用"
     restored = SettingsHubPage(repository)
     assert restored.use_input_bridge.isChecked()
-    assert restored.input_bridge_status.text() == "已启用"
-    assert warning.call_count == 1
-    restored.use_input_bridge.click()
-    assert restored.input_bridge_status.text() == "已启用（待保存）"
-    restored._cancel()
-    assert restored.use_input_bridge.isChecked()
-    assert restored.input_bridge_status.text() == "已启用"
-    restored.use_input_bridge.click()
-    restored.save_values()
-    assert not repository.value("game/use_input_bridge", False)
-    assert restored.input_bridge_status.text() == "未启用"
+
+    page.use_input_bridge.click()
+    page.discard_draft()
+    assert repository.value("game/use_input_bridge", True) is False
+    assert changes == [True, False]
+    assert not page.use_input_bridge.isChecked()
+    assert page.input_bridge_status.text() == "未启用"
     assert warning.call_count == 1
 
 
-def test_bridge_status_keeps_saved_value_when_save_fails(repository, monkeypatch):
+def test_bridge_toggle_keeps_saved_value_when_immediate_save_fails(repository, monkeypatch):
     page = SettingsHubPage(repository)
-    page.use_input_bridge.setChecked(True)
+    changes = []
+    page.inputBridgeEnabledChanged.connect(changes.append)
+    monkeypatch.setattr(QMessageBox, "warning", Mock())
     monkeypatch.setattr(repository, "sync_checked", Mock(side_effect=OSError("不可写")))
 
-    page.save_values()
+    page.use_input_bridge.click()
 
-    assert page.input_bridge_status.text() == "未启用（待保存）"
-    assert "设置保存失败" in page.save_result.text()
+    assert not page.use_input_bridge.isChecked()
+    assert repository.value("game/use_input_bridge", True) is False
+    assert page.input_bridge_status.text() == "未启用"
+    assert changes == []
+    assert "输入桥接设置保存失败" in page.save_result.text()
 
 
 def test_status_box_displays_game_version_and_compares_the_bundle(repository):

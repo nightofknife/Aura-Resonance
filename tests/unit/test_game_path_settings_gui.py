@@ -31,7 +31,7 @@ def fake_executable(tmp_path):
 
 
 @pytest.mark.parametrize("save_method", ["browse", "detect_entered", "detect_registry"])
-def test_successful_path_save_notifies_after_persistence(page, fake_executable, monkeypatch, save_method):
+def test_selected_path_waits_for_save_then_notifies(page, fake_executable, monkeypatch, save_method):
     saved = []
     page.gamePathSaved.connect(
         lambda path: saved.append((path, page._settings.value("game/executable_path")))
@@ -50,9 +50,15 @@ def test_successful_path_save_notifies_after_persistence(page, fake_executable, 
             settings_hub_page, "find_registry_executables", lambda **_: (fake_executable,)
         )
         page._detect_executable()
-    assert saved == [(str(fake_executable), str(fake_executable))]
+    assert saved == []
+    assert page._settings.value("game/executable_path", "") == ""
     assert page.executable_path.text() == str(fake_executable)
     assert page.detect_result.property("status") == "success"
+
+    page.save_values()
+
+    assert saved == [(str(fake_executable), str(fake_executable))]
+    assert page.save_result.text() == "设置已保存"
 
 
 def test_editing_path_does_not_notify_before_validation(page, fake_executable):
@@ -67,7 +73,9 @@ def test_invalid_path_does_not_notify_or_replace_saved_path(page, fake_executabl
     page._settings.set_value("game/executable_path", str(fake_executable))
     saved = []
     page.gamePathSaved.connect(saved.append)
-    assert page._save_game_path(str(fake_executable.parent / "missing.exe")) is False
+    page.executable_path.setText(str(fake_executable.parent / "missing.exe"))
+    page.save_values()
+
     assert saved == []
     assert page._settings.value("game/executable_path") == str(fake_executable)
     assert page.detect_result.property("status") == "warning"
@@ -80,10 +88,13 @@ def test_failed_path_flush_does_not_emit_success(page, fake_executable, monkeypa
     def failed_flush():
         raise OSError("injected flush failure")
 
+    page.executable_path.setText(str(fake_executable))
     monkeypatch.setattr(page._settings, "sync_checked", failed_flush)
-    assert page._save_game_path(str(fake_executable)) is False
+    page.save_values()
+
     assert saved == []
-    assert "保存失败" in page.detect_result.text()
+    assert page._settings.value("game/executable_path", "") == ""
+    assert "保存失败" in page.save_result.text()
 
 
 def test_saving_empty_path_notifies_the_saved_clear(page, fake_executable):

@@ -236,7 +236,7 @@ class ScuffleRuntime:
         for member in self.round.get("team", []):
             character_id = member["id"]
             initial_equipment = []
-            for slot, equipment_id in member["equipment"].items():
+            for slot, equipment_id in (member.get("equipment") or {}).items():
                 if equipment_id is not None:
                     entry = self.equipment.get(equipment_id, {})
                     initial_equipment.append({"id": equipment_id, "name": entry.get("name") or str(equipment_id), "slot": slot})
