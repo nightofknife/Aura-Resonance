@@ -155,7 +155,11 @@ def round_result_from(output: Any) -> dict:
     if (type(index) is not int or index < 1 or outcome not in {"cleared", "abandoned"}
             or type(elapsed) is not int or elapsed < 0):
         raise ScuffleError("scuffle_round_result_invalid", "子任务的本局完成结果不完整。")
-    return {"run_index": index, "outcome": outcome, "elapsed_ms": elapsed}
+    result = {"run_index": index, "outcome": outcome, "elapsed_ms": elapsed}
+    cleared_stages = output.get("cleared_stages")
+    if type(cleared_stages) is int and cleared_stages >= 0:
+        result["cleared_stages"] = cleared_stages
+    return result
 
 
 def plan_root_for(engine=None) -> Path:
@@ -215,6 +219,7 @@ class ScuffleRuntime:
         self.last_target: dict = {}
         self.log_file = state.get("log_file", "") or existing_log_file()
         self.equipment = {int(r["id"]): r for r in self.catalog["equipment"]}
+        self.character_names = {int(r["id"]): r.get("name") or str(r["id"]) for r in self.catalog["characters"]}
 
     @property
     def round(self):
@@ -226,15 +231,43 @@ class ScuffleRuntime:
     def _record_sync(self, kind: str, **fields):
         log_record(self.state, kind, **fields)
 
+    def round_progress(self):
+        team = []
+        for member in self.round.get("team", []):
+            character_id = member["id"]
+            initial_equipment = []
+            for slot, equipment_id in member["equipment"].items():
+                if equipment_id is not None:
+                    entry = self.equipment.get(equipment_id, {})
+                    initial_equipment.append({"id": equipment_id, "name": entry.get("name") or str(equipment_id), "slot": slot})
+            team.append({"id": character_id, "name": self.character_names.get(character_id, str(character_id)), "initial_equipment": initial_equipment})
+        progress = {"team": team}
+        if "cleared_stages" in self.round:
+            progress["cleared_stages"] = self.round["cleared_stages"]
+        pending_role = self.round.get("pending_role")
+        if pending_role is not None:
+            progress["pending_role"] = self.character_names.get(pending_role, str(pending_role))
+        assignment = self.round.get("last_assignment")
+        if assignment:
+            equipment_id = assignment["equipment_id"]
+            progress["last_assignment"] = {
+                "name": self.equipment.get(equipment_id, {}).get("name") or str(equipment_id),
+                "position": assignment["screen_index"] + 1,
+            }
+        return progress
+
     async def commit(self, stage: str | None = None, **event_fields):
         if stage is not None:
             self.state["stage"] = stage
         self.state["sequence"] += 1
+        self.state["round_progress"] = self.round_progress()
         await self.store.set(self.key, copy.deepcopy(self.state))
         payload = {
             "schema": PROGRESS_SCHEMA, "cid": self.state["cid"],
             "sequence": self.state["sequence"], "run_index": self.state["run_index"],
             "run_count": self.state["run_count"], "completed_runs": self.state["completed_runs"],
+            "cleared_runs": self.state["cleared_runs"], "abandoned_runs": self.state["abandoned_runs"],
+            "round_progress": self.state["round_progress"],
             "stage": self.state["stage"], "status": self.state["status"],
             "log_dir": self.state.get("log_dir", ""), "log_file": self.log_file, **event_fields,
         }
@@ -485,7 +518,8 @@ class ScuffleRuntime:
         self.state["run_index"] = run_index
         self.state["round"] = {"index": run_index, "phase": "coin", "team": [], "positions": [],
                                "pending_role": None, "pending_loot": None, "outcome": None,
-                               "returned_home": False, "started_at": time.time(), "opened_boxes": 0}
+                               "returned_home": False, "started_at": time.time(), "opened_boxes": 0,
+                               "cleared_stages": 0}
         await self.record("round_started")
         await self.commit("coin")
 
@@ -563,6 +597,10 @@ class ScuffleRuntime:
             await self.commit("battle")
         elif phase == "victory":
             frame = await self.click_transition("victory", "next", ("loot_select", "settlement"), source_confirmed=True)
+            # A confirmed departure from victory counts once, including a final
+            # victory that goes directly to settlement. Legacy rounds have no baseline.
+            if "cleared_stages" in self.round:
+                self.round["cleared_stages"] += 1
             if frame["scene"] == "settlement":
                 self.round.update(phase="ready_settlement", outcome="cleared")
                 await self.commit("settlement")
@@ -696,6 +734,8 @@ class ScuffleRuntime:
             raise ScuffleError("scuffle_duplicate_round_commit", "本局已计数或局次不一致。")
         await self.scene("home", stable=1)
         result={"run_index":self.state["run_index"],"outcome":self.round["outcome"],"elapsed_ms":max(0,int((time.time()-self.round["started_at"])*1000))}
+        if "cleared_stages" in self.round:
+            result["cleared_stages"] = self.round["cleared_stages"]
         await self.record("round_completed", result=result, team=self.round["team"])
         self.state["completed_runs"] += 1
         self.state["cleared_runs" if result["outcome"]=="cleared" else "abandoned_runs"] += 1
@@ -783,9 +823,11 @@ def _finish_result(state, round_results):
     if (sum(row["outcome"] == "cleared" for row in rounds) != state["cleared_runs"]
             or sum(row["outcome"] == "abandoned" for row in rounds) != state["abandoned_runs"]):
         raise ScuffleError("scuffle_round_results_invalid", "每局结果与已完成计数不一致。")
-    result={"success":True,"status":"completed","run_count":state["run_count"],"completed_runs":state["completed_runs"],
+    result={"success":True,"status":"completed","run_count":state["run_count"],"run_index":state["run_index"],"completed_runs":state["completed_runs"],
             "cleared_runs":state["cleared_runs"],"abandoned_runs":state["abandoned_runs"],"rounds":rounds,
             "log_dir":state.get("log_dir", ""),"log_file":state.get("log_file", "")}
+    if "round_progress" in state:
+        result["round_progress"] = state["round_progress"]
     log_record(state, "run_completed", result=result)
     return result
 
@@ -799,7 +841,9 @@ async def finish(session_key,state_store,event_bus=None,round_results=None):
     if event_bus is not None:
         try:
             await event_bus.publish(Event(name=PROGRESS_EVENT,payload={"schema":PROGRESS_SCHEMA,"cid":state["cid"],"sequence":state["sequence"]+1,
-                "run_index":state["run_index"],"run_count":state["run_count"],"completed_runs":state["completed_runs"],"stage":"completed","status":"completed","log_dir":state["log_dir"]}))
+                "run_index":state["run_index"],"run_count":state["run_count"],"completed_runs":state["completed_runs"],
+                "cleared_runs":state["cleared_runs"],"abandoned_runs":state["abandoned_runs"],
+                "round_progress":state.get("round_progress", {}),"stage":"completed","status":"completed","log_dir":state["log_dir"]}))
         except Exception as exc:
             logger.warning("Scuffle final progress delivery failed: %s", exc)
     await state_store.delete(session_key)
