@@ -8,8 +8,8 @@ from packages.resonance_shared.deep_dive_shop import normalize_shop_policy, shop
 from . import _deep_dive_event_flow as healing
 from . import _deep_dive_vortex_flow as vortex
 from ._deep_dive_choice_target import (
-    can_retry, choice_target, matching_card, native_key, new_card_panel, ordered_cards,
-    pending_target, preferred_card, result_progress, target_fields,
+    can_retry, card_pick_changed, choice_target, matching_card, native_key, new_card_panel, next_card,
+    pending_target, result_progress, selected_before_pick, target_fields,
 )
 from ._deep_dive_native_choices import is_formation_page
 from ._deep_dive_node_rewards import ITEM_REPLACEMENT, RESULT
@@ -43,7 +43,8 @@ def create_context(event_type, owner, now, *, source_action_id=None, resume='sca
 
 def _signature(o):
     shop = o.get('shop', {})
-    return repr((o.get('scene'), [(r.get('point'), r.get('selected'), r.get('recommended'), native_key(r.get('native')))
+    return repr((o.get('scene'), o.get('event_option_id'), o.get('card_count_required', 1),
+                 [(r.get('point'), r.get('selected'), r.get('recommended'), native_key(r.get('native')))
                                   for r in o.get('cards', [])], native_key(o.get('native')),
                  o.get('formation_level_id'), native_key(o.get('battle_retry')),
                  shop.get('subject_id'), shop.get('revision'), shop.get('status')))
@@ -202,8 +203,7 @@ def _reward_step(context, o, now, resume_scenes):
     if pending:
         kind = pending['action']
         target = matching_card(cards, pending)
-        if kind == 'select_reward' and scene in SELECTION and 'native' in pending and (
-                target is None or any(card['selected'] and card is not target for card in cards)):
+        if kind == 'select_reward' and scene in SELECTION and card_pick_changed(cards, pending, target):
             return _step('blocked', reason='native_reward_selection_changed')
         accepted = ((kind == 'select_reward' and scene in SELECTION and target and target['selected'])
                     or (kind == 'confirm_reward' and
@@ -220,16 +220,13 @@ def _reward_step(context, o, now, resume_scenes):
         else:
             return _step()
     if scene in SELECTION:
-        cards = ordered_cards(cards)
-        if len(cards) not in (1, 2, 3):
-            return _step('blocked', reason='unsupported_reward_card_count')
-        target = confirmed_card or preferred_card(cards)
-        if not target.get('recommended') and any(r['selected'] and r is not target for r in cards):
-            return _step('blocked', reason='non_target_reward_selected')
+        target, error = next_card(o, confirmed_card)
+        if error:
+            return _step('blocked', reason=error)
         kind = 'confirm_reward' if target['selected'] else 'select_reward'
         point = o.get('click') if target['selected'] else target.get('point')
         input_target = choice_target(target, 'confirm' if target['selected'] else 'select', point)
-        return _issue(reward, kind, input_target, now, target=target.get('point'))
+        return _issue(reward, kind, input_target, now, target=target.get('point'), **selected_before_pick(o))
     kind = 'discard_new_item' if scene == ITEM_REPLACEMENT else 'dismiss_reward'
     target = choice_target(o, 'discard' if scene == ITEM_REPLACEMENT else 'confirm', o.get('click'))
     return _issue(reward, kind, target, now, visual=o.get('result_visual'), result_scene=scene)
@@ -254,6 +251,11 @@ def advance_context(context, observation, now, *, event_option_policy=None):
         if kind in {'healing', 'item', 'vortex'}:
             (vortex if kind == 'vortex' else healing).reset_observation(context['flow'])
         return _step()
+    if (scene in {'battle_victory', 'battle_defeat'} and context.get('battle_level')
+            and o.get('native') and o['native']['subject_id'] != context['battle_level']):
+        reason = ('battle_retry_level_mismatch' if context['phase'] in {'battle_retry_wait', 'battle_retry_prompt'}
+                  else 'battle_result_level_mismatch')
+        return _step('blocked', reason=reason)
     if context['phase'] == 'battle_retry_prompt':
         return _battle_retry_prompt(context, o, now)
     if context['phase'] == 'battle_retry_wait':
@@ -408,6 +410,10 @@ def advance_context(context, observation, now, *, event_option_policy=None):
         return _issue(context, 'battle_next', choice_target(o, 'confirm', o.get('click')), now)
     if context['phase'] == 'battle_rewards':
         resume = BOARD | ({'event_ending'} if context['owner'] == 'vortex_sub_battle' else {'rest_area'})
+        if (context['owner'] == 'vortex_sub_battle' and scene == 'event_options'
+                and context.get('next_event_id') is not None
+                and o.get('event_option_id') == context['next_event_id']):
+            resume.add('event_options')
         if scene in REWARD or context.get('reward'):
             return _reward_step(context, o, now, resume)
         if context['victory'] and scene in resume and now - context['stable_since'] >= 1:

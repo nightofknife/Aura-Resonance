@@ -1,8 +1,8 @@
 {
   "source_hashes": {
-    "RogueEventFactory": "15ee70cb34ee9b980a4c2bedafef0e44726d34b0b4749c78e8fe0796fb30a411",
-    "ActivityListFactory": "a0ce179edf9872ff4d353923c6696eb065fae3d94b859573c7058c420a572fed",
-    "RogueOrderFactory": "575cb878aa3e05366ff4769352884c49468c2b9ec2a14b6dec483259c51f50f4"
+    "RogueEventFactory": "9a9b0137457a9bd45ac5e0f37cdf4fa63428a9cc080e13c0bc5f64c7e9092c7e",
+    "ActivityListFactory": "af068e3455a3904a60782e341d3f4373861c87fe553aed2d705836019ef9f537",
+    "RogueOrderFactory": "a4f83c367a3da493469030878c369437e84287d3d0ab8979e071060739ea240e"
   },
   "events": [
     {
@@ -517,7 +517,8 @@
       "options": [
         86100336,
         86100337
-      ]
+      ],
+      "next_encounter_id": 89800076
     },
     {
       "id": 89800076,
@@ -537,7 +538,8 @@
         86100328,
         86100329,
         86100330
-      ]
+      ],
+      "next_encounter_id": 89800073
     },
     {
       "id": 89800073,
@@ -547,7 +549,8 @@
         86100332,
         86100331,
         86100333
-      ]
+      ],
+      "next_encounter_id": 89800074
     },
     {
       "id": 89800074,
@@ -566,7 +569,8 @@
         86100319,
         86100320,
         86100321
-      ]
+      ],
+      "next_encounter_id": 89800070
     },
     {
       "id": 89800070,
@@ -576,7 +580,8 @@
         86100322,
         86100323,
         86100324
-      ]
+      ],
+      "next_encounter_id": 89800071
     },
     {
       "id": 89800071,
@@ -626,11 +631,12 @@
       "text_key": "text_102",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101961,
+      "default_fallback": true
     },
     {
       "id": 86100275,
@@ -669,10 +675,12 @@
       ],
       "text_key": "text_100",
       "group": "Action:StepNum",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100273,
@@ -714,10 +722,12 @@
       ],
       "text_key": "text_097",
       "group": "LoseBuff:StepNum",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100270,
@@ -751,12 +761,12 @@
       ],
       "text_key": "text_098",
       "group": "Discard:StepNum",
-      "blocked": true,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "blocked": false,
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100271,
@@ -846,11 +856,11 @@
       "text_key": "text_095",
       "group": "LoseEquip:Reward.Currency",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃组合效果"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100267,
@@ -957,13 +967,11 @@
       "text_key": "text_096",
       "group": "Reward.Equip.Random:Reward.None.None",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多件或混合奖励",
-        "奖励数量或货币",
-        "尘埃或未知奖励"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100264,
@@ -1287,11 +1295,12 @@
       "text_key": "text_089",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101960,
+      "default_fallback": true
     },
     {
       "id": 86100262,
@@ -1843,13 +1852,12 @@
       ],
       "text_key": "text_086",
       "group": "Level",
-      "battle_level": 20101959,
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101959
     },
     {
       "id": 86100258,
@@ -2473,11 +2481,11 @@
       "text_key": "text_088",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100254,
@@ -2507,12 +2515,12 @@
       "text_key": "text_082",
       "group": "Level:Intensify",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗",
-        "多目标强化"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101956,
+      "default_fallback": true
     },
     {
       "id": 86100255,
@@ -2531,11 +2539,12 @@
       "text_key": "text_083",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101957,
+      "default_fallback": true
     },
     {
       "id": 86100256,
@@ -2554,11 +2563,12 @@
       "text_key": "text_084",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101958,
+      "default_fallback": true
     },
     {
       "id": 86100257,
@@ -2685,11 +2695,10 @@
       "text_key": "text_080",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
+      "supported": true,
+      "unsupported_reasons": [],
       "priority": 10,
+      "native_only": true,
       "battle_level": 20101955
     },
     {
@@ -2752,13 +2761,12 @@
       ],
       "text_key": "text_078",
       "group": "Level",
-      "battle_level": 20101954,
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101954
     },
     {
       "id": 86100251,
@@ -2790,11 +2798,11 @@
       "text_key": "text_079",
       "group": "LoseBuff:Recover+",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "随机或多件丢弃"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100248,
@@ -2813,11 +2821,12 @@
       "text_key": "text_076",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101953,
+      "default_fallback": true
     },
     {
       "id": 86100249,
@@ -3020,10 +3029,12 @@
       ],
       "text_key": "text_072",
       "group": "Reward.Equip.Random:Action",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100245,
@@ -3127,10 +3138,12 @@
       ],
       "text_key": "text_073",
       "group": "Reward.Equip.Random:StepNum",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100246,
@@ -3398,10 +3411,12 @@
       ],
       "text_key": "text_074",
       "group": "Action:Reward.Equip.Random",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100247,
@@ -3449,11 +3464,11 @@
       "text_key": "text_068",
       "group": "Discard:Recover+",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100240,
@@ -4355,10 +4370,12 @@
       ],
       "text_key": "text_065",
       "group": "Action:Reward.Buff.Random",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100238,
@@ -4635,11 +4652,11 @@
       "text_key": "text_066",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100239,
@@ -4759,11 +4776,11 @@
       "text_key": "text_061",
       "group": "Reward.Equip.Random:Intensify",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多目标强化"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100234,
@@ -5088,12 +5105,12 @@
       ],
       "text_key": "text_057",
       "group": "Action:Reward.Currency",
-      "blocked": true,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃组合效果"
-      ],
-      "priority": 10
+      "blocked": false,
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100229,
@@ -5121,10 +5138,12 @@
       ],
       "text_key": "text_058",
       "group": "Action:Recover+",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100230,
@@ -5460,10 +5479,12 @@
       ],
       "text_key": "text_059",
       "group": "Action:Reward.Buff.Random",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100232,
@@ -5819,11 +5840,11 @@
       "text_key": "text_054",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100227,
@@ -6100,11 +6121,11 @@
       "text_key": "text_055",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100228,
@@ -6460,11 +6481,11 @@
       "text_key": "text_051",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100223,
@@ -6808,11 +6829,11 @@
       "text_key": "text_052",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100224,
@@ -7088,11 +7109,11 @@
       "text_key": "text_053",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100225,
@@ -9357,10 +9378,12 @@
       ],
       "text_key": "text_040",
       "group": "StepNum",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100207,
@@ -10656,10 +10679,12 @@
       ],
       "text_key": "text_031",
       "group": "Action",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100202,
@@ -10736,10 +10761,12 @@
       ],
       "text_key": "text_028",
       "group": "StepNum",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100200,
@@ -11679,10 +11706,12 @@
       ],
       "text_key": "text_023",
       "group": "Action",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100194,
@@ -11958,10 +11987,12 @@
       ],
       "text_key": "text_022",
       "group": "SpinNum",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100193,
@@ -13305,10 +13336,12 @@
       ],
       "text_key": "text_009",
       "group": "SpinNum",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100118,
@@ -13361,10 +13394,12 @@
       ],
       "text_key": "text_007",
       "group": "Action",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100117,
@@ -13750,11 +13785,11 @@
       "text_key": "text_000",
       "group": "Intensify",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多目标强化"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100112,
@@ -13776,11 +13811,11 @@
       "text_key": "text_001",
       "group": "Intensify",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多目标强化"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100113,
@@ -13835,11 +13870,12 @@
       "text_key": "text_161",
       "group": "Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800092,
+      "default_fallback": true
     },
     {
       "id": 86100310,
@@ -13878,12 +13914,13 @@
       "text_key": "text_163",
       "group": "Level:Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项",
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101978,
+      "next_event_id": 89800090,
+      "default_fallback": true
     },
     {
       "id": 86100312,
@@ -13910,11 +13947,11 @@
       "text_key": "text_164",
       "group": "Discard",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100313,
@@ -13955,10 +13992,12 @@
       ],
       "text_key": "text_166",
       "group": "Action",
-      "blocked": true,
+      "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": 10
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100315,
@@ -13977,11 +14016,12 @@
       "text_key": "text_158",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101979,
+      "default_fallback": true
     },
     {
       "id": 86100316,
@@ -14008,11 +14048,11 @@
       "text_key": "text_159",
       "group": "Discard",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100317,
@@ -14069,12 +14109,12 @@
       "text_key": "text_154",
       "group": "Discard:Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项",
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800087,
+      "default_fallback": true
     },
     {
       "id": 86100303,
@@ -14121,12 +14161,12 @@
       "text_key": "text_148",
       "group": "Discard:Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项",
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800089,
+      "default_fallback": true
     },
     {
       "id": 86100305,
@@ -14805,11 +14845,10 @@
       "text_key": "text_146",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
+      "supported": true,
+      "unsupported_reasons": [],
       "priority": 10,
+      "native_only": true,
       "battle_level": 20101977
     },
     {
@@ -15836,11 +15875,12 @@
       "text_key": "text_145",
       "group": "Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800083,
+      "default_fallback": true
     },
     {
       "id": 86100190,
@@ -15859,11 +15899,12 @@
       "text_key": "text_141",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101999,
+      "default_fallback": true
     },
     {
       "id": 86100191,
@@ -15882,11 +15923,12 @@
       "text_key": "text_142",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20102000,
+      "default_fallback": true
     },
     {
       "id": 86100296,
@@ -15917,11 +15959,12 @@
       "text_key": "text_136",
       "group": "Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800082,
+      "default_fallback": true
     },
     {
       "id": 86100180,
@@ -15940,11 +15983,12 @@
       "text_key": "text_137",
       "group": "Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800080,
+      "default_fallback": true
     },
     {
       "id": 86100181,
@@ -16204,12 +16248,11 @@
       "text_key": "text_133",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多件或特殊奖励包",
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100186,
@@ -16377,12 +16420,11 @@
       "text_key": "text_134",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多件或特殊奖励包",
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100187,
@@ -16638,12 +16680,11 @@
       "text_key": "text_139",
       "group": "LoseBuff:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多件或特殊奖励包",
-        "随机或多件丢弃"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100183,
@@ -16807,11 +16848,11 @@
       "text_key": "text_140",
       "group": "LoseBuff:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "随机或多件丢弃"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100184,
@@ -17194,12 +17235,12 @@
       "text_key": "text_132",
       "group": "Reward.Buff.Random:Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项",
-        "多件或特殊奖励包"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800078,
+      "default_fallback": true
     },
     {
       "id": 86100178,
@@ -17218,12 +17259,10 @@
       "text_key": "text_130",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗",
-        "单选项事件布局"
-      ],
+      "supported": true,
+      "unsupported_reasons": [],
       "priority": 10,
+      "native_only": true,
       "battle_level": 20101997
     },
     {
@@ -17247,11 +17286,12 @@
       "text_key": "text_122",
       "group": "LoseBuff",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100337,
@@ -17263,7 +17303,8 @@
       "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": -10
+      "priority": -10,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100338,
@@ -17285,12 +17326,12 @@
       "text_key": "text_124",
       "group": "Intensify",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "多目标强化",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100339,
@@ -17325,7 +17366,8 @@
       "supported": true,
       "unsupported_reasons": [],
       "priority": 10,
-      "native_only": true
+      "native_only": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100340,
@@ -17343,12 +17385,13 @@
       ],
       "text_key": "text_126",
       "group": "Action",
-      "blocked": true,
-      "supported": false,
-      "unsupported_reasons": [
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "blocked": false,
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100328,
@@ -17692,12 +17735,12 @@
       "text_key": "text_114",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100329,
@@ -17724,12 +17767,12 @@
       "text_key": "text_115",
       "group": "Discard",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100330,
@@ -17741,7 +17784,8 @@
       "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": -10
+      "priority": -10,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100332,
@@ -17768,12 +17812,12 @@
       "text_key": "text_117",
       "group": "Discard",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100331,
@@ -17792,12 +17836,13 @@
       "text_key": "text_118",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101975,
+      "default_fallback": true,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100333,
@@ -17809,7 +17854,8 @@
       "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": -10
+      "priority": -10,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100334,
@@ -17828,12 +17874,13 @@
       "text_key": "text_120",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101976,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100335,
@@ -17845,7 +17892,8 @@
       "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": -10
+      "priority": -10,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100319,
@@ -18189,12 +18237,12 @@
       "text_key": "text_106",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100320,
@@ -18470,12 +18518,12 @@
       "text_key": "text_107",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100321,
@@ -18487,7 +18535,8 @@
       "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": -10
+      "priority": -10,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100322,
@@ -18831,12 +18880,12 @@
       "text_key": "text_109",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100323,
@@ -19112,12 +19161,12 @@
       "text_key": "text_110",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100324,
@@ -19129,7 +19178,8 @@
       "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": -10
+      "priority": -10,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100325,
@@ -19473,12 +19523,12 @@
       "text_key": "text_111",
       "group": "Discard:Reward.Buff.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100326,
@@ -19754,12 +19804,12 @@
       "text_key": "text_112",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除",
-        "跨次遭遇事件"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true,
+      "finishes_encounter_chain": false
     },
     {
       "id": 86100327,
@@ -19771,7 +19821,8 @@
       "blocked": false,
       "supported": true,
       "unsupported_reasons": [],
-      "priority": -10
+      "priority": -10,
+      "finishes_encounter_chain": true
     },
     {
       "id": 86100171,
@@ -19811,12 +19862,12 @@
       "text_key": "text_104",
       "group": "Reward.Currency:Event",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "下一组选项",
-        "尘埃组合效果"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "next_event_id": 89800077,
+      "default_fallback": true
     },
     {
       "id": 86100172,
@@ -20375,11 +20426,11 @@
       "text_key": "text_128",
       "group": "Discard:Reward.Equip.Random",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "尘埃扣除"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "default_fallback": true
     },
     {
       "id": 86100175,
@@ -20398,11 +20449,12 @@
       "text_key": "text_129",
       "group": "Level",
       "blocked": false,
-      "supported": false,
-      "unsupported_reasons": [
-        "事件内战斗"
-      ],
-      "priority": 10
+      "supported": true,
+      "unsupported_reasons": [],
+      "priority": 10,
+      "native_only": true,
+      "battle_level": 20101998,
+      "default_fallback": true
     }
   ]
 }

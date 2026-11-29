@@ -199,6 +199,7 @@ local function read_rest_settlement(url)
     return panel
 end
 
+)lua" R"lua(
 local function read_recovery_exit(url)
     if recovery_map_id == 0 or (url ~= main_url and url ~= quit_url) then return nil end
     local model = package.loaded[runtime_main_prefix .. 'DataModel']
@@ -302,6 +303,7 @@ if command == 'read' then
                 selected_count=panel.selected_count, available_count=panel.available_count,
                 required_count=panel.required_count, party=panel.party}, panel)
     end
+    if panel.kind == 'cards' then tracking.last_card_rows = panel.rows end
     local status = tracking.submitted and 'submitted' or 'ready'
     return describe({status=status, kind=panel.kind, revision=tracking.revision,
             subject_id=panel.subject_id, rows=panel.rows, selected_count=panel.selected_count,
@@ -313,6 +315,15 @@ if panel.kind ~= kind or tracking.revision ~= revision or panel.subject_id ~= su
     return {status='changed'}
 end
 if not panel.ready or tracking.submitted then return {status='waiting'} end
+if kind == 'cards' and command == 'confirm' then
+    local previous = tracking.last_card_rows
+    if not previous or #previous ~= #panel.rows then return {status='changed'} end
+    for i, current in ipairs(panel.rows) do
+        if current.id ~= previous[i].id or current.selected ~= previous[i].selected then
+            return {status='changed'}
+        end
+    end
+end
 local row = panel.rows[index]
 if not row or row.index ~= index or row.id ~= id or row.disabled then return {status='changed'} end
 if command == 'retry_continue' then

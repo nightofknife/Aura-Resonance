@@ -20,7 +20,9 @@ from ....aura_base.src.actions.input_actions import drag as aura_drag
 from ....aura_base.src.actions.wait_actions import sleep as aura_sleep
 from ....aura_base.src.actions.wait_actions import wait_for_image as aura_wait_for_image
 from ....aura_base.src.platform.contracts import TargetRuntimeError
-from ._deep_dive_choice_target import choice_signature, choice_target, native_key, preferred_card
+from ._deep_dive_choice_target import (
+    card_pick_changed, choice_signature, choice_target, native_key, next_card, selected_before_pick,
+)
 from ._deep_dive_native_choices import observe_choice
 from ._deep_dive_opening_options import DIVE_DEPTHS, OPENING_STRATEGIES, validate_opening_options
 
@@ -441,6 +443,7 @@ async def _submit_opening_boon(bridge, transitions=None) -> dict[str, Any]:
     deadline = time.monotonic() + _NEXT_STATE_TIMEOUT_SEC
     previous = None
     selection = None
+    pending_pick = None
     decision = {}
     while time.monotonic() < deadline:
         _check_cancelled()
@@ -453,24 +456,32 @@ async def _submit_opening_boon(bridge, transitions=None) -> dict[str, Any]:
             cards = observation["cards"]
             signature = choice_signature(observation)
             if signature == previous and cards:
-                if selection is None:
-                    target = preferred_card(cards)
-                    selection = native_key(target["native"])
+                target = None
+                if selection is not None:
+                    target = next((card for card in cards if native_key(card["native"]) == selection), None)
+                    if target is None or (pending_pick and card_pick_changed(cards, pending_pick, target)):
+                        raise ConsciousnessDeepDiveError("deep_dive_boon_selection_changed", "开局推力候选已变化。")
+                if target is None or target["selected"]:
+                    target, error = next_card(observation, target)
+                    if error:
+                        raise ConsciousnessDeepDiveError("deep_dive_boon_selection_changed", error)
+                selection = native_key(target["native"])
+                if not decision:
                     decision = dict(boon_slot=target["native"]["index"], boon_id=target["native"]["id"],
                                     recommended=target["recommended"],
                                     recommended_slots=[card["native"]["index"] for card in cards
                                                        if card["recommended"]])
-                else:
-                    target = next((card for card in cards if native_key(card["native"]) == selection), None)
-                    if target is None:
-                        raise ConsciousnessDeepDiveError("deep_dive_boon_selection_changed", "开局推力候选已变化。")
-                if not target["recommended"] and any(card["selected"] and card is not target for card in cards):
-                    raise ConsciousnessDeepDiveError("deep_dive_boon_selection_changed", "已有其他开局推力被选中。")
                 command = "confirm" if target["selected"] else "select"
                 _check_cancelled()
                 status = await tracked_to_thread(bridge.execute_deep_dive_choice, choice_target(target, command, None))
                 _check_cancelled()
+                if command == "select" and status == "applied":
+                    pending_pick = {"native": target["native"], **selected_before_pick(observation)}
+                else:
+                    pending_pick = None
                 if command == "confirm" and status == "submitted":
+                    if observation["card_count_required"] > 1:
+                        decision["boon_ids"] = [card["native"]["id"] for card in cards if card["selected"]]
                     logger.info("[DeepDiveEntry] opening boon selection %s", decision)
                     return decision
                 if status == "changed":

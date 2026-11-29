@@ -8,6 +8,7 @@ from typing import Any
 
 _FREE_BENEFIT, _FREE_EXIT, _PAID_NONCOMBAT, _BATTLE, _UNCLASSIFIED = range(5)
 _ITEM_COSTS = {'LoseEquip': 'dice', 'LoseBuff': 'thrust'}
+_ACTION_QUOTAS = {'Action', 'StepNum', 'SpinNum'}
 _BENEFITS = {'Reward', 'Intensify', 'Recover'}
 
 Option = Mapping[str, Any]
@@ -21,6 +22,8 @@ def _costs(effect: Option) -> list[Cost]:
         return [('hp', -effect['param'])]
     if kind in _ITEM_COSTS:
         return [(_ITEM_COSTS[kind], effect['param'])]
+    if kind in _ACTION_QUOTAS and effect['param'] < 0:
+        return [(kind, -effect['param'])]
     if kind == 'Discard':
         return [(f"item:{item['id']}", item['num']) for item in effect['discardList']]
     return []
@@ -40,9 +43,8 @@ def _classify(option: Option) -> tuple[int, Cost | None]:
     for effect in effects:
         kind = effect['orderType']
         if kind == 'Event' and option.get('next_event_id') == effect['eventId']:
-            # Only catalogued continuations whose reachable choices avoid battle are eligible here.
             followup = True
-        elif kind not in _BENEFITS and kind not in _ITEM_COSTS and kind != 'Discard':
+        elif kind not in _BENEFITS and kind not in _ITEM_COSTS and kind not in _ACTION_QUOTAS and kind != 'Discard':
             return _UNCLASSIFIED, None
         costs.extend(_costs(effect))
 
@@ -55,6 +57,8 @@ def _classify(option: Option) -> tuple[int, Cost | None]:
 
 
 def choose_event_option(candidates: Sequence[Candidate]) -> Candidate:
+    preferred = [row for row in candidates if not row[1].get('default_fallback')]
+    candidates = preferred or candidates
     ranked = [(index, option, *_classify(option)) for index, option in candidates]
     best = min(ranked, key=lambda row: (
         row[2], row[1].get('priority', 10) if row[2] in (_FREE_BENEFIT, _UNCLASSIFIED) else 0, row[0],

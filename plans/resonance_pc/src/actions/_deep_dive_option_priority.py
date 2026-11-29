@@ -15,7 +15,7 @@ def choose_available_event_option(state, observation, preferences=None, *, is_su
     skipped, candidates = [], []
     for index, row in enumerate(rows):
         option_id = row.get('id')
-        followup = row.get('supported_followup_options')
+        paths = row.get('followup_paths')
         if preferences and page_name is None:
             reason = 'native_identity_unverified'
         elif option_id in disabled:
@@ -26,7 +26,7 @@ def choose_available_event_option(state, observation, preferences=None, *, is_su
             reason = 'blocked_by_run_rules'
         elif is_supported is not None and not is_supported(row):
             reason = 'unsupported'
-        elif followup and disabled.issuperset(followup):
+        elif paths is not None and not any(disabled.isdisjoint(path) for path in paths):
             reason = 'followup_all_disabled'
         else:
             candidates.append((index, row))

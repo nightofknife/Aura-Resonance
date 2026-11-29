@@ -405,7 +405,10 @@ def _hud_consensus(state, raw):
         state['last_hud_unknown'] = ['inspiration_progress_pair_inconsistent']
         state['hud_stable'] = 0
         return None
-    signature = [values[key] for key in HUD_KEYS]
+    if type(raw.get('rounds_used')) is int and raw['rounds_used'] >= 0:
+        # Adding a round can leave the remaining count unchanged across an enemy turn.
+        values['rounds_used'] = raw['rounds_used']
+    signature = list(values.values())
     if signature == state.get('hud_signature'):
         state['hud_stable'] += 1
     else:
@@ -491,10 +494,29 @@ def _snapshot(state):
         'plane_epoch', 'scan_epoch', 'map_revision', 'pose_epoch', 'layout', 'wide_reference')}
 
 
+def _record_quota_option(state, context, observation, target):
+    action = state.get('pending_action')
+    if (not action or not context.get('source_action_id') or context['source_action_id'] != action['action_id']
+            or target['kind'] != 'options' or target['command'] != 'confirm'):
+        return
+    option = next((row for row in observation['event_options'] if row['id'] == target['id']), None)
+    if option is None:
+        return
+    effects = {effect['orderType']: effect['param'] for effect in option.get('effects', ())
+               if effect['orderType'] in {'Action', 'StepNum', 'SpinNum'}}
+    if effects:
+        record = dict(event_id=target['subject_id'], option_id=target['id'], revision=target['revision'], effects=effects)
+        submitted = action.setdefault('event_quota_options', [])
+        if record not in submitted:
+            submitted.append(record)
+
+
 def _commit_action(state, evidence):
     action = state.get('pending_action')
     if not action or action.get('confirmed'):
         return
+    if action.get('event_quota_options'):
+        evidence = dict(evidence, event_quota_options=action['event_quota_options'])
     action.update(confirmed=True, confirmed_at=time.time(), outcome='confirmed',
                   confirmation_evidence=evidence)
     record = {key: deepcopy(action.get(key)) for key in (
@@ -720,6 +742,55 @@ def _read_entered_node_event(state, context, trace):
     return None
 
 
+def _rotation_destination(layout, action):
+    size = layout.get('size', 3)
+    slot = geometry(size).rotations[action['rotation_id'], action['expected_actor_slot']]
+    return native_cell_for_slot(int(slot), cube_size=size)
+
+
+def _read_rotation_event(layout, action, snapshot, stack):
+    """Retain the one-shot landing callback until its native options become ready."""
+    trace = snapshot.get('event_trace') or {}
+    map_id = ((layout or {}).get('native_board') or {}).get('map_id')
+    if (not action.get('submitted') or (action.get('preview_evidence') or {}).get('status') != 'matched'
+            or not map_id or trace.get('status') != 'active' or trace.get('map_id') != map_id):
+        return None
+    destination = _rotation_destination(layout, action)
+    coord = '{row}:{col}:{face}'.format(**destination)
+    for record in trace.get('records', ()):
+        event_type, _ = NODE_INFO.get(record.get('node_type'), (None, None))
+        if (record.get('protocol') == 'cube.event' and record.get('stage') == 'callback_returned'
+                and record.get('coord') == coord and event_type in {'healing', 'vortex'}
+                and type(record.get('event_id')) is int and record['event_id'] > 0):
+            action.setdefault('landing_event', dict(event_id=record['event_id'], event_type=event_type,
+                                                    request=record.get('request'), native_cell=destination))
+
+    event = action.get('landing_event')
+    player = trace.get('player') or {}
+    if (not event or snapshot['kind'] != 'options' or snapshot['status'] != 'ready'
+            or not trace.get('option_controls_visible') or not trace.get('option_panel_visible')
+            or any(player.get(key) != value for key, value in destination.items())):
+        return None
+    subject = snapshot['subject_id']
+    pages = {event['event_id']}
+    owner = next((ctx for ctx in stack if ctx.get('source_action_id') == action['action_id']
+                  and ctx['event_type'] == 'vortex'), None)
+    if owner:
+        flow = owner['flow']
+        pending = flow.get('vortex_pending') or {}
+        next_page = (pending.get('next_event_id') if pending.get('kind') == 'option_submit'
+                     else flow.get('vortex_next_event_id'))
+        pages = {owner.get('active_option_page_id', event['event_id'])}
+        if next_page:
+            pages.add(next_page)
+    if (subject not in pages or subject != trace.get('option_event_id')
+            or player.get('event_id') not in pages | {event['event_id']}):
+        return None
+    if owner:
+        owner['active_option_page_id'] = subject
+    return event
+
+
 async def _read_bridge_observation(state, app):
     policy = state.get('interval_policy') or {}
     formation_policy = {}
@@ -733,7 +804,8 @@ async def _read_bridge_observation(state, app):
     stack = state.get('event_stack') or []
     context = stack[-1] if stack else {}
     move = state.get('pending_action') or {}
-    observe_event = (move.get('phase') == 'move_selection_wait' or 'node_event_probe' in context
+    rotating = move.get('kind') == 'rotate'
+    observe_event = (rotating or move.get('phase') == 'move_selection_wait' or 'node_event_probe' in context
                      or 'entry_event_check' in context)
     observe_interval = state['phase'] in {'rest_area', 'next_plane_wait'}
     bridge = app.controller.bridge
@@ -774,6 +846,15 @@ async def _read_bridge_observation(state, app):
     elif snapshot['kind'] != 'cleanup':
         event_type = (resolved['event_type'] if resolved else
                       'vortex' if _family(state) == 'vortex' else context.get('event_type'))
+        if rotating:
+            landing = _read_rotation_event(state.get('layout'), move, snapshot, stack)
+            if snapshot['kind'] == 'options' and snapshot['status'] == 'ready':
+                if landing is None:
+                    reason = f"rotation_event_unverified:{snapshot.get('subject_id')}"
+                    observation.update(scene='native_choice_wait', native_choice_reason=reason)
+                    return observation, snapshot.get('turn') or {}
+                observation['rotation_event'] = landing
+                event_type = landing.get('event_type', 'healing')
         observation = observe_choice(observation, snapshot, event_type)
         native = observation.get('native')
         if native and native['kind'] in {'formation_start', 'formation_fill', *FORMATION_SETTLEMENT_STEPS}:
@@ -1171,8 +1252,7 @@ def _native_action_parameters(state, action):
     if action['kind'] == 'move':
         parameters.update(native_cell_for_slot(action['destination_slot'], cube_size=cube_size))
     else:
-        target = geometry(cube_size=cube_size).rotations[action['rotation_id'], actor]
-        parameters['face'] = native_cell_for_slot(int(target), cube_size=cube_size)['face']
+        parameters['face'] = _rotation_destination(layout, action)['face']
     return parameters
 
 
@@ -1333,7 +1413,7 @@ def _action_outcome(state, image, observation, hud):
                          and (action.get('preview_evidence') or {}).get('status') == 'matched')
     enemy = observation.get('scene') == 'enemy_turn'
     boss_entry = observation.get('scene') == 'event_entry' and observation.get('event_type') == 'boss_battle'
-    if (enemy or boss_entry) and (last_player_action or recovery_rotation):
+    if (enemy or boss_entry) and (last_player_action or recovery_rotation or action.get('event_quota_options')):
         _commit_action(state, dict(accepted_stage=observation['scene'],
                                    bound_target=kind == 'move', verified_preview=kind == 'rotate'))
         _enemy_wait(state, before=before, observed=True)
@@ -1360,9 +1440,16 @@ def _action_outcome(state, image, observation, hud):
         return
     # If the complete enemy animation was missed, a depleted actual round and
     # replenished quotas are a result observation, not an assumed boss path.
-    if ((last_player_action or recovery_rotation) and observation.get('scene') == 'board' and observation.get('player_turn')
-            and hud['moves_used'] == hud['rotations_used'] == 0
-            and hud['rounds_remaining'] < before['rounds_remaining']):
+    if action.get('event_quota_options'):
+        # The catalog describes the award. Only the client's step counter proves
+        # a new turn when an option can independently change the remaining rounds.
+        native_turn = ((state.get('layout') or {}).get('native_board') or {}).get('turn') or {}
+        before_round = before.get('rounds_used', native_turn.get('rounds_used'))
+        next_round = type(before_round) is int and hud.get('rounds_used') == before_round + 1
+    else:
+        next_round = (last_player_action or recovery_rotation) and hud['rounds_remaining'] < before['rounds_remaining']
+    if (observation.get('scene') == 'board' and observation.get('player_turn')
+            and hud['moves_used'] == hud['rotations_used'] == 0 and next_round):
         _commit_action(state, dict(new_round=hud, registered_selection=True,
                                    verified_preview=kind == 'rotate'))
         if hud['rounds_remaining'] > 0:
@@ -1583,8 +1670,12 @@ async def _events(state, app, image, observation, hud=None):
             return
         flow.pop('vortex_pending')
         flow.update(vortex_submitted=True, vortex_progress_at=now)
+        if pending['native'].get('subject_id') is not None:
+            flow['vortex_submitted_event_id'] = pending['native']['subject_id']
         child = create_context('battle', 'vortex_sub_battle', now, source_action_id=context['source_action_id'])
         child['battle_level'] = pending['battle_level']
+        if pending.get('next_event_id'):
+            flow['vortex_next_event_id'] = child['next_event_id'] = pending['next_event_id']
         state['event_stack'].append(child)
         _log(state, 'vortex_battle_started', level_id=pending['battle_level'],
              choice_id=pending['native']['id'])
@@ -1631,6 +1722,8 @@ async def _events(state, app, image, observation, hud=None):
                 return
             status = await _execute_native_choice(app, target)
             if status in {'applied', 'submitted'}:
+                if status == 'submitted' and target['kind'] == 'options':
+                    _record_quota_option(state, working, observation, target)
                 if step['action'] == 'battle_retry_confirm':
                     state['phase_started'] = now
                 if (step['action'] == 'battle_start' and status == 'submitted'
@@ -1999,6 +2092,27 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
     if choice_reason:
         _stop(state, choice_reason, image)
         return
+    action = state.get('pending_action') or {}
+    landing = observation.get('rotation_event')
+    if scene == 'event_options' and landing and not action.get('landing_event_dispatched'):
+        stack = state['event_stack']
+        if not stack or (len(stack) == 1 and stack[0]['event_type'] == 'passive_reward'
+                         and stack[0]['resume'] == 'operation_outcome'):
+            source = action['action_id']
+            owner_name = 'recovery_rotation' if action.get('node_event_recovery') else 'rotation_node'
+            kind = landing.get('event_type', 'healing')
+            owner = create_context(kind, owner_name, time.monotonic(), source_action_id=source,
+                                   resume='operation_outcome', observation={'native_entry_submitted': True})
+            # A seen reward finishes through its normal stable-page check, then
+            # returns to this node. A popup that already vanished has no pending input.
+            if stack and not (stack[0].get('reward') or {}).get('seen'):
+                stack.pop()
+            stack.insert(0, owner)
+            action['landing_event_dispatched'] = True
+            _phase(state, 'event_dispatch')
+            _log(state, 'rotation_node_event', owner=owner_name, event_type=kind,
+                 source_action_id=source, event_id=landing['event_id'],
+                 request=landing['request'], native_cell=landing['native_cell'])
     if scene == 'event_options' and not state.get('event_stack'):
         _stop(state, 'event_owner_unknown', image)
         return
@@ -2028,8 +2142,11 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
             await _rest(state, app, image, observation)
         return
     if state['phase'] in {'operation_outcome', 'verify_move'}:
+        if action.get('landing_event') and not action.get('landing_event_dispatched'):
+            # The callback can arrive before the option controls. Keep the
+            # rotation open across intervening board frames and panel animation.
+            return
         if is_formation_page(observation):
-            action = state.get('pending_action') or {}
             if (action.get('kind') == 'rotate' and action.get('submitted')
                     and (_last_action(action['before_hud'], 'rotate') or action.get('node_event_recovery'))
                     and (action.get('preview_evidence') or {}).get('status') == 'matched'

@@ -97,7 +97,8 @@ def observe_choice(observation, snapshot, event_type):
     if kind == 'cards':
         cards = [dict(native=control, selected=row['selected'], recommended=row.get('recommended') is True)
                  for row, control in zip(rows, controls)]
-        return dict(current, scene='event_card_selection', cards=cards)
+        return dict(current, scene='event_card_selection', cards=cards,
+                    card_count_required=snapshot.get('required_count', 1))
 
     if kind != 'options':
         return current
@@ -109,11 +110,27 @@ def observe_choice(observation, snapshot, event_type):
     for row, control in zip(rows, controls):
         state = 'disabled' if row['disabled'] else 'selected' if row['selected'] else 'normal'
         option = dict(options[row['id']], state=state, native=control)
-        followup = events.get(option.get('next_event_id'))
-        if followup:
-            option['supported_followup_options'] = [
-                id_ for id_ in followup['options'] if supports_native_event_option(options[id_])
-            ]
+        if option.get('next_event_id') is not None:
+            option['followup_paths'] = _followup_paths(option['next_event_id'], events, options, {subject_id})
         event_options.append(option)
     return dict(current, scene='event_options', event_options=event_options,
                 event_option_name=event['name'], event_option_id=subject_id)
+
+
+def _followup_paths(event_id, events, options, visited):
+    """Catalogued choices from this page through the end of the current encounter."""
+    if event_id in visited or event_id not in events:
+        return []
+    visited = visited | {event_id}
+    paths = []
+    for option_id in events[event_id]['options']:
+        option = options[option_id]
+        if not supports_native_event_option(option):
+            continue
+        next_page = option.get('next_event_id')
+        if next_page is None:
+            paths.append((option_id,))
+        else:
+            continuations = _followup_paths(next_page, events, options, visited)
+            paths.extend((option_id, *rest) for rest in continuations)
+    return paths

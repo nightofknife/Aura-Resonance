@@ -173,6 +173,29 @@ def test_known_disabled_followup_is_skipped_before_entering_it():
     assert state['option_decision']['skipped'][0]['reason'] == 'followup_all_disabled'
 
 
+@pytest.mark.parametrize('disabled,expected', [
+    # The only enabled second-page choice is battle, whose third page has no exit.
+    ([86100312, 86100313, 86100314, 86100315, 86100316, 86100317], 86100310),
+    # An open third-page exit makes the entire battle route viable.
+    ([86100312, 86100313, 86100314, 86100315, 86100316], 86100309),
+    # Even if the battle cannot finish, the second page has a separate exit.
+    ([86100312, 86100314, 86100315, 86100316, 86100317], 86100309),
+])
+def test_guardian_entrance_checks_all_remaining_pages(disabled, expected):
+    prefs = {'坚守者': {'order': [86100309], 'disabled': disabled}}
+    state = init()
+    action, target = stable(state, native_options(89800091), 1, event_option_policy=prefs)
+    assert (action, target['id']) == ('vortex_option_select', expected)
+    if expected == 86100310:
+        assert state['option_decision']['skipped'][0]['reason'] == 'followup_all_disabled'
+
+
+def test_later_knight_encounter_is_not_a_required_followup():
+    prefs = {'骑士训练': {'order': [86100336], 'disabled': [86100338, 86100339, 86100340]}}
+    action, target = stable(init(), native_options(89800075), 1, event_option_policy=prefs)
+    assert (action, target['id']) == ('vortex_option_select', 86100336)
+
+
 def test_multilayer_event_with_no_available_option_stops_and_records_reasons():
     prefs = {'原型机': {'disabled': [86100299]}}
     state = init()

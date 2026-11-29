@@ -1,7 +1,7 @@
 """Independent vortex flow fork. New vortex behavior must not change healing."""
 from ._deep_dive_choice_target import (
-    can_retry, choice_signature, choice_target, matching_card, new_card_panel,
-    option_set, ordered_cards, pending_target, preferred_card, result_progress, same_choice, target_fields,
+    can_retry, card_pick_changed, choice_signature, choice_target, matching_card, new_card_panel, next_card,
+    option_set, pending_target, result_progress, same_choice, selected_before_pick, target_fields,
 )
 from ._deep_dive_node_rewards import ITEM_REPLACEMENT, RESULT
 from ._deep_dive_option_priority import choose_available_event_option
@@ -61,16 +61,22 @@ def step(state,o,now,*,event_option_policy=None):
     if state['vortex_stable']<2:return 'wait',None
     scene=o['scene'];pending=state.get('vortex_pending')
     option_page=scene=='event_options'
-    if option_page and state.get('vortex_battle_completed'):
-        if now - state['vortex_progress_at'] >= 30:
-            return _fail(state, '子战斗后仍在漩涡选项页')
-        return 'wait', None
     expected_event = state.get('vortex_next_event_id')
     if pending and pending['kind'] == 'option_submit':
         expected_event = pending.get('next_event_id')
     rows = o.get('event_options', []) if option_page else []
     subjects = {(row.get('native') or {}).get('subject_id') for row in rows}
     next_options = expected_event is not None and subjects == {expected_event}
+    submitted_id = state.get('vortex_submitted_event_id')
+    if (scene == 'event_ending' and submitted_id and o.get('native')
+            and o['native']['subject_id'] != submitted_id):
+        return _fail(state, '漩涡结束页与已提交的选项不符')
+    if option_page and state.get('vortex_battle_completed') and not next_options:
+        if submitted_id and subjects != {submitted_id}:
+            return _fail(state, '漩涡子战斗后出现未配置的选项')
+        if now - state['vortex_progress_at'] >= 30:
+            return _fail(state, '子战斗后仍在漩涡选项页')
+        return 'wait', None
     if option_page and state.get('vortex_submitted') and not next_options:
         if expected_event is not None and subjects == {state.get('vortex_submitted_event_id')}:
             if now - state['vortex_progress_at'] >= 30:
@@ -113,8 +119,7 @@ def step(state,o,now,*,event_option_policy=None):
             cards=o.get('cards',[])
             target=matching_card(cards,pending)
             if kind=='card_select':
-                if selection and 'native' in pending and (target is None or any(
-                        r['selected'] and r is not target for r in cards)):
+                if selection and card_pick_changed(cards, pending, target):
                     return _fail(state,'候选卡片或其选中状态发生变化')
                 accepted=selection and target is not None and target['selected']
                 retry=selection and target is not None and not target['selected']
@@ -154,7 +159,7 @@ def step(state,o,now,*,event_option_policy=None):
     if option_page:
         if next_options:
             state.pop('vortex_next_event_id', None)
-            state.pop('vortex_submitted_event_id', None)
+            state.pop('vortex_battle_completed', None)
             state['vortex_submitted'] = False
             state['vortex_progress_at'] = now
             state['vortex_trace'].append({'followup_event_id': expected_event, 'at': now})
@@ -162,21 +167,20 @@ def step(state,o,now,*,event_option_policy=None):
         if choice is None:return _fail(state,'没有允许且可选的漩涡选项')
         i, target = choice
         selected=target['state']=='selected'
+        if selected and 'native' in target:
+            state['vortex_submitted_event_id'] = target['native']['subject_id']
         return _issue(state,'option_submit' if selected else 'option_select',
                       choice_target(target,'confirm' if selected else 'select',target.get('point')),
                       now,index=i,group=target['group'],option_set=option_set(rows),
                       battle_level=_battle_level(target),next_event_id=target.get('next_event_id'))
     if selection:
-        cards=ordered_cards(o['cards'])
-        if len(cards) not in (1,2,3):return _fail(state,'不支持的候选卡数量')
-        target=confirmed_card or preferred_card(cards)
-        if not target.get('recommended') and any(r['selected'] and r is not target for r in cards):
-            return _fail(state,'非目标卡片已选中，停止以避免提交错误道具')
+        target, error = next_card(o, confirmed_card)
+        if error:return _fail(state,error)
         selected=target['selected']
         point=o.get('click') if selected else target.get('point')
         return _issue(state,'card_confirm' if selected else 'card_select',
                       choice_target(target,'confirm' if selected else 'select',point),now,
-                      target=target.get('point'))
+                      target=target.get('point'), **selected_before_pick(o))
     if result:
         kind = 'discard_new_item' if scene == ITEM_REPLACEMENT else 'dismiss_result'
         target = choice_target(o, 'discard' if scene == ITEM_REPLACEMENT else 'confirm', o.get('click'))
