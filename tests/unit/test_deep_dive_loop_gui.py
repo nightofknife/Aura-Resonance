@@ -73,6 +73,7 @@ def test_panel_loop_inputs_progress_and_cancel_controls():
 def test_window_dispatches_loop_without_gui_timeout():
     sent=[];begun=[]
     fake=SimpleNamespace(_busy=False,_workflow_active=False,_commerce_active=False,_small_task_active_ref='',
+        _require_deep_dive_bridge=lambda:True,
         small_tasks_page=SimpleNamespace(consciousness_deep_dive_panel=SimpleNamespace(begin_loop=lambda:begun.append(True))),
         requestRunPcTask=SimpleNamespace(emit=lambda *args:sent.append(args)))
     inputs = {"loop_count": 0, "dive_depth": 2, "opening_strategy": "revival"}

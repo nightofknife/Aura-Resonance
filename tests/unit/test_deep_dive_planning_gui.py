@@ -5,11 +5,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from packages.resonance_gui.bridge import RunnerBridge, DEEP_DIVE_PLANNED_RUN_PROGRESS_EVENT
 from packages.resonance_gui.config_repository import ResonanceConfigRepository
 from packages.resonance_gui.logic import (
+    PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF,
     PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF,
     PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF,
     PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF,
@@ -39,7 +40,60 @@ def open_developer(page):
     page.show_developer_tools()
 
 
+@pytest.mark.parametrize("button_name,task_ref,developer", [
+    ("loop_button", PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF, False),
+    ("planned_run_button", PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF, False),
+    ("scan_button", PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF, True),
+    ("plan_button", PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF, True),
+])
+def test_deep_dive_launch_requires_saved_bridge_setting(window, monkeypatch, button_name, task_ref, developer):
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, message: warnings.append((title, message)))
+    launches = []
+
+    class RecordingRunner:
+        def __init__(self):
+            self.env_overrides = {}
+
+        def run_task(self, **request):
+            launches.append((request, self.env_overrides["AURA_GUI_INPUT_BRIDGE"]))
+            return {"status": "queued", "cid": "deep-dive-test"}
+
+    monkeypatch.setattr("packages.resonance_gui.bridge.SubprocessGameRunner", RecordingRunner)
+    bridge = RunnerBridge(runner_factory=RecordingRunner, parent=window)
+    monkeypatch.setattr(bridge, "_start_polling", lambda: None)
+    accepted = []
+    bridge.taskDispatched.connect(accepted.append)
+    window.requestInputBridgeEnabled.connect(bridge.set_input_bridge_enabled)
+    window.requestRunPcTask.connect(bridge.run_pc_task)
+
+    page = window.small_tasks_page
+    if developer:
+        open_developer(page)
+    panel = page.deep_dive_developer_panel if developer else page.consciousness_deep_dive_panel
+    button = getattr(panel, button_name)
+
+    button.click()
+    assert len(warnings) == 1
+    assert "使用桥接输入器" in warnings[0][1]
+    assert not launches and not accepted
+    assert window._small_task_active_ref == "" and not panel._task_running
+
+    window.settings_page.use_input_bridge.click()
+    window.settings_page.save_values()
+    warnings.clear()
+    button.click()
+
+    assert not warnings
+    assert len(launches) == len(accepted) == 1
+    assert launches[0][0]["task_ref"] == task_ref
+    assert launches[0][1] == "1"
+    assert accepted[0]["cid"] == "deep-dive-test"
+    assert window._small_task_active_ref == task_ref and panel._task_running
+
+
 def test_plan_button_dispatches_selected_layout_and_strategy(window):
+    window._settings.set_value("game/use_input_bridge", True)
     open_developer(window.small_tasks_page)
     panel = window.small_tasks_page.deep_dive_developer_panel
     panel.plan_strategy_combo.setCurrentIndex(panel.plan_strategy_combo.findData("inspiration"))
@@ -60,6 +114,7 @@ def test_plan_button_dispatches_selected_layout_and_strategy(window):
 
 
 def test_planned_run_uses_its_safety_limit_and_consumes_progress_snapshot(window):
+    window._settings.set_value("game/use_input_bridge", True)
     panel = window.small_tasks_page.consciousness_deep_dive_panel
     panel.planned_run_safety_limit_spin.setValue(19)
     calls = []
