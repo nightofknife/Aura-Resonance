@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 from packages.resonance_shared.freight_parameters import effective_freight_inputs
 from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
-from packages.resonance_shared.passenger_parameters import normalize_passenger_options
+from packages.resonance_shared.passenger_parameters import normalize_passenger_settings
 
 PC_GAME_NAME = "resonance_pc"
 PC_TRADE_TASK_REF = "tasks:auto_cycle_trade_pc.yaml:auto_cycle_trade_pc"
@@ -179,6 +179,7 @@ TRADE_STAGE_LABELS = {
     "market": "刷新市场",
     "planning": "规划路线",
     "reposition": "前往线路起点",
+    "passenger_startup": "识别客运信息",
     "passenger_planning": "安排附加客运",
     "passenger_recruit": "传单揽客",
     "passenger_settlement": "客运结算",
@@ -200,6 +201,29 @@ TRADE_STAGE_LABELS = {
     "route": "执行路线",
     "task": "任务",
 }
+
+PASSENGER_REASON_LABELS = {
+    "cabin_occupied": "客舱已有乘客，本趟跳过附加客运",
+    "live_data_required": "正式运行时读取客舱和传单库存，再安排附加客运",
+    "max_flyers_zero": "本趟传单上限为 0 张，已跳过附加客运",
+    "no_recruitment_cities": "未选择揽客站点，已跳过附加客运",
+    "max_flyers_reached": "本趟传单额度已用完",
+    "passenger_max_flyers_exceeded": "本批预计净扣券量超出剩余额度，已跳过",
+    "passenger_actual_flyers_exceeded": "实际扣券超过本趟上限，停止新的揽客",
+    "passenger_max_flyers_unreadable": "无法确认本批最大派发量，已跳过",
+    "passenger_revenue_below_minimum": "本批预计收益未达到单次下限，已跳过",
+    "target_met": "传单目标已完成",
+    "target_completed": "传单目标已完成",
+    "route_exhausted": "货运行程已结束",
+    "flyers_exhausted": "传单不足一次派发",
+    "inventory_exhausted": "传单不足一次派发",
+    "no_candidate": "剩余路线无可用客运区间",
+    "no_eligible_interval": "剩余路线无可用客运区间",
+    "no_eligible_trips": "剩余路线无可用客运区间",
+    "cleanliness_too_low": "清洁度过低，无法揽客",
+}
+
+FREIGHT_PREPARATION_STAGES = {"target", "passenger_startup", "city", "market", "planning"}
 
 FREIGHT_PHASE_LABELS = {
     "passenger_recruit": "传单揽客",
@@ -509,7 +533,7 @@ class WorkflowFreightProgressState(ProgressDisplayState):
                 if phase.key == self.active_phase:
                     return f"{city.name} · {phase.detail or phase.label}"
             return city.name
-        if self.stage and self.stage not in {"target", "city", "market", "planning"}:
+        if self.stage and self.stage not in FREIGHT_PREPARATION_STAGES:
             return self.stage_label
         return self.preparation_detail
 
@@ -612,7 +636,7 @@ def reduce_workflow_freight_progress(
         state.state = _freight_view_state(event_state) if event_state in {"blocked", "failed", "error", "timeout", "cancelled"} else "running"
         return state
 
-    if stage in {"target", "city", "market", "planning"}:
+    if stage in FREIGHT_PREPARATION_STAGES:
         state.active_city_index = None
         state.active_phase = ""
         preparation_failed = event_state in {"blocked", "failed", "error", "timeout", "cancelled"}
@@ -620,6 +644,9 @@ def reduce_workflow_freight_progress(
         state.preparation_detail = TRADE_STAGE_LABELS.get(stage, "准备货运")
         if preparation_failed:
             state.preparation_detail = str(data.get("message") or data.get("reason") or state.preparation_detail)
+        elif stage == "passenger_startup" and event_state == "skipped":
+            reason = str((state.summary.get("passenger") or {}).get("stop_reason") or "")
+            state.preparation_detail = PASSENGER_REASON_LABELS.get(reason, state.preparation_detail)
         state.preparation_state = _freight_view_state(event_state) if preparation_failed else "completed" if stage == "planning" and event_state == "completed" else "running"
         if stage == "market" and data.get("source"):
             state.market_source = str(data["source"])
@@ -732,7 +759,9 @@ def reduce_workflow_freight_progress(
         destination = passenger.get("loaded_destination")
         if isinstance(destination, Mapping):
             destination = destination.get("city_name") or destination.get("to_city") or destination.get("name")
-        phase.detail = str(data.get("message") or data.get("reason") or (f"整批乘客前往 {destination}" if destination else phase.label))
+        reason = str(data.get("reason") or "")
+        phase.detail = str(data.get("message") or PASSENGER_REASON_LABELS.get(reason, reason)
+                           or (f"整批乘客前往 {destination}" if destination else phase.label))
     elif stage == "bento":
         result = data.get("result") if isinstance(data.get("result"), Mapping) else {}
         plan = data.get("plan") if isinstance(data.get("plan"), Mapping) else {}
@@ -1361,7 +1390,7 @@ def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, A
         if enabled and normalized.get("trade_mode", "free") != "free":
             raise ValueError("固定线路暂不支持附加客运。")
         normalized["auto_passenger"] = enabled
-        normalized["passenger_options"] = normalize_passenger_options(normalized.get("passenger_options"), enabled=enabled)
+        normalized["passenger_options"] = normalize_passenger_settings(normalized.get("passenger_options"))
     if "allow_stale_market" in normalized:
         normalized["allow_stale_market"] = validate_allow_stale_market(normalized["allow_stale_market"])
     if "market_source_mode" in normalized:
@@ -1584,19 +1613,47 @@ def freight_passenger_summary_text(passenger: Any) -> str:
     """Keep attached passenger income separate from freight profit."""
     if not isinstance(passenger, Mapping) or passenger.get("enabled") is False:
         return ""
+
     def number(value):
-        return f"{value:,.2f}".rstrip("0").rstrip(".") if type(value) in (int, float) else "未知"
-    target = passenger.get("target", passenger.get("flyer_target"))
+        if type(value) is int:
+            return f"{value:,}"
+        return f"{value:,.2f}".rstrip("0").rstrip(".") if type(value) is float else "未知"
+
+    maximum = passenger.get("max_flyers")
+    minimum_revenue = passenger.get("min_trip_revenue")
     consumed = passenger.get("consumed", passenger.get("flyers_used"))
     inventory = passenger.get("inventory", passenger.get("inventory_remaining"))
     remaining = passenger.get("remaining_target")
-    lines = ["附加客运（参考估算，与货运净收益分开）"]
-    if consumed is not None:
-        lines.append(f"传单实际消耗 {number(consumed)} / 目标 {number(target)}；剩余目标 {number(remaining)}；库存 {number(inventory)}")
+    lines = ["附加客运"]
+    startup = passenger.get("startup")
+    if isinstance(startup, Mapping):
+        occupied = startup.get("occupied_seats")
+        capacity = startup.get("seat_capacity")
+        if occupied is not None and capacity is not None:
+            lines.append(f"开局客舱 {number(occupied)} / {number(capacity)} 座已占用")
+        if inventory is None:
+            inventory = startup.get("flyers_remaining")
+    if "max_flyers" in passenger:
+        limits = ("本趟传单上限按客运等级自动计算" if maximum is None
+                  else f"本趟传单上限 {number(maximum)} 张")
+        if minimum_revenue is not None:
+            limits += f"，单次收益下限 {number(minimum_revenue)}"
+        lines.append(limits)
+        if remaining is None and type(consumed) is int and type(maximum) is int:
+            remaining = max(0, maximum - consumed)
+        if consumed is not None:
+            lines.append(f"传单已用 {number(consumed)} 张，剩余额度 {number(remaining)} 张，库存 {number(inventory)} 张")
+        elif inventory is not None:
+            lines.append(f"传单库存 {number(inventory)} 张")
     else:
-        lines.append(f"传单预计消耗 {number(passenger.get('expected_flyers_used'))} / 目标 {number(target)}；库存按目标量假设")
+        target = passenger.get("target", passenger.get("flyer_target"))
+        if consumed is not None:
+            lines.append(f"传单实际消耗 {number(consumed)} / 目标 {number(target)}；剩余目标 {number(remaining)}；库存 {number(inventory)}")
+        elif passenger.get("expected_flyers_used") is not None:
+            lines.append(f"传单预计消耗 {number(passenger.get('expected_flyers_used'))} / 目标 {number(target)}；库存按目标量假设")
     expected = passenger.get("expected_revenue")
-    lines.append(f"客运预计收入 {number(expected)}")
+    if expected is not None:
+        lines.append(f"客运预计收入 {number(expected)}")
     if (passenger.get("revenue_reading_enabled") is not False
             and any(key in passenger for key in ("ticket_revenue", "extra_revenue", "total_revenue"))):
         lines.append(f"已结算票款 {number(passenger.get('ticket_revenue'))}；额外收入 {number(passenger.get('extra_revenue'))}；合计 {number(passenger.get('total_revenue'))}")
@@ -1608,14 +1665,9 @@ def freight_passenger_summary_text(passenger: Any) -> str:
     attention = freight_passenger_attention(passenger)
     if attention:
         lines.append(attention)
-    reasons = {"target_met": "传单目标已完成", "target_completed": "传单目标已完成",
-               "route_exhausted": "货运行程已结束，剩余目标不补跑",
-               "flyers_exhausted": "传单不足一次派发", "inventory_exhausted": "传单不足一次派发",
-               "no_candidate": "剩余路线无可用客运区间", "no_eligible_interval": "剩余路线无可用客运区间",
-               "no_eligible_trips": "剩余路线无可用客运区间", "cleanliness_too_low": "清洁度过低，无法揽客"}
     reason = passenger.get("stop_reason")
     if reason:
-        lines.append(reasons.get(str(reason), str(reason)))
+        lines.append(PASSENGER_REASON_LABELS.get(str(reason), str(reason)))
     trips = passenger.get("trips") or passenger.get("planned_trips") or []
     if isinstance(trips, list):
         for trip in trips:

@@ -36,6 +36,17 @@ CONTROLS = [
     ('templates/passenger/amount/confirm.png', '7709c0e1679e2081afdb0b3af7f57ba185aa07ef29f88f7e646492ff6a76f6b0', 'RGBA', (230, 62)),
     ('templates/passenger/recruitment/success.png', 'de4a9406ee159016adcaf6beeeca8d9932e98f16e3a5cadd6898eee667e9ee30', 'RGBA', (312, 58)),
     ('templates/passenger/settlement/revenue.png', '7d493cc75f841106ddb49a281be97a958ffec25f70d03402e00cf34983d9e619', 'RGBA', (430, 105)),
+    ('templates/passenger/amount/cancel.png', 'b27edcf7cc5b3109be2206659e459b50bd97fcaf6e394c3a0adc330b2c501e67', 'RGB', (126, 57)),
+    ('templates/passenger/startup/back.mask.png', '5e7b648d9b7a2a84d38a9f22f455bd587cb3af71e47e4f108bb19ba8d5e0a433', 'L', (136, 50)),
+    ('templates/passenger/startup/back.png', '1442955dc8dca49283f2917270964195b42fdef50d299fd60232bf1cf4c0a876', 'RGB', (136, 50)),
+    ('templates/passenger/startup/capacity_marker.mask.png', 'ba59b85810fd0aa4286e63619e522d2099b0b4d70b0af16fd77b41afeccbb2a6', 'L', (38, 46)),
+    ('templates/passenger/startup/capacity_marker.png', '3717d0ff7fc859ee2ecbc975433479f7f93bf09e2c12a80092c95a00c3bee1ea', 'RGB', (38, 46)),
+    ('templates/passenger/startup/management_entry.mask.png', 'd0d13a5a451ec18e445b99d9c208c1ecd1bd8c5ec2fc69be415b60a6b987e593', 'L', (73, 78)),
+    ('templates/passenger/startup/management_entry.png', '47554eb1cbc4fc24377c98ec90865065ca07652535c7bb061943e941a4a9f5ff', 'RGB', (73, 78)),
+    ('templates/passenger/startup/notes_marker.mask.png', '89412a2a8c04006d98214aaedfe24fe090a8de86b8374737c41453769a2cde72', 'L', (128, 50)),
+    ('templates/passenger/startup/notes_marker.png', '636dd4f4b4ea9a1da561cea51589265d0165d2f86768ee3979b3936f2b307348', 'RGB', (128, 50)),
+    ('templates/passenger/startup/passenger_list_entry.png', 'd666aac1984b8315c6fdf0b60815d106d195fed4d58d3c7d20e2515dff1b1233', 'RGB', (76, 95)),
+    ('templates/passenger/startup/score_marker.png', '7ebc9a81b1348fa66e9a248c490e3688ded67f748cab229bb80004426df4f303', 'RGB', (194, 59)),
 ]
 
 
@@ -51,7 +62,7 @@ def test_functional_controls_match_expected_pixels_and_image_mode(relative, expe
 
 def test_passenger_state_bank_has_no_orphans_or_missing_controls():
     expected = {relative for relative, _, _, _ in CONTROLS if relative.startswith("templates/passenger/")}
-    assert len(expected) == 14
+    assert len(expected) == 25
     catalog = json.loads((PLAN / "data/meta/passenger_destination_templates.json").read_text("utf-8"))
     city_templates = {entry["template"] for entry in catalog["cities"]}
     assert len(city_templates) == len(catalog["cities"]) == 21

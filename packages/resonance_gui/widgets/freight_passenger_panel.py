@@ -1,20 +1,20 @@
-"""Optional passenger parameters attached to an unchanged freight route."""
+"""Edit the user-managed settings for freight passenger service."""
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Any, Mapping
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QDialog, QDoubleSpinBox, QFormLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from packages.resonance_shared.passenger_parameters import (
-    DEFAULT_PASSENGER_OPTIONS, normalize_passenger_options,
-)
+from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SETTINGS, normalize_passenger_settings
 from ..trade_catalog import load_passenger_recruitment_city_options
 from .freight_city_dialog import FreightCityDialog
 from .freight_parameter_widgets import FreightSwitch, parameter_row
+
+
+_AUTO_FLYER_LIMIT = -1
 
 
 class FreightPassengerPanel(QWidget):
@@ -26,14 +26,16 @@ class FreightPassengerPanel(QWidget):
         self._available = True
         self._recruitment_city_options = load_passenger_recruitment_city_options()
         self._eligible_recruitment_city_ids = {city_id for city_id, _ in self._recruitment_city_options}
+        self._recruitment_city_ids: list[str] | None = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.enabled = FreightSwitch("附加客运", self)
-        self.enabled.setToolTip("仅不定线路使用；沿货运路线整批上下客，允许跨站。达到传单目标后停止新揽客，最后一车允许超出。")
+        self.enabled.setToolTip("货运开始时读取客运信息。客舱为空时才安排本趟揽客。")
         parameter_row(outer, "附加客运", self.enabled)
         self.notice = QLabel("固定线路暂不支持附加客运。", self)
         self.notice.setProperty("caption", True)
         outer.addWidget(self.notice)
+
         self.fields = QWidget(self)
         form = QFormLayout(self.fields)
         form.setContentsMargins(0, 0, 0, 0)
@@ -41,113 +43,102 @@ class FreightPassengerPanel(QWidget):
         self.recruitment_cities_button.setToolTip("仅在勾选的站点揽客。清空后，本次货运跳过揽客。")
         self.recruitment_cities_button.clicked.connect(self._edit_recruitment_cities)
         form.addRow("揽客站点", self.recruitment_cities_button)
-        self.flyer_target = self._spin(0, 2147483647)
-        self.flyer_target.setSpecialValueText("自动按客运等级计算")
-        self.transport_level = self._spin(1, 100)
-        self.seat_capacity = self._spin(0, 100000)
-        self.seat_capacity.setSpecialValueText("请填写实际座位数")
-        self.seat_level = self._spin(1, 5)
-        self.furniture_bonus_bps = self._percent(10000)
-        self.furniture_bonus_bps.setToolTip("有效平均家具加成；不计角色或车皮，默认0%。")
-        self.cleanliness_bps = self._percent(100)
-        self.cleanliness_bps.setToolTip("仅用于估算，低于30%游戏会拒绝揽客。")
-        for label, field in (("传单消耗目标", self.flyer_target), ("客运等级", self.transport_level),
-                             ("实际座位数（必填）", self.seat_capacity), ("硬座等级", self.seat_level),
-                             ("家具收益加成", self.furniture_bonus_bps), ("清洁度", self.cleanliness_bps)):
+
+        self.max_flyers = QSpinBox(self.fields)
+        self.max_flyers.setRange(_AUTO_FLYER_LIMIT, 2_147_483_647)
+        self.max_flyers.setSpecialValueText("按客运等级自动计算")
+        self.max_flyers.setSuffix(" 张")
+        self.max_flyers.setToolTip(
+            "派发前按退券后的预计扣券量核对剩余额度，派发后按实际扣券记账。"
+            "自动上限按开局客运等级计算。0 张表示本趟跳过揽客。"
+        )
+        self.min_trip_revenue = QSpinBox(self.fields)
+        self.min_trip_revenue.setRange(0, 2_147_483_647)
+        self.min_trip_revenue.setToolTip("一批乘客从揽客到结算的预计总收益须达到此值。")
+        for field in (self.max_flyers, self.min_trip_revenue):
+            field.setGroupSeparatorShown(True)
+
+        self.seat_level = QSpinBox(self.fields)
+        self.seat_level.setRange(1, 5)
+        self.seat_level.setToolTip("用于估算客运票价和乘客需求，默认 5 级。")
+        self.furniture_bonus_bps = QDoubleSpinBox(self.fields)
+        self.furniture_bonus_bps.setRange(0, 10_000)
+        self.furniture_bonus_bps.setDecimals(2)
+        self.furniture_bonus_bps.setSuffix(" %")
+        self.furniture_bonus_bps.setToolTip("用于估算客运消费收益的平均家具加成，默认 0%。")
+        for label, field in (
+            ("本次传单用量上限", self.max_flyers),
+            ("单次客运收益下限", self.min_trip_revenue),
+            ("硬座等级", self.seat_level),
+            ("家具收益加成", self.furniture_bonus_bps),
+        ):
             form.addRow(label, field)
-        self.scores = {}
-        for key, label in (("comfort", "舒适度"), ("foodScores", "美味评分"), ("playScores", "娱乐评分"),
-                           ("petScores", "宠物评分"), ("fishScores", "水族评分"),
-                           ("plantScores", "绿植评分"), ("medicalScores", "医疗评分")):
-            field = self._spin(0, 2147483647)
-            self.scores[key] = field
-            form.addRow(label, field)
-        self.news = QComboBox(self)
-        self.news.addItem("无（首版）", "none")
-        self.news.setEnabled(False)
-        form.addRow("当周新闻", self.news)
-        hint = QLabel("参考估算：每10张传单一次招募、人数区间中点；不代表服务端精确公式。实际一键最大派发，按前后库存差记账。", self)
-        hint.setWordWrap(True)
-        hint.setProperty("caption", True)
-        form.addRow(hint)
+            field.valueChanged.connect(self._changed)
         outer.addWidget(self.fields)
         self.enabled.toggled.connect(self._changed)
-        for field in (self.flyer_target, self.transport_level, self.seat_capacity, self.seat_level,
-                      self.furniture_bonus_bps, self.cleanliness_bps, *self.scores.values()):
-            field.valueChanged.connect(self._changed)
-        self.set_options(False, DEFAULT_PASSENGER_OPTIONS)
+        self.set_options(False, DEFAULT_PASSENGER_SETTINGS)
         self.set_available(True)
 
-    def _spin(self, minimum, maximum):
-        field = QSpinBox(self)
-        field.setRange(minimum, maximum)
-        return field
-
-    def _percent(self, maximum):
-        field = QDoubleSpinBox(self)
-        field.setRange(0, maximum)
-        field.setDecimals(2)
-        field.setSuffix(" %")
-        return field
+    def _sync_fields(self):
+        visible = self._available and self.enabled.isChecked()
+        self.fields.setVisible(visible)
+        self.fields.setEnabled(visible and self.enabled.isEnabled())
 
     def _changed(self, *_):
-        self.fields.setVisible(self.enabled.isChecked() and self._available)
+        self._sync_fields()
         if not self._restoring:
             self.changed.emit()
 
-    def _set_recruitment_cities(self, city_ids: set[str]) -> None:
-        self._recruitment_city_ids = city_ids & self._eligible_recruitment_city_ids
-        count = len(self._recruitment_city_ids)
+    def _set_recruitment_cities(self, city_ids: list[str] | None) -> None:
+        self._recruitment_city_ids = None if city_ids is None else list(city_ids)
         total = len(self._eligible_recruitment_city_ids)
-        self.recruitment_cities_button.setText(
-            f"全部 {total} 站" if count == total else f"已选 {count} / {total} 站"
-        )
+        count = total if city_ids is None else len(self._eligible_recruitment_city_ids.intersection(city_ids))
+        text = f"全部 {total} 站" if count == total else f"已选 {count} / {total} 站"
+        self.recruitment_cities_button.setText(text)
 
     def _edit_recruitment_cities(self) -> None:
+        eligible = self._eligible_recruitment_city_ids
+        current = set(eligible) if self._recruitment_city_ids is None else eligible.intersection(self._recruitment_city_ids)
         dialog = FreightCityDialog(
-            self, self._recruitment_city_ids, city_options=self._recruitment_city_options,
+            self, current, city_options=self._recruitment_city_options,
             title="选择揽客站点", selection_hint="仅在所选站点揽客",
         )
         if dialog.exec() == QDialog.DialogCode.Accepted and self.recruitment_cities_button.isEnabled():
-            self._set_recruitment_cities(dialog.selected_city_ids())
-            self._changed()
+            selected = dialog.selected_city_ids()
+            if selected != current:
+                ordered = [city_id for city_id, _ in self._recruitment_city_options if city_id in selected]
+                self._set_recruitment_cities(None if selected == eligible else ordered)
+                self._changed()
         dialog.deleteLater()
 
     def set_available(self, available: bool, *, busy: bool = False):
         self._available = available
         self.enabled.setEnabled(available and not busy)
         self.notice.setVisible(not available)
-        self.fields.setVisible(available and self.enabled.isChecked())
-        self.fields.setEnabled(available and self.enabled.isChecked() and not busy)
+        self._sync_fields()
 
     def set_options(self, enabled: bool, options: Mapping[str, Any] | None):
-        values = normalize_passenger_options(deepcopy(dict(options or {})), enabled=False)
+        values = normalize_passenger_settings(options, migrate_legacy=True)
         self._restoring = True
         try:
             self.enabled.setChecked(bool(enabled))
-            selected = values["recruitment_city_ids"]
-            self._set_recruitment_cities(
-                self._eligible_recruitment_city_ids if selected is None else set(selected)
-            )
-            for key in ("flyer_target", "transport_level", "seat_capacity", "seat_level", "furniture_bonus_bps", "cleanliness_bps"):
-                getattr(self, key).setValue((values[key] or 0) / 100 if key.endswith("_bps") else (values[key] or 0))
-            for key, field in self.scores.items():
-                field.setValue(values["scores"][key])
+            self._set_recruitment_cities(values["recruitment_city_ids"])
+            max_flyers = values["max_flyers"]
+            self.max_flyers.setValue(_AUTO_FLYER_LIMIT if max_flyers is None else max_flyers)
+            self.min_trip_revenue.setValue(values["min_trip_revenue"])
+            self.seat_level.setValue(values["seat_level"])
+            self.furniture_bonus_bps.setValue(values["furniture_bonus_bps"] / 100)
         finally:
             self._restoring = False
-        self.fields.setVisible(self.enabled.isChecked() and self._available)
+        self._sync_fields()
 
-    def collect_options(self, *, validate: bool = True) -> dict[str, Any]:
-        values = {key: getattr(self, key).value() for key in
-                  ("flyer_target", "transport_level", "seat_capacity", "seat_level", "furniture_bonus_bps", "cleanliness_bps")}
-        for key in ("furniture_bonus_bps", "cleanliness_bps"):
-            values[key] = round(values[key] * 100)
-        values["seat_capacity"] = values["seat_capacity"] or None
-        if self._recruitment_city_ids != self._eligible_recruitment_city_ids:
-            values["recruitment_city_ids"] = [
-                city_id for city_id, _ in self._recruitment_city_options if city_id in self._recruitment_city_ids
-            ]
-        values.update(scores={key: field.value() for key, field in self.scores.items()}, news="none")
-        if validate and values["seat_capacity"] is None:
-            raise ValueError("请填写附加客运的实际座位数。")
-        return normalize_passenger_options(values, enabled=validate)
+    def collect_options(self) -> dict[str, int | list[str] | None]:
+        city_ids = self._recruitment_city_ids
+        max_flyers = self.max_flyers.value()
+        return {
+            "recruitment_city_ids": None if city_ids is None else list(city_ids),
+            "max_flyers": None if max_flyers == _AUTO_FLYER_LIMIT else max_flyers,
+            "min_trip_revenue": self.min_trip_revenue.value(),
+            "seat_level": self.seat_level.value(),
+            "furniture_bonus_bps": round(self.furniture_bonus_bps.value() * 100),
+        }

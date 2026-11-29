@@ -1,13 +1,17 @@
-"""Passenger hooks through the existing freight flow, without game input."""
+"""Passenger startup and recruitment through the existing offline freight harness."""
 from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from datetime import datetime
 
 import pytest
 
-from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
+from packages.resonance_shared.passenger_parameters import (
+    SCORE_NAMES, normalize_passenger_settings, resolve_flyer_target,
+)
 from plans.resonance_pc.src.actions import _freight_passenger_session as passenger
+from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions.passenger_pc_actions import PassengerPcError
 from tests.unit.test_resonance_pc_sparkling_water_trade import Market, harness, routes, run_full
 
@@ -15,27 +19,51 @@ from tests.unit.test_resonance_pc_sparkling_water_trade import Market, harness, 
 @pytest.fixture
 def attached(harness, monkeypatch):
     operations, state = harness
-    state.update(passenger_stock=450, passenger_used=70, passenger_settlement=None)
+    state.update(passenger_stock=70, passenger_used=70, passenger_settlement=None,
+                 seat_capacity=64, occupied_seats=0, passenger_quotes=[])
+
+    def startup(app, ocr, vision, interaction=None):
+        operations.append("passenger_startup")
+        if state.get("startup_error"):
+            raise state["startup_error"]
+        return {
+            "page_state": state.get("startup_page_state", "city_main"),
+            "seat_capacity": state["seat_capacity"],
+            "occupied_seats": state["occupied_seats"],
+            "available_seats": state["seat_capacity"] - state["occupied_seats"],
+            "transport_level": 29,
+            "scores": {key: 1234 for key in SCORE_NAMES},
+            "cleanliness_bps": 8750,
+            "flyers_remaining": state["passenger_stock"],
+            "flyer_capacity": 475,
+            "advertising_tickets": 728,
+            "unreadable_fields": [],
+        }
 
     async def main(page_state, app, vision):
         operations.append("passenger_main")
         return "city_main"
 
-    def inventory(*args, **kwargs):
-        operations.append("passenger_inventory")
-        return {"success": True, "page_state": "city_main", "flyers_remaining": state["passenger_stock"]}
+    def market(**kwargs):
+        operations.append("market")
+        return {"snapshot_id": "market"}
 
-    def recruit(destination, **kwargs):
+    def recruit(destination, *, known_flyers_before, quote_guard, submission_observer, **kwargs):
         assert kwargs["read_passenger_count"] is False
+        assert known_flyers_before == state["passenger_stock"]
+        maximum = known_flyers_before - known_flyers_before % 10
+        assert maximum > 0
+        quote_guard(maximum)
+        state["passenger_quotes"].append(maximum)
         operations.append("recruit:" + destination)
-        kwargs["submission_observer"]()
+        submission_observer()
         if state.get("recruit_failure"):
             raise PassengerPcError("flyer_balance_unreadable", "submitted but unknown")
-        before = state["passenger_stock"]
-        state["passenger_stock"] -= min(state["passenger_used"], before)
+        used = min(state["passenger_used"], maximum)
+        state["passenger_stock"] -= used
         return {"success": True, "page_state": "city_main", "success_marker_confirmed": True,
-                "flyers_before": before, "flyers_remaining": state["passenger_stock"],
-                "flyers_used": before - state["passenger_stock"]}
+                "flyers_before": known_flyers_before, "flyers_remaining": state["passenger_stock"],
+                "flyers_used": used, "quoted_max_flyers": maximum}
 
     def settle(**kwargs):
         operations.append("passenger_settle")
@@ -44,39 +72,213 @@ def attached(harness, monkeypatch):
         return {"success": True, "status": "completed", "ticket_revenue": 100,
                 "extra_revenue": state["passenger_settlement"], "total_revenue": None}
 
+    monkeypatch.setattr(trade, "read_passenger_startup", startup)
     monkeypatch.setattr(trade, "_passenger_ensure_main", main)
-    monkeypatch.setattr(passenger, "_read_flyer_inventory", inventory)
+    monkeypatch.setattr(trade, "resonance_pc_market_refresh", market)
+    monkeypatch.setattr(passenger, "_read_flyer_inventory",
+                        lambda *args, **kwargs: pytest.fail("Use the balance read at freight startup"))
     monkeypatch.setattr(passenger, "_recruit_passengers_by_flyer", recruit)
     monkeypatch.setattr(passenger, "resonance_pc_enter_city_and_settle_passengers", settle)
     return operations, state
 
 
+def run_attached(*, passenger_options=None, **overrides):
+    args = dict(auto_sparkling_water=False, auto_cape_island_investment=False,
+                auto_rubbish_recycling=False, auto_passenger=True,
+                passenger_options={"max_flyers": 70} if passenger_options is None else passenger_options)
+    args.update(overrides)
+    return run_full(**args)
+
+
 def test_attached_passenger_preserves_solver_request_route_and_trailer_allocation(attached, monkeypatch):
-    operations, state = attached
+    operations, _ = attached
     requests = []
 
     def planner(**kwargs):
+        operations.append("freight_plan")
         requests.append(deepcopy({k: v for k, v in kwargs.items() if k != "resonance_pc_trade_planner"}))
         return {"status": "ok", "route": routes(), "expected_profit": 12345}
 
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
-    common = dict(auto_sparkling_water=False, auto_cape_island_investment=False,
-                  auto_rubbish_recycling=False, auto_trailer=True)
-    plain = run_full(**common)
+    plain = run_attached(auto_passenger=False, auto_trailer=True)
+    assert "passenger_startup" not in operations
     operations.clear()
-    loaded = run_full(**common, auto_passenger=True,
-                      passenger_options={"seat_capacity": 64, "flyer_target": 10})
+
+    loaded = run_attached(auto_trailer=True)
+
     assert requests[0] == requests[1]
     assert "auto_passenger" not in requests[1] and "passenger_options" not in requests[1]
     assert plain["route"] == loaded["route"]
     assert plain["execution"]["trailer_service"] == loaded["execution"]["trailer_service"]
     assert plain["expected_profit"] == loaded["expected_profit"] == 12345
     assert loaded["success"] is True
-    assert loaded["passenger"]["flyers_used"] == 70  # whole last car may overshoot
-    assert loaded["passenger"]["stop_reason"] == "target_met"
+    assert loaded["passenger"]["flyers_used"] == 70
+    assert loaded["passenger"]["initial_inventory"] == 70
+    assert loaded["passenger"]["stop_reason"] == "max_flyers_reached"
     assert loaded["passenger"]["extra_revenue"] is None
+    assert loaded["passenger"]["seat_level"] == 5
+    assert loaded["passenger"]["furniture_bonus_bps"] == 0
+    assert operations.count("passenger_startup") == 1
+    assert operations.index("passenger_startup") < operations.index("open_panel") < operations.index("market")
+    assert operations.index("market") < operations.index("freight_plan") < operations.index("trade:0")
     assert operations.index("trade:0") < operations.index("recruit:海角城") < operations.index("travel:0")
     assert operations.index("travel:0") < operations.index("passenger_settle") < operations.index("trade:1")
+
+
+def test_live_settings_feed_the_passenger_model(attached, monkeypatch):
+    _, state = attached
+    state["seat_capacity"] = 42
+    planner_calls = []
+    plan_passengers = passenger.build_passenger_plan
+
+    def plan(route, options, **kwargs):
+        planner_calls.append(deepcopy((route, options, kwargs)))
+        return plan_passengers(route, options, **kwargs)
+
+    monkeypatch.setattr(passenger, "build_passenger_plan", plan)
+    settings = {"max_flyers": 70, "min_trip_revenue": 100, "seat_level": 3, "furniture_bonus_bps": 1250,
+                "recruitment_city_ids": ["15"]}
+    result = run_attached(passenger_options=settings)
+
+    assert result["success"] is True
+    assert result["passenger_options"] == settings
+    assert {key: result["passenger"][key] for key in settings} == settings
+    route, options, kwargs = planner_calls[0]
+    assert route == result["route"]
+    assert {key: options[key] for key in ("seat_level", "furniture_bonus_bps", "seat_capacity",
+                                          "cleanliness_bps", "transport_level", "recruitment_city_ids")} == {
+        "seat_level": 3, "furniture_bonus_bps": 1250, "seat_capacity": 42, "cleanliness_bps": 8750,
+        "transport_level": 29, "recruitment_city_ids": ["15"],
+    }
+    assert options["scores"] == {key: 1234 for key in SCORE_NAMES}
+    assert kwargs["inventory"] == 70
+    assert kwargs["max_flyers"] == 70
+    assert kwargs["min_trip_revenue"] == 100
+
+
+@pytest.mark.parametrize("server_day,stock,expected_cap,quoted_maximum", [
+    (datetime(2026, 11, 23, 12), 70, 79, 70),
+    (datetime(2026, 11, 23, 12), 85, 79, 80),
+    (datetime(2026, 11, 28, 12), 455, 129, 450),
+])
+def test_migrated_automatic_flyer_target_reaches_planner_as_net_allowance(
+    attached, monkeypatch, server_day, stock, expected_cap, quoted_maximum,
+):
+    operations, state = attached
+    state["passenger_stock"] = stock
+    resolver_calls = []
+    planner_calls = []
+    plan_passengers = passenger.build_passenger_plan
+
+    def resolve(options):
+        resolver_calls.append((list(operations), options["transport_level"]))
+        return resolve_flyer_target(options, now=server_day)
+
+    def plan(route, options, **kwargs):
+        planner_calls.append((kwargs["inventory"], kwargs["max_flyers"], kwargs["min_trip_revenue"]))
+        return plan_passengers(route, options, **kwargs)
+
+    monkeypatch.setattr(trade, "resolve_flyer_target", resolve)
+    monkeypatch.setattr(passenger, "build_passenger_plan", plan)
+    settings = normalize_passenger_settings({"flyer_target": 0, "min_trip_revenue": 100}, migrate_legacy=True)
+    assert settings["max_flyers"] is None
+
+    result = run_attached(passenger_options=settings)
+
+    assert result["success"] is True
+    assert len(resolver_calls) == 1
+    operations_at_resolution, level = resolver_calls[0]
+    assert "passenger_startup" in operations_at_resolution and level == 29
+    assert result["passenger_options"]["max_flyers"] is None
+    assert result["passenger"]["max_flyers"] == expected_cap
+    assert planner_calls[0] == (stock, expected_cap, 100)
+    assert state["passenger_quotes"] == [quoted_maximum]
+    assert result["passenger"]["flyers_used"] == 70
+    assert result["passenger"]["remaining_max_flyers"] == expected_cap - 70
+    assert result["passenger"]["inventory"] == stock - 70
+    batch, = result["passenger"]["batches"]
+    assert batch["trip"]["expected_flyers_used"] == 70
+    assert batch["trip"]["maximum_flyers"] == quoted_maximum
+
+
+def test_actual_debit_above_estimate_finishes_loaded_batch_and_freight(attached):
+    operations, state = attached
+    state.update(passenger_stock=455, passenger_used=140)
+
+    result = run_attached(passenger_options={"max_flyers": 129})
+
+    assert result["success"] is True
+    assert state["passenger_quotes"] == [450]
+    assert operations.count("passenger_settle") == 1
+    assert "final_sale" in operations
+    assert result["passenger"]["stop_reason"] == "passenger_actual_flyers_exceeded"
+    assert result["passenger"]["flyers_used"] == 140
+    assert result["passenger"]["remaining_max_flyers"] == 0
+    assert result["passenger"]["loaded_destination"] is None
+    assert result["requires_manual_completion"] is False
+
+
+def test_occupied_cabin_skips_all_passenger_work_and_continues_freight(attached, monkeypatch):
+    operations, state = attached
+    state["occupied_seats"] = 14
+    monkeypatch.setattr(trade, "FreightPassengerSession",
+                        lambda *args, **kwargs: pytest.fail("An occupied cabin cannot start a passenger session"))
+
+    result = run_attached()
+
+    assert result["success"] is True
+    assert result["passenger"]["status"] == "skipped"
+    assert result["passenger"]["stop_reason"] == "cabin_occupied"
+    assert result["passenger"]["startup"]["available_seats"] == 50
+    assert result["passenger"]["startup"]["occupied_seats"] == 14
+    assert state["context"].data["freight_passenger"]["stop_reason"] == "cabin_occupied"
+    assert not any(phase["key"].startswith("passenger_") for visit in result["city_visits"] for phase in visit["phases"])
+    assert operations == ["passenger_startup", "open_panel", "market",
+                          "trade:0", "travel:0", "open_panel", "trade:1", "travel:1", "open_panel", "final_sale"]
+
+
+@pytest.mark.parametrize("startup_error,page_state,code", [
+    (PassengerPcError("passenger_startup_capacity_unreadable", "seat count unconfirmed"),
+     "city_main", "passenger_startup_capacity_unreadable"),
+    (None, "unknown", "passenger_startup_main_not_restored"),
+])
+def test_unconfirmed_passenger_startup_blocks_market_and_freight(attached, startup_error, page_state, code):
+    operations, state = attached
+    state.update(startup_error=startup_error, startup_page_state=page_state)
+
+    with pytest.raises((PassengerPcError, trade.CityTradeFlowError)) as error:
+        run_attached()
+
+    assert error.value.code == code
+    assert operations == ["passenger_startup"]
+
+
+@pytest.mark.parametrize("max_flyers,cities,reason", [
+    (150, ["11"], "live_data_required"),
+    (None, ["11"], "live_data_required"),
+    (0, ["11"], "max_flyers_zero"),
+    (None, [], "no_recruitment_cities"),
+])
+def test_offline_preview_reports_passenger_startup_status(attached, monkeypatch, max_flyers, cities, reason):
+    operations, _ = attached
+    monkeypatch.setattr(trade, "read_passenger_startup",
+                        lambda *args, **kwargs: pytest.fail("Offline preview cannot use live game input"))
+    settings = {"max_flyers": max_flyers, "min_trip_revenue": 5000, "seat_level": 4, "furniture_bonus_bps": 1000,
+                "recruitment_city_ids": cities}
+
+    result = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(
+        start_city_id="15", auto_passenger=True, passenger_options=settings,
+        resonance_pc_market_data=Market(), resonance_pc_trade_planner=object(),
+    ))
+
+    assert result["success"] is True
+    assert result["route"] == routes()
+    assert result["passenger"] == {
+        "enabled": True, "status": "skipped", "stop_reason": reason, **settings,
+    }
+    assert result["passenger_options"] == settings
+    assert not any(phase["key"].startswith("passenger_") for visit in result["city_visits"] for phase in visit["phases"])
+    assert operations == ["market"]
 
 
 def test_cross_stop_batch_does_not_recruit_or_settle_at_intermediate_stop(attached, monkeypatch):
@@ -85,19 +287,20 @@ def test_cross_stop_batch_does_not_recruit_or_settle_at_intermediate_stop(attach
              {"from_city_id": "11", "from_city": "海角城", "to_city_id": "13", "to_city": "汇流塔",
               "buy_products": [], "raise_to_cap": False}]
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
-                        lambda **kw: {"status": "ok", "route": deepcopy(route)})
+                        lambda **kwargs: {"status": "ok", "route": deepcopy(route)})
+
+    trip = {"from_index": 0, "to_index": 2, "from_city_id": "15", "to_city_id": "13",
+            "from_city": "岚心城", "to_city": "汇流塔", "expected_flyers_used": 70,
+            "expected_revenue": 200}
 
     def plan(route, options, **kwargs):
-        start = kwargs.get("start_index", 0)
-        trip = {"from_index": 0, "to_index": 2, "from_city_id": "15", "to_city_id": "13",
-                "from_city": "岚心城", "to_city": "汇流塔", "expected_flyers_used": 70,
-                "expected_revenue": 200}
-        return {"trips": [trip] if start == 0 else [], "expected_revenue": 200}
+        return {"trips": [trip] if kwargs.get("start_index", 0) == 0 else [], "expected_revenue": 200}
 
     monkeypatch.setattr(passenger, "build_passenger_plan", plan)
-    result = run_full(auto_passenger=True, passenger_options={"seat_capacity": 64, "flyer_target": 10},
-                      auto_sparkling_water=False, auto_cape_island_investment=False,
-                      auto_rubbish_recycling=False)
+    monkeypatch.setattr(passenger, "price_passenger_quote",
+                        lambda trip, options, maximum: {**trip, "maximum_flyers": maximum})
+    result = run_attached()
+
     assert result["success"] is True
     assert [op for op in operations if op.startswith("recruit:")] == ["recruit:汇流塔"]
     assert operations.count("passenger_settle") == 1
@@ -105,26 +308,38 @@ def test_cross_stop_batch_does_not_recruit_or_settle_at_intermediate_stop(attach
     assert operations.index("passenger_settle") < operations.index("final_sale")
 
 
-@pytest.mark.parametrize("start_city_id,start_city,start_city_key,selected", [
-    ("17", "塔图站", "tatu_station", None),
-    ("15", "岚心城", "lanxin_city", ["11"]),
-])
-def test_initial_inventory_waits_for_recruitment_city(
-    attached, monkeypatch, start_city_id, start_city, start_city_key, selected,
-):
+def test_initial_inventory_is_read_even_if_start_city_cannot_recruit(attached, monkeypatch):
     operations, state = attached
     route = routes()
-    route[0].update(from_city_id=start_city_id, from_city=start_city, from_city_key=start_city_key)
-    state["city"].update(city_name=start_city, city_key=start_city_key)
+    route[0].update(from_city_id="17", from_city="塔图站", from_city_key="tatu_station")
+    state["city"].update(city_name="塔图站", city_key="tatu_station")
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
-                        lambda **kw: {"status": "ok", "route": deepcopy(route)})
-    result = run_full(auto_passenger=True, passenger_options={
-        "seat_capacity": 64, "flyer_target": 10, "recruitment_city_ids": selected,
-    }, auto_sparkling_water=False)
+                        lambda **kwargs: {"status": "ok", "route": deepcopy(route)})
+
+    result = run_attached()
+
     assert result["success"] is True and result["route"] == route
-    assert operations.count("passenger_inventory") == 1
-    assert operations.index("travel:0") < operations.index("passenger_inventory") < operations.index("recruit:岚心城")
+    assert operations.count("passenger_startup") == 1
+    assert operations.index("passenger_startup") < operations.index("travel:0") < operations.index("recruit:岚心城")
     assert operations.index("travel:1") < operations.index("passenger_settle") < operations.index("final_sale")
+
+
+@pytest.mark.parametrize("cities,recruitment", [
+    (None, ["recruit:海角城"]),
+    (["11"], ["recruit:岚心城"]),
+])
+def test_saved_recruitment_cities_filter_origins_without_changing_freight(attached, cities, recruitment):
+    operations, _ = attached
+
+    result = run_attached(passenger_options={"max_flyers": 70, "recruitment_city_ids": cities})
+
+    assert result["success"] is True
+    assert result["route"] == routes()
+    assert result["passenger_options"]["recruitment_city_ids"] == cities
+    assert [operation for operation in operations if operation.startswith("recruit:")] == recruitment
+    if cities == ["11"]:
+        assert operations.index("travel:0") < operations.index("recruit:岚心城") < operations.index("travel:1")
+    assert "final_sale" in operations
 
 
 def test_settlement_precedes_arrival_investment(attached, monkeypatch):
@@ -135,9 +350,8 @@ def test_settlement_precedes_arrival_investment(attached, monkeypatch):
         return {"success": True, "triggered": True, "status": "invested", "page_state": "city_main"}
 
     monkeypatch.setattr(trade, "_execute_cape_island_investment_after_arrival", investment)
-    result = run_full(auto_passenger=True, passenger_options={"seat_capacity": 64, "flyer_target": 10},
-                      auto_sparkling_water=False, auto_cape_island_investment=True,
-                      auto_rubbish_recycling=False)
+    result = run_attached(auto_cape_island_investment=True)
+
     assert result["success"] is True
     assert operations.index("passenger_settle") < operations.index("investment")
 
@@ -146,9 +360,8 @@ def test_settlement_precedes_arrival_investment(attached, monkeypatch):
 def test_submitted_or_settlement_failure_keeps_destination_and_stops_freight(attached, failure):
     operations, state = attached
     state[failure] = True
-    result = run_full(auto_passenger=True, passenger_options={"seat_capacity": 64, "flyer_target": 10},
-                      auto_sparkling_water=False, auto_cape_island_investment=False,
-                      auto_rubbish_recycling=False)
+    result = run_attached()
+
     assert result["success"] is False
     assert result["requires_manual_completion"] is True
     assert result["loaded_destination"]["city_name"] == "海角城"
@@ -159,31 +372,83 @@ def test_submitted_or_settlement_failure_keeps_destination_and_stops_freight(att
         assert result["execution"]["leg_results"][0]["travel"]["success"] is True
 
 
-def test_insufficient_route_is_normal_partial_completion(attached):
+def test_insufficient_route_keeps_the_unused_allowance(attached):
     _, state = attached
     state["passenger_used"] = 10
-    result = run_full(auto_passenger=True, passenger_options={"seat_capacity": 64, "flyer_target": 1000},
-                      auto_sparkling_water=False, auto_cape_island_investment=False,
-                      auto_rubbish_recycling=False)
+
+    result = run_attached(passenger_options={"max_flyers": 1000})
+
     assert result["success"] is True
-    assert result["passenger"]["stop_reason"] == "route_exhausted"
-    assert result["passenger"]["remaining_target"] > 0
+    assert result["passenger"]["stop_reason"] in {"route_exhausted", "no_eligible_trips"}
+    assert 0 < result["passenger"]["flyers_used"] < result["passenger"]["max_flyers"]
+    assert result["passenger"]["remaining_max_flyers"] > 0
     assert result["passenger"]["loaded_destination"] is None
 
 
-@pytest.mark.parametrize("options", [{}, {"seat_capacity": True}, {"seat_capacity": 0}])
+@pytest.mark.parametrize("settings,reason", [
+    ({"max_flyers": 0}, "max_flyers_zero"),
+    ({"max_flyers": 70, "recruitment_city_ids": []}, "no_recruitment_cities"),
+    ({"max_flyers": None, "recruitment_city_ids": []}, "no_recruitment_cities"),
+])
+def test_deterministically_skipped_passenger_does_not_open_game_pages(attached, settings, reason):
+    operations, state = attached
+    state["startup_error"] = PassengerPcError("unexpected_startup", "Passenger UI must remain closed")
+
+    result = run_attached(passenger_options=settings)
+
+    assert result["success"] is True and result["route"] == routes()
+    assert result["passenger"]["status"] == "skipped"
+    assert result["passenger"]["stop_reason"] == reason
+    assert result["passenger"]["flyers_used"] == 0 and "startup" not in result["passenger"]
+    assert state["context"].data["freight_passenger"] == result["passenger"]
+    assert state["passenger_stock"] == 70
+    assert operations[0] == "open_panel" and "final_sale" in operations
+    assert all(not op.startswith(("passenger_", "recruit:")) for op in operations)
+    assert not any(phase["key"].startswith("passenger_") for visit in result["city_visits"] for phase in visit["phases"])
+
+
+@pytest.mark.parametrize("settings,reason", [
+    ({"max_flyers": 69}, "passenger_max_flyers_exceeded"),
+    ({"max_flyers": 70, "min_trip_revenue": 1_000_000_000}, "passenger_revenue_below_minimum"),
+])
+def test_ineligible_passenger_batches_are_not_recruited(attached, settings, reason, monkeypatch):
+    operations, state = attached
+    original_plan = passenger.build_passenger_plan
+    rejection_reasons = []
+
+    def plan(route, options, **kwargs):
+        result = original_plan(route, options, **kwargs)
+        rejection_reasons.append(result["stop_reason"])
+        return result
+
+    monkeypatch.setattr(passenger, "build_passenger_plan", plan)
+
+    result = run_attached(passenger_options=settings)
+
+    assert result["success"] is True
+    assert result["passenger"]["flyers_used"] == 0
+    assert state["passenger_stock"] == 70
+    assert not any(op.startswith("recruit:") for op in operations)
+    assert "final_sale" in operations
+    assert reason in rejection_reasons
+
+
+@pytest.mark.parametrize("options", [
+    {"seat_capacity": 64}, {"max_flyers": True}, {"min_trip_revenue": -1},
+    {"seat_level": 6}, {"furniture_bonus_bps": 1.5},
+    {"recruitment_city_ids": "11"}, {"recruitment_city_ids": [11]},
+])
 def test_invalid_options_rejected_before_game(harness, options):
     operations, _ = harness
     with pytest.raises(ValueError):
-        run_full(auto_passenger=True, passenger_options=options)
+        run_attached(passenger_options=options)
     assert operations == []
 
 
 def test_fixed_attachment_rejected_before_game(harness):
     operations, _ = harness
     with pytest.raises(ValueError, match="free"):
-        run_full(trade_mode="fixed", fixed_route_city_ids=["15", "11"],
-                 auto_passenger=True, passenger_options={"seat_capacity": 64})
+        run_attached(trade_mode="fixed", fixed_route_city_ids=["15", "11"])
     assert operations == []
 
 
@@ -196,9 +461,7 @@ def test_submitted_cancellation_reaches_framework_cleanup_evidence(attached, mon
 
     monkeypatch.setattr(passenger, "_recruit_passengers_by_flyer", cancel)
     with pytest.raises(asyncio.CancelledError):
-        run_full(auto_passenger=True, passenger_options={"seat_capacity": 64, "flyer_target": 10},
-                 auto_sparkling_water=False, auto_cape_island_investment=False,
-                 auto_rubbish_recycling=False)
+        run_attached()
     evidence = state["context"].data["freight_passenger"]
     assert evidence["requires_manual_completion"] is True
     assert evidence["loaded_destination"]["state"] == "submitted_unknown"
@@ -212,9 +475,8 @@ def test_terminal_guard_never_sells_with_unsettled_passengers(attached, monkeypa
         return {"page_state": kwargs["page_state"]}
 
     monkeypatch.setattr(passenger.FreightPassengerSession, "after_arrival", no_settlement)
-    result = run_full(auto_passenger=True, passenger_options={"seat_capacity": 64, "flyer_target": 10},
-                      auto_sparkling_water=False, auto_cape_island_investment=False,
-                      auto_rubbish_recycling=False)
+    result = run_attached()
+
     assert result["success"] is False and result["reason"] == "passenger_batch_unsettled"
     assert result["requires_manual_completion"] is True
     assert "final_sale" not in operations
@@ -236,7 +498,7 @@ def test_passenger_replanning_events_never_advance_freight_revision(attached):
         token = trade._ACTIVE_PROGRESS_REPORTER.set(reporter)
         try:
             result = await trade.resonance_pc_auto_cycle_trade_flow.__wrapped__(
-                auto_passenger=True, passenger_options={"seat_capacity": 64, "flyer_target": 10},
+                auto_passenger=True, passenger_options={"max_flyers": 70},
                 app=object(), ocr=object(), vision=object(), state_store=object(),
                 resonance_pc_city_shop_data=object(), resonance_pc_market_data=Market(),
                 resonance_pc_trade_planner=object(), context=state["context"], engine=state["engine"],
@@ -246,7 +508,9 @@ def test_passenger_replanning_events_never_advance_freight_revision(attached):
         return result, bus.events
 
     result, events = asyncio.run(run())
+
     assert result["success"] is True
-    revisions = [e["data"]["route_revision"] for e in events if e["stage"] == "passenger_planning"]
+    assert [event["state"] for event in events if event["stage"] == "passenger_startup"] == ["started", "completed"]
+    revisions = [event["data"]["route_revision"] for event in events if event["stage"] == "passenger_planning"]
     assert len(revisions) >= 2 and set(revisions) == {1}
-    assert [e for e in events if e["stage"] == "passenger_planning"][-1]["data"]["passenger"]["loaded_destination"] is None
+    assert [event for event in events if event["stage"] == "passenger_planning"][-1]["data"]["passenger"]["loaded_destination"] is None
