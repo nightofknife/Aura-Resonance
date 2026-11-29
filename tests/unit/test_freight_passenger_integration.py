@@ -4,8 +4,11 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime
+from pathlib import Path
 
 import pytest
+import yaml
+from jinja2.nativetypes import NativeEnvironment
 
 from packages.resonance_shared.passenger_parameters import (
     SCORE_NAMES, normalize_passenger_settings, resolve_flyer_target,
@@ -90,27 +93,40 @@ def run_attached(*, passenger_options=None, **overrides):
     return run_full(**args)
 
 
-def test_attached_passenger_preserves_solver_request_route_and_trailer_allocation(attached, monkeypatch):
+def test_joint_plan_uses_live_settings_and_can_choose_a_passenger_only_leg(attached, monkeypatch):
     operations, _ = attached
     requests = []
 
     def planner(**kwargs):
         operations.append("freight_plan")
         requests.append(deepcopy({k: v for k, v in kwargs.items() if k != "resonance_pc_trade_planner"}))
-        return {"status": "ok", "route": routes(), "expected_profit": 12345}
+        if "passenger_options" not in kwargs:
+            return {"status": "ok", "route": routes(), "expected_profit": 12345}
+        route = routes()[:1]
+        batches = passenger.build_passenger_plan(
+            route, kwargs["passenger_options"], inventory=kwargs["passenger_inventory"],
+            target_remaining=kwargs["passenger_target"], max_flyers=kwargs["passenger_max_flyers"],
+            min_trip_revenue=kwargs["passenger_min_trip_revenue"], revenue_first=True)
+        return {"status": "ok", "route": route, "expected_profit": 0, "passenger": batches,
+                "expected_passenger_revenue": batches["expected_revenue"],
+                "expected_combined_profit": batches["expected_revenue"]}
 
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
     plain = run_attached(auto_passenger=False, auto_trailer=True)
     assert "passenger_startup" not in operations
     operations.clear()
 
-    loaded = run_attached(auto_trailer=True)
+    loaded = run_attached(auto_trailer=True, passenger_options={"max_flyers": 70, "min_trip_revenue": 100})
 
-    assert requests[0] == requests[1]
-    assert "auto_passenger" not in requests[1] and "passenger_options" not in requests[1]
-    assert plain["route"] == loaded["route"]
-    assert plain["execution"]["trailer_service"] == loaded["execution"]["trailer_service"]
-    assert plain["expected_profit"] == loaded["expected_profit"] == 12345
+    assert "passenger_options" not in requests[0]
+    observed = requests[1]["passenger_options"]
+    assert observed["seat_capacity"] == 64 and observed["transport_level"] == 29
+    assert observed["scores"] == {key: 1234 for key in SCORE_NAMES}
+    assert requests[1]["passenger_inventory"] == 70
+    assert requests[1]["passenger_target"] == requests[1]["passenger_max_flyers"] == 70
+    assert requests[1]["passenger_min_trip_revenue"] == 100
+    assert len(plain["route"]) == 2 and loaded["route"] == routes()[:1]
+    assert loaded["expected_profit"] == 0 < loaded["expected_passenger_revenue"] == loaded["expected_combined_profit"]
     assert loaded["success"] is True
     assert loaded["passenger"]["flyers_used"] == 70
     assert loaded["passenger"]["initial_inventory"] == 70
@@ -122,7 +138,47 @@ def test_attached_passenger_preserves_solver_request_route_and_trailer_allocatio
     assert operations.index("passenger_startup") < operations.index("open_panel") < operations.index("market")
     assert operations.index("market") < operations.index("freight_plan") < operations.index("trade:0")
     assert operations.index("trade:0") < operations.index("recruit:海角城") < operations.index("travel:0")
-    assert operations.index("travel:0") < operations.index("passenger_settle") < operations.index("trade:1")
+    assert operations.index("travel:0") < operations.index("passenger_settle") < operations.index("final_sale")
+
+
+@pytest.mark.parametrize("task,node", [("preview_trade_plan_pc", "run"), ("auto_cycle_trade_pc", "finish")])
+def test_task_returns_all_joint_income_fields(task, node):
+    path = Path(__file__).resolve().parents[2] / "plans/resonance_pc/tasks" / f"{task}.yaml"
+    returns = yaml.safe_load(path.read_text(encoding="utf-8"))[task]["returns"]
+    fields = {"expected_profit": 3.5, "expected_passenger_revenue": 4,
+              "expected_combined_profit": 7.5, "expected_combined_profit_exact": "15/2"}
+    env = NativeEnvironment()
+    for key, value in fields.items():
+        assert env.from_string(returns[key]).render(nodes={node: {"output": fields}}) == value
+
+
+@pytest.mark.parametrize("stock,settings,reads,planned", [
+    (70, {"max_flyers": 70}, 1, True), (9, {"max_flyers": 70}, 1, False),
+    (70, {"max_flyers": 5}, 1, False), (70, {"max_flyers": 70, "min_trip_revenue": 10**9}, 1, False),
+    (70, {"max_flyers": 70, "recruitment_city_ids": []}, 0, False),
+])
+def test_real_joint_solver_and_runner_respect_live_allowance(attached, monkeypatch, stock, settings, reads, planned):
+    from plans.resonance_pc.src.actions.trade_planner_pc_actions import resonance_pc_trade_plan_optimal_route
+
+    operations, state = attached
+    state["passenger_stock"] = stock
+    market = Market()
+    monkeypatch.setattr(market, "get_snapshot", lambda **kw: {"snapshot_id": "market", "products": {}}, raising=False)
+    planner = trade.ResonancePcTradePlannerService(market)
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", resonance_pc_trade_plan_optimal_route)
+    result = run_attached(resonance_pc_trade_planner=planner, resonance_pc_market_data=market,
+                          passenger_options=settings, available_city_ids=["11", "15"], fatigue_budget=100,
+                          target_profit=1)
+    assert operations.count("passenger_startup") == reads
+    assert result["expected_profit"] == 0
+    if planned:
+        assert result["planning_status"] == "ok" and result["status"] == "completed"
+        assert result["expected_combined_profit"] == result["expected_passenger_revenue"] > 0
+        assert result["city_path_ids"] == ["15", "11"] and result["route"][0]["buy_products"] == []
+        assert operations.index("travel:0") < operations.index("passenger_settle") < operations.index("final_sale")
+    else:
+        assert result["planning_status"] == "target_unreachable" and not result["route"]
+        assert "travel:0" not in operations
 
 
 def test_live_settings_feed_the_passenger_model(attached, monkeypatch):

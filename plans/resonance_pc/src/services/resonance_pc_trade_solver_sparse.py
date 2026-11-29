@@ -542,7 +542,7 @@ def solve_sparse(prepared: PreparedSearch) -> Optional[ExactSearchResult]:
 
     city_path, route = _route_from_node(prepared, best)
     return ExactSearchResult(
-        expected_profit=Fraction(best.profit, 1),
+        expected_profit=sum((edge.expected_profit for edge in route), Fraction(0)),
         expected_fatigue_used=prepared.scale.to_fraction(
             best.fatigue_ticks
         ),

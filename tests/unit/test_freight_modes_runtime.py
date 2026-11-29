@@ -316,7 +316,7 @@ def test_unconfirmed_books_stop_before_selecting_products(monkeypatch):
 
 @pytest.mark.parametrize("mode,target", [("free", None), ("free", 20), ("fixed", None)])
 def test_real_service_is_wired_to_preview_and_execution(service, harness, monkeypatch, mode, target):
-    api, _ = service
+    api, calls = service
     _, state = harness
     state["city"] = {"success": True, "city_name": "A", "city_key": "A"}
     monkeypatch.setattr(api.market_data, "get_snapshot", lambda **kw: api.market_data.get_latest(), raising=False)
@@ -324,12 +324,15 @@ def test_real_service_is_wired_to_preview_and_execution(service, harness, monkey
                         planner_action.resonance_pc_trade_plan_optimal_route)
     request = {"trade_mode": mode, "fatigue_budget": 100, "cargo_capacity": 3,
                "book_budget": None, "book_profit_threshold": 0,
+               "negotiation_max_attempts": 2,
                "fixed_route_city_ids": ["A", "B", "A"], "target_profit": target,
                "resonance_pc_market_data": api.market_data, "resonance_pc_trade_planner": api,
                "bargain_success_rates_bps": [10000], "raise_success_rates_bps": [10000]}
     preview = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(start_city_id="A", **request))
     actual = run_full(auto_sparkling_water=False, **request)
     assert preview["status"] == "planned" and actual["status"] == "completed"
+    assert preview["input_snapshot"]["negotiation_max_attempts"] == actual["negotiation_max_attempts"] == 2
+    assert [call["negotiation_max_attempts"] for call in calls] == [2]
     assert preview["route"] == actual["route"]
     assert preview["expected_fatigue_used_exact"] == actual["expected_fatigue_used_exact"]
     assert preview["book_budget"] is None and actual["resources"]["actual_profit"] is None

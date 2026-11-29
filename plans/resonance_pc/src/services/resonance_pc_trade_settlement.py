@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from fractions import Fraction
-from math import gcd
+from math import gcd, lcm
 from typing import NamedTuple, Sequence
 
 from .resonance_pc_trade_solver_common import check_solver_cancelled
@@ -29,17 +29,18 @@ def game_round(value: Fraction) -> int:
 
 @dataclass(frozen=True)
 class Settlement:
-    buy_goods_amount: int = 0
-    buy_tax: int = 0
-    buy_total: int = 0
-    sell_goods_amount: int = 0
-    taxable_profit: int = 0
-    sell_tax: int = 0
-    sell_total: int = 0
-    net_profit: int = 0
+    buy_goods_amount: int | Fraction = 0
+    buy_tax: int | Fraction = 0
+    buy_total: int | Fraction = 0
+    sell_goods_amount: int | Fraction = 0
+    taxable_profit: int | Fraction = 0
+    sell_tax: int | Fraction = 0
+    sell_total: int | Fraction = 0
+    net_profit: int | Fraction = 0
 
-    def to_dict(self) -> dict[str, int]:
-        return asdict(self)
+    def to_dict(self) -> dict[str, int | float]:
+        return {key: int(value) if value.denominator == 1 else float(value)
+                for key, value in asdict(self).items()}
 
 
 def settle_amounts(buy: int, sell: int, buy_tax_bps: int, sell_tax_bps: int) -> Settlement:
@@ -60,6 +61,7 @@ class TradeCandidate(NamedTuple):
     sell_price: int
     buy_tax_bps: int
     sell_tax_bps: int
+    outcomes: tuple[tuple[Fraction, int, int], ...] = ()
 
 
 def linear_profit(candidates: Sequence[TradeCandidate], capacity: int, books: int) -> Fraction:
@@ -73,6 +75,176 @@ def linear_profit(candidates: Sequence[TradeCandidate], capacity: int, books: in
         if not capacity:
             break
     return result
+
+
+class _ScenarioGood(NamedTuple):
+    buy: tuple[int, ...]
+    spread: tuple[int, ...]
+    limit: int
+    members: list[TradeCandidate]
+
+
+def _expected_load(candidates: Sequence[TradeCandidate], capacity: int, books: int, *, fill: bool):
+    """Choose one manifest shared by all joint price outcomes.
+
+    Work in integer multiples of 1/denominator coins. In each outcome,
+    replacing max(batch_spread, 0) with either zero or batch_spread gives an
+    upper bound on net proceeds. Both choices are valid even when adding a
+    product can flip a batch from profitable to loss-making.
+    """
+    probabilities = tuple(outcome[0] for outcome in candidates[0].outcomes)
+    denominator = lcm(*(p.denominator for p in probabilities))
+    mass = tuple(int(p * denominator) for p in probabilities)
+    buy_rate, sell_rate = candidates[0].buy_tax_bps, candidates[0].sell_tax_bps
+    grouped = {}
+    for row in candidates:
+        prices = tuple((buy, sell - buy) for _, buy, sell in row.outcomes)
+        grouped.setdefault(prices, []).append(row)
+    goods = [
+        _ScenarioGood(tuple(buy for buy, _ in prices), tuple(spread for _, spread in prices),
+                      min(capacity, sum(row.lot for row in rows) * (books + 1)), rows)
+        for prices, rows in grouped.items()
+    ]
+    n = len(goods)
+    if fill:
+        capacity = min(capacity, sum(good.limit for good in goods))
+
+    # Rounding either integer-bps tax can lower it by at most .4999.
+    # Use the actual reachable residues separately for each price outcome.
+    gain = 0
+    price_grid = 10000
+    signs_fixed = True
+    positive = []
+    for i, probability_mass in enumerate(mass):
+        buy_grid = gcd(10000, *(good.buy[i] * buy_rate for good in goods))
+        sell_grid = gcd(10000, *(good.spread[i] * sell_rate for good in goods))
+        price_grid = gcd(price_grid, buy_grid, sell_grid)
+        gain += probability_mass * ((4999 // buy_grid) * buy_grid + (4999 // sell_grid) * sell_grid)
+        spreads = [good.spread[i] for good in goods]
+        signs_fixed &= min(spreads) >= 0 or max(spreads) <= 0
+        positive.append(max(spreads) > 0)
+    period = 10000 // price_grid
+
+    def ranks(taxable_scenarios):
+        scores = [
+            sum(w * (good.spread[i] * (10000 - sell_rate * taxable_scenarios[i]) -
+                     good.buy[i] * buy_rate) for i, w in enumerate(mass))
+            for good in goods
+        ]
+        return sorted(range(n), key=lambda index: -scores[index]), scores
+
+    def greedy(order, scores):
+        quantities = [0] * n
+        free = capacity
+        for j in order:
+            if not free or (not fill and scores[j] <= 0):
+                break
+            quantities[j] = min(free, goods[j].limit)
+            free -= quantities[j]
+        return quantities
+
+    def amounts(quantities):
+        buy = [0] * len(mass)
+        spread = [0] * len(mass)
+        for quantity, good in zip(quantities, goods):
+            if quantity:
+                for i in range(len(mass)):
+                    buy[i] += quantity * good.buy[i]
+                    spread[i] += quantity * good.spread[i]
+        return buy, spread
+
+    def settlement_totals(quantities):
+        buy, spread = amounts(quantities)
+        buy_goods = buy_tax = margin = taxable = sell_tax = 0
+        for i, w in enumerate(mass):
+            buy_goods += w * buy[i]
+            buy_tax += w * ((buy[i] * buy_rate + 5000) // 10000)
+            margin += w * spread[i]
+            profit_base = max(spread[i], 0)
+            taxable += w * profit_base
+            sell_tax += w * ((profit_base * sell_rate + 5000) // 10000)
+        sales = buy_goods + margin
+        return (buy_goods, buy_tax, buy_goods + buy_tax, sales, taxable, sell_tax,
+                sales - sell_tax, margin - buy_tax - sell_tax)
+
+    def bound(order, scores, depth, free, score):
+        for j in order[depth:]:
+            if scores[j] <= 0 or not free:
+                break
+            count = min(free, goods[j].limit)
+            score += scores[j] * count
+            free -= count
+        return (score + gain) // 10000
+
+    order, scores = ranks(positive)
+    chosen = greedy(order, scores)
+    best_q = chosen[:]
+    best = settlement_totals(chosen)
+    root_bound = bound(order, scores, 0, capacity, 0)
+    if not signs_fixed:
+        # At the incumbent the supporting linear bound uses its actual tax
+        # signs. Keep the tighter of the two admissible knapsack bounds.
+        _, spread = amounts(chosen)
+        alternative, slopes = ranks([value > 0 for value in spread])
+        quantities = greedy(alternative, slopes)
+        alternative_best = settlement_totals(quantities)
+        if alternative_best[-1] > best[-1]:
+            best, best_q = alternative_best, quantities
+        alternative_bound = bound(alternative, slopes, 0, capacity, 0)
+        if alternative_bound < root_bound:
+            order, scores, root_bound = alternative, slopes, alternative_bound
+    if best[-1] < 0 and not fill:
+        best, best_q = (0,) * 8, [0] * n
+
+    def visit(depth, free, score):
+        nonlocal best, best_q
+        check_solver_cancelled()
+        if not free or depth == n:
+            if fill and free:
+                return
+            for j in order[depth:]:
+                chosen[j] = 0
+            totals = settlement_totals(chosen)
+            if totals[-1] > best[-1]:
+                best, best_q = totals, chosen[:]
+            return
+        j = order[depth]
+        maximum = min(free, goods[j].limit)
+        remaining = order[depth+1:]
+        minimum = max(0, free - sum(goods[k].limit for k in remaining)) if fill else 0
+        if signs_fixed and scores[j] > 0 and all(scores[k] == scores[j] for k in remaining):
+            # With a fixed sign in each outcome, moving a full common tax
+            # period between equal-slope products preserves *expected* net
+            # proceeds. If slots were empty, adding a period improves them.
+            minimum = max(minimum, maximum - (n - depth) * period)
+        if signs_fixed and scores[j] <= 0 and not fill:
+            # Removing one full tax period frees slots and cannot reduce profit.
+            maximum = min(maximum, period - 1)
+        counts = (range(maximum, minimum - 1, -1) if scores[j] > 0
+                  else range(minimum, maximum + 1))
+        for count in counts:
+            if count % 256 == 0:
+                check_solver_cancelled()
+            next_score = score + count * scores[j]
+            if bound(order, scores, depth + 1, free - count, next_score) <= best[-1]:
+                break
+            chosen[j] = count
+            visit(depth + 1, free - count, next_score)
+            if best[-1] >= root_bound:
+                return
+
+    if best[-1] < root_bound:
+        visit(0, capacity, 0)
+    allocated = {}
+    for quantity, good in zip(best_q, goods):
+        for row in good.members:
+            count = min(quantity, row.lot * (books + 1))
+            if count:
+                allocated[row.product_id] = count
+            quantity -= count
+    buys = tuple((row.product_id, row.product_name, allocated[row.product_id], row.unit_profit)
+                 for row in candidates if row.product_id in allocated)
+    return buys, Settlement(*(Fraction(value, denominator) for value in best))
 
 
 def optimal_load(candidates: Sequence[TradeCandidate], capacity: int, books: int, *, fill: bool = False):
@@ -96,6 +268,8 @@ def optimal_load(candidates: Sequence[TradeCandidate], capacity: int, books: int
         candidates = tuple(row for row in candidates if row.unit_profit > 0)
     if not candidates:
         return (), Settlement()
+    if candidates[0].outcomes:
+        return _expected_load(candidates, capacity, books, fill=fill)
     buy_rate, sell_rate = candidates[0].buy_tax_bps, candidates[0].sell_tax_bps
     # Merge identical economic goods, then split their quantity in stable order.
     groups = []
@@ -148,7 +322,7 @@ def optimal_load(candidates: Sequence[TradeCandidate], capacity: int, books: int
                               buy_rate, sell_rate)
     best_q = chosen[:]
     best = settlement(best_q)
-    if best.net_profit < 0:
+    if best.net_profit < 0 and not fill:
         best_q, best = [0] * n, Settlement()
     root_bound = upper(0, capacity, 0)
 

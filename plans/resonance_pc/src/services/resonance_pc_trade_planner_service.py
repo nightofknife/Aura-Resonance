@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from packages.aura_core.api import service_info
-from packages.resonance_shared.freight_parameters import validate_book_limit_per_stop
+from packages.resonance_shared.passenger_parameters import normalize_passenger_options, resolve_flyer_target
+from packages.resonance_shared.freight_parameters import DEFAULT_NEGOTIATION_MAX_ATTEMPTS, validate_book_limit_per_stop
 
 from ._buy_lot_normalization import normalize_city_product_buy_lot
 from ._rubbish_recycling_config import RUBBISH_RECYCLING_CONFIG_PATH, load_rubbish_recycling_cities
@@ -136,6 +137,7 @@ class ResonancePcTradePlannerService:
         book_policy: str = "profit",
         book_waste_limit: int = 0,
         negotiation_policy: str = "auto",
+        negotiation_max_attempts: int = DEFAULT_NEGOTIATION_MAX_ATTEMPTS,
         fixed_route_city_ids: Optional[List[str]] = None,
         reposition_to_route: bool = False,
         target_profit: Any = None,
@@ -157,6 +159,11 @@ class ResonancePcTradePlannerService:
         current_city_id: Optional[str] = None,
         current_city: Optional[str] = None,
         snapshot_id: Optional[str] = None,
+        passenger_options: Optional[Dict[str, Any]] = None,
+        passenger_inventory: Optional[int] = None,
+        passenger_target: Optional[int] = None,
+        passenger_max_flyers: Optional[int] = None,
+        passenger_min_trip_revenue: int = 0,
     ) -> Dict[str, Any]:
         """Return the exact best complete route for one frozen market snapshot."""
 
@@ -337,11 +344,25 @@ class ResonancePcTradePlannerService:
             "reposition_to_route": reposition_to_route, "target_profit": target_profit,
             "book_profit_threshold": 0 if book_policy == "fill" else book_profit_threshold,
             "negotiation_budget": negotiation_budget,
+            "negotiation_max_attempts": negotiation_max_attempts,
             "bargain_success_rates_bps": bargain_success_rates_bps, "bargain_step_bps": bargain_step_bps,
             "raise_success_rates_bps": raise_success_rates_bps, "raise_step_bps": raise_step_bps,
             "city_prestige": city_prestige, "city_tax_rates_bps": city_tax_rates_bps,
             "product_unlocks": product_unlocks,
         }
+        if passenger_options is not None:
+            try:
+                options = normalize_passenger_options(passenger_options)
+                resolved_target = resolve_flyer_target(options) if passenger_target is None else passenger_target
+                if mode != "free" or type(resolved_target) is not int or resolved_target < 0:
+                    raise ValueError("passenger planning requires free freight and a nonnegative flyer target")
+                if passenger_inventory is not None and (type(passenger_inventory) is not int or passenger_inventory < 0):
+                    raise ValueError("passenger_inventory must be a nonnegative observed integer")
+            except (TypeError, ValueError) as exc:
+                raise ResonancePcTradePlannerError(code="invalid_optimal_route_input", message=str(exc)) from exc
+            planning_inputs.update(passenger_options=options, passenger_target=resolved_target,
+                                   passenger_inventory=passenger_inventory, passenger_max_flyers=passenger_max_flyers,
+                                   passenger_min_trip_revenue=passenger_min_trip_revenue)
         if counts:
             planning_inputs["required_arrivals"] = counts
         if mode == "free" and require_rubbish_recycling:
@@ -775,10 +796,15 @@ class ResonancePcTradePlannerService:
                 code="trade_rules_invalid",
                 message="trade rules must define negotiation rules.",
             )
-        if str(negotiation.get("model") or "") != "binary_to_cap_expected_fatigue":
+        # Legacy files use the same per-stage probabilities and fatigue rules.
+        if negotiation.get("model") == "binary_to_cap_expected_fatigue":
+            negotiation["model"] = "bounded_attempts_expected_settlement"
+            if payload.get("model_version") == "resonance_pc_batch_profit_tax_2026_10_18":
+                payload["model_version"] = "resonance_pc_bounded_negotiation_2026_11_29"
+        if negotiation.get("model") != "bounded_attempts_expected_settlement":
             raise ResonancePcTradePlannerError(
                 code="trade_rules_invalid",
-                message="trade rules must use the binary_to_cap_expected_fatigue model.",
+                message="trade rules must use the bounded_attempts_expected_settlement model.",
             )
         max_adjustment_bps = negotiation.get("max_adjustment_bps")
         attempt_fatigue = negotiation.get("attempt_fatigue")

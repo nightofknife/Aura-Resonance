@@ -112,6 +112,19 @@ def test_initial_inventory_is_read_once_and_missing_cannot_become_zero(runtime):
     assert other.inventory is None
 
 
+def test_joint_trip_is_executed_before_replanning_with_the_observed_balance(runtime):
+    s = runtime.session(inventory=200)
+    trip = {"from_index": 1, "to_index": 3, "from_city": "B", "to_city": "D",
+            "from_city_id": "2", "to_city_id": "4", "expected_revenue": 700}
+    s.set_joint_route(ROUTE, {"inventory": 200, "trips": [trip], "expected_revenue": 700})
+    assert not runtime.call(s.before_departure, 0)["triggered"]
+    runtime.call(s.before_departure, 1)
+    assert runtime.plans == [] and runtime.known_balances == [200]
+    assert ("recruit", "D", False) in runtime.operations
+    runtime.call(s.after_arrival, 3)
+    assert runtime.plans[-1]["inventory"] == 70 and runtime.plans[-1]["revenue_first"] is True
+
+
 def test_multiple_batches_reuse_previous_confirmed_balance_without_reinitializing(runtime):
     s = m.FreightPassengerSession(deepcopy(ROUTE), {'seat_capacity':100, 'flyer_target':500})
     runtime.call(s.before_departure, 0)

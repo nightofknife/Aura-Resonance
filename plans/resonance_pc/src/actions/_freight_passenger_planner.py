@@ -2,14 +2,14 @@
 
 The dynamic program is exact for the *approximate* passenger model below.
 It does not reconstruct the game's server settlement or alter freight legs.
-Each selected interval represents one maximum-fill recruitment. Its expected
-post-refund debit must fit the remaining allowance and its expected revenue
-must meet the minimum.
+Each selected interval represents one maximum-fill recruitment, not a chosen
+number of leaflets. The spending target is only a stopping condition.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from functools import lru_cache
 import json
 import math
@@ -135,40 +135,60 @@ def can_recruit_from(city_id: str, options: dict, prestige: Any) -> bool:
     return _recruitment_spot(city_id, options, prestige, _load_model()) is not None
 
 
-def _trip_candidates(visits: list[dict], options: dict, prestige: Any, start: int, model: dict) -> dict[int, list[dict]]:
-    candidates: dict[int, list[dict]] = {}
+def _market_pairs(cities, options, prestige, model):
+    """Quote each eligible pair once, independent of its route visit indices."""
+    cities = tuple(dict.fromkeys(cities))
+    destinations = [city_id for city_id in cities
+                    if model["cities"].get(city_id, {}).get("leaflet_enabled")
+                    and _prestige(city_id, prestige) >= model["cities"][city_id].get("leaflet_unlock", 0)]
+    result = {}
+    for city_id in cities:
+        spot = _recruitment_spot(city_id, options, prestige, model)
+        if spot is None:
+            continue
+        pairs = {}
+        for destination_id in destinations:
+            distance = model["raw_distances"].get(city_id, {}).get(destination_id)
+            if destination_id == city_id or not distance or distance <= 0:
+                continue
+            bucket_distance = math.floor(distance / 1000 + 0.5) * 1000
+            bucket = min(model["distance_buckets"], key=lambda row: (abs(row["distance"] - bucket_distance), row["distance"]))
+            pairs[destination_id] = {
+                "from_city_id": city_id, "to_city_id": destination_id,
+                "raw_distance": distance, "distance_km": distance * model["distance_ratio"],
+                "recruitment_place_id": spot["id"],
+                "passengers_per_batch": (bucket["adPassageMin"] + bucket["adPassageMax"]) / 2,
+                "earning_multiplier": bucket["earning"], "_spot": spot,
+            }
+        if pairs:
+            result[city_id] = pairs
+    return result
+
+
+def _route_intervals(visits, start, pairs):
+    candidates = {}
     for i in range(start, len(visits) - 1):
         source = visits[i]
-        spot = _recruitment_spot(source["city_id"], options, prestige, model)
-        if spot is None:
+        destinations = pairs.get(source["city_id"])
+        if not destinations:
             continue
         seen = {source["city_id"]}
         for j in range(i + 1, len(visits)):
             destination = visits[j]
             city_id = destination["city_id"]
-            if city_id in seen:
+            if city_id in seen or city_id not in destinations:
                 continue
-            seen.add(city_id)  # first future arrival, even if this pair is ineligible
-            destination_city = model["cities"].get(city_id, {})
-            if (not destination_city.get("leaflet_enabled")
-                    or _prestige(city_id, prestige) < destination_city.get("leaflet_unlock", 0)):
-                continue
-            distance = model["raw_distances"].get(source["city_id"], {}).get(city_id)
-            if city_id not in model["cities"] or distance is None or distance <= 0:
-                continue
-            # Native table is discrete. Nearest 1000 raw units is an explicit
-            # preview assumption; use lower/upper clamps outside table coverage.
-            bucket_distance = math.floor(distance / 1000 + 0.5) * 1000
-            bucket = min(model["distance_buckets"], key=lambda row: (abs(row["distance"] - bucket_distance), row["distance"]))
-            mean = (bucket["adPassageMin"] + bucket["adPassageMax"]) / 2
-            candidates.setdefault(i, []).append({
-                "from_index": i, "to_index": j, "from_city_id": source["city_id"], "to_city_id": city_id,
-                "from_city": source["city_name"], "to_city": destination["city_name"],
-                "raw_distance": distance, "distance_km": distance * model["distance_ratio"],
-                "recruitment_place_id": spot["id"], "passengers_per_batch": mean,
-                "earning_multiplier": bucket["earning"], "_spot": spot,
-            })
+            seen.add(city_id)  # An onboard batch settles at the first matching visit.
+            candidates.setdefault(i, []).append(dict(
+                destinations[city_id], from_index=i, to_index=j,
+                from_city=source["city_name"], to_city=destination["city_name"],
+            ))
     return candidates
+
+
+def _trip_candidates(visits, options, prestige, start, model):
+    pairs = _market_pairs((visit["city_id"] for visit in visits[start:]), options, prestige, model)
+    return _route_intervals(visits, start, pairs)
 
 
 def _full_trip(candidate: dict, inventory: int, options: dict, model: dict, *, extra_cache: dict | None = None) -> dict:
@@ -203,22 +223,92 @@ def price_passenger_quote(trip: dict, options: dict, quoted_flyers: int) -> dict
     return _full_trip({**trip, "_spot": spot, "maximum_flyers": gross}, gross, options, model)
 
 
+class PassengerMarket:
+    """Reusable, six-decimal passenger offers for a single freight request."""
+
+    def __init__(self, options, prestige, cities, inventory, target, model, max_flyers, min_trip_revenue):
+        self.options = options
+        self.model = model
+        self.inventory = inventory
+        self.max_flyers = max_flyers
+        self.min_trip_revenue = min_trip_revenue
+        self.target = target
+        self.pairs = {}
+        if options["cleanliness_bps"] >= model["clean_block_bps"]:
+            self.pairs = _market_pairs(cities, options, prestige, model)
+        self._trips = {}
+        self._offers = {}
+        self._extra = {}
+
+    def quote(self, candidate, inventory_remaining):
+        source, destination = candidate["from_city_id"], candidate["to_city_id"]
+        batches = min(inventory_remaining // self.model["flyer_batch"],
+                      math.ceil(self.options["seat_capacity"] / candidate["passengers_per_batch"]))
+        key = (source, destination, batches)
+        if key not in self._trips:
+            trip = _full_trip(self.pairs[source][destination], inventory_remaining,
+                              self.options, self.model, extra_cache=self._extra)
+            micros = int(Decimal(str(trip["expected_revenue"])) * 1_000_000)
+            self._trips[key] = trip, micros
+        return self._trips[key]
+
+    def rejection_reason(self, trip, spent):
+        if self.max_flyers is not None and spent + trip["expected_flyers_used"] > self.max_flyers:
+            return "passenger_max_flyers_exceeded"
+        if trip["expected_revenue"] < self.min_trip_revenue:
+            return "passenger_revenue_below_minimum"
+        return None
+
+    def offers(self, source: str, inventory_remaining: int) -> tuple[tuple[str, int, int], ...]:
+        if (inventory_remaining < self.model["flyer_batch"] or
+                self.inventory - inventory_remaining >= self.target):
+            return ()
+        key = (source, inventory_remaining // self.model["flyer_batch"])
+        if key not in self._offers:
+            offers = []
+            for destination, pair in self.pairs.get(source, {}).items():
+                trip, micros = self.quote(pair, inventory_remaining)
+                if self.rejection_reason(trip, self.inventory - inventory_remaining) is None:
+                    offers.append((destination, trip["expected_flyers_used"], micros))
+            self._offers[key] = tuple(offers)
+        return self._offers[key]
+
+
+def create_passenger_market(options, city_prestige, cities, inventory=None, target=None, *, max_flyers=None, min_trip_revenue=0):
+    values = normalize_passenger_options(options)
+    target = resolve_flyer_target(values) if target is None else _nonnegative_int(target, "target")
+    available = target if inventory is None else _nonnegative_int(inventory, "inventory")
+    if max_flyers is not None:
+        target = _nonnegative_int(max_flyers, "max_flyers")
+    minimum = _nonnegative_int(min_trip_revenue, "min_trip_revenue")
+    return PassengerMarket(values, city_prestige, cities, available, target, _load_model(), max_flyers, minimum)
+
+
+def can_plan_passenger_trip(options, city_prestige, city_ids=None):
+    model = _load_model()
+    values = normalize_passenger_options(options)
+    cities = model["cities"] if city_ids is None else city_ids
+    return (values["cleanliness_bps"] >= model["clean_block_bps"]
+            and bool(_market_pairs(cities, values, city_prestige, model)))
+
+
 def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
                          inventory: int | None = None, target_remaining: int | None = None,
-                         start_index: int = 0, max_flyers: int | None = None,
+                         start_index: int = 0, revenue_first: bool = False,
+                         market: PassengerMarket | None = None, max_flyers: int | None = None,
                          min_trip_revenue: int = 0) -> dict[str, Any]:
-    values = normalize_passenger_options(options)
-    model = _load_model()
+    model = _load_model() if market is None else market.model
     visits = _visits(route, model)
     start = _nonnegative_int(start_index, "start_index")
     if start > len(route):
         raise ValueError("start_index cannot exceed the freight route length")
-    capped = max_flyers is not None
-    if capped:
-        target = _nonnegative_int(max_flyers, "max_flyers")
-    else:
-        target = resolve_flyer_target(values) if target_remaining is None else _nonnegative_int(target_remaining, "target_remaining")
-    minimum = _nonnegative_int(min_trip_revenue, "min_trip_revenue")
+    if market is None:
+        market = create_passenger_market(options, city_prestige, (v["city_id"] for v in visits[start:]),
+                                         inventory=inventory, target=target_remaining, max_flyers=max_flyers,
+                                         min_trip_revenue=min_trip_revenue)
+    values = market.options
+    capped = market.max_flyers is not None
+    target = market.target if capped or target_remaining is None else _nonnegative_int(target_remaining, "target_remaining")
     available = (None if capped else target) if inventory is None else _nonnegative_int(inventory, "inventory")
     assumptions = [
         "Expected values use a CN native numeric catalog, not the server settlement implementation.",
@@ -239,10 +329,10 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
     if inventory is None and not capped:
         assumptions.append("Preview inventory is assumed equal to the spending target; runtime must read actual inventory.")
     result = {"trips": [], "target": target, "inventory": available, "expected_flyers_used": 0,
-              "expected_revenue": 0.0, "stop_reason": "route_exhausted", "assumptions": assumptions,
+              "expected_revenue": 0.0, "expected_revenue_micros": 0, "stop_reason": "route_exhausted", "assumptions": assumptions,
               "model_version": model["model_version"]}
     if capped:
-        result.update(max_flyers=target, min_trip_revenue=minimum)
+        result.update(max_flyers=target, min_trip_revenue=market.min_trip_revenue)
     if not target:
         result["stop_reason"] = "max_flyers_reached" if capped else "target_completed"
         return result
@@ -258,16 +348,13 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
     if capped and target < model["flyer_batch"]:
         result["stop_reason"] = "passenger_max_flyers_exceeded"
         return result
-    candidates = _trip_candidates(visits, values, city_prestige, start, model)
-    # State = (visit, expected net debit). Retain highest revenue, then fewest intervals,
-    # then lexicographically earliest indices. Skipping a visit always
-    # preserves its remaining inventory and spending allowance.
-    states: list[dict[int, tuple[float, tuple]]] = [{} for _ in range(len(route) + 1)]
-    states[start][0] = (0.0, ())
-    extra_cache: dict[int, float] = {}
-    trip_cache: dict[tuple, dict] = {}
-    above_allowance = False
-    below_minimum = False
+    rejected = set()
+    candidates = _route_intervals(visits, start, market.pairs)
+    # State = (visit, spent). Retain highest revenue, then fewest intervals,
+    # then lexicographically earliest indices. Reaching target terminates
+    # recruitment; later freight visits are still implicitly traversed.
+    states: list[dict[int, tuple[int, tuple]]] = [{} for _ in range(len(route) + 1)]
+    states[start][0] = (0, ())
 
     def tie_key(state):
         revenue, trips = state
@@ -283,42 +370,33 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
             retain(i + 1, spent, state)
             if spent >= target or available - spent < model["flyer_batch"]:
                 continue
-            current_inventory = available - spent
-            gross = current_inventory - current_inventory % model["flyer_batch"]
             for candidate in candidates.get(i, []):
-                batches = min(gross // model["flyer_batch"],
-                              math.ceil(values["seat_capacity"] / candidate["passengers_per_batch"]))
-                cache_key = (candidate["from_index"], candidate["to_index"], batches)
-                trip = trip_cache.get(cache_key)
-                if trip is None:
-                    trip = _full_trip(candidate, current_inventory, values, model, extra_cache=extra_cache)
-                    trip_cache[cache_key] = trip
-                next_spent = spent + trip["expected_flyers_used"]
-                if capped and next_spent > target:
-                    above_allowance = True
+                quote, micros = market.quote(candidate, available - spent)
+                reason = market.rejection_reason(quote, spent)
+                if reason:
+                    rejected.add(reason)
                     continue
-                if trip["expected_revenue"] < minimum:
-                    below_minimum = True
-                    continue
+                trip = dict(quote, from_city=candidate["from_city"], to_city=candidate["to_city"],
+                            from_index=i, to_index=candidate["to_index"])
                 if capped:
-                    trip = {**trip, "maximum_flyers": gross}
-                retain(trip["to_index"], next_spent,
-                       (round(state[0] + trip["expected_revenue"], 6), state[1] + (trip,)))
+                    trip["maximum_flyers"] = (available - spent) // model["flyer_batch"] * model["flyer_batch"]
+                retain(trip["to_index"], spent + trip["expected_flyers_used"],
+                       (state[0] + micros, state[1] + (trip,)))
 
     def final_key(item):
         spent, state = item
-        return tie_key(state) if capped else (max(0, target - spent), *tie_key(state))
+        return tie_key(state) if revenue_first or capped else (max(0, target - spent), *tie_key(state))
 
     spent, state = min(states[len(route)].items(), key=final_key)
-    result.update(trips=list(state[1]), expected_flyers_used=spent, expected_revenue=state[0])
+    result.update(trips=list(state[1]), expected_flyers_used=spent,
+                  expected_revenue=state[0] / 1_000_000, expected_revenue_micros=state[0])
     if spent >= target:
         result["stop_reason"] = "max_flyers_reached" if capped else "target_completed"
     elif available - spent < model["flyer_batch"]:
         result["stop_reason"] = "inventory_exhausted"
     elif not candidates:
         result["stop_reason"] = "no_eligible_trips"
-    elif not state[1] and below_minimum:
-        result["stop_reason"] = "passenger_revenue_below_minimum"
-    elif not state[1] and above_allowance:
-        result["stop_reason"] = "passenger_max_flyers_exceeded"
+    elif not state[1] and rejected:
+        result["stop_reason"] = ("passenger_revenue_below_minimum" if "passenger_revenue_below_minimum" in rejected
+                                 else "passenger_max_flyers_exceeded")
     return result

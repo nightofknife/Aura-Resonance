@@ -108,11 +108,14 @@ def test_preview_result_marks_stale_and_recalculation_clears_both_hints(page):
         preview.begin_preview({"cid": "one", "inputs": emitted[-1]})
         preview.finish_preview(result)
         assert not preview._plan_stale
-        preview.cargo_capacity.setValue(800)
+        assert not preview.negotiation_max_attempts.isHidden()
+        preview.negotiation_max_attempts.setValue(2)
         assert preview._plan_stale
         assert not preview.preview_result_hint.isHidden()
         assert "需要重新试算" in preview.preview_result_hint.text()
         preview._request_preview()
+        assert emitted[-1]["negotiation_max_attempts"] == 2
+        assert page._settings.load_trade_preview_inputs()["negotiation_max_attempts"] == 2
         preview.begin_preview({"cid": "two", "inputs": emitted[-1]})
         assert preview.preview_result_hint.isHidden()
         preview.finish_preview(result)

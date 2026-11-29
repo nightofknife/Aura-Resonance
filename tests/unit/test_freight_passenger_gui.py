@@ -280,6 +280,16 @@ def test_passenger_startup_skip_and_preview_explain_current_status():
     assert "单次收益下限 25,000" in automatic
 
 
+def test_workflow_can_render_joint_income_from_the_terminal_result(window):
+    workflow = window.workflow_page
+    workflow.update_freight_market_result({"expected_profit": 0, "expected_passenger_revenue": 700,
+                                          "expected_combined_profit": 700, "passenger": {"expected_revenue": 700}})
+    assert workflow.runtime_plan_profit_caption.text() == "预计货运净收益"
+    assert workflow.runtime_plan_values["expected_profit"].text() == "0"
+    assert "预计客运收入 700" in workflow.runtime_passenger_summary.text()
+    assert "预计合计 700" in workflow.runtime_passenger_summary.text()
+
+
 def test_progress_updates_attachment_without_replacing_freight_route_or_revision():
     route = [{"from_city": "A", "to_city": "B"}, {"from_city": "B", "to_city": "C"}]
     visits = [{"city_index": i, "city_count": 3, "city_name": name,
@@ -315,13 +325,15 @@ def test_summary_keeps_unknown_revenue_and_freight_profit_separate(page):
     passenger = {"target": 150, "consumed": 100, "remaining_target": 50, "inventory": 0,
                  "expected_revenue": 500, "ticket_revenue": None, "extra_revenue": 200,
                  "total_revenue": None, "stop_reason": "route_exhausted"}
-    summary = trade_result_summary({"status": "completed", "expected_profit": 1000, "passenger": passenger})
+    summary = trade_result_summary({"status": "completed", "expected_profit": 1000, "passenger": passenger,
+                                    "expected_passenger_revenue": 500, "expected_combined_profit": 1500})
     assert summary["passenger"] == passenger
     text = freight_passenger_summary_text(passenger)
     assert "未知" in text and "货运行程已结束" in text
     page._render_result(summary)
     assert page.result_values["expected_profit"].text() == "1,000"
     assert "500" in page.passenger_summary_label.text()
+    assert "预计合计 1,500" in page.passenger_summary_label.text()
 
     passenger['revenue_reading_enabled'] = False
     text = freight_passenger_summary_text(passenger)

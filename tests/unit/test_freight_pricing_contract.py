@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
     ('auto_cycle_trade_pc', trade.resonance_pc_auto_cycle_trade_flow)])
 def test_schema_and_action_keep_exact_tax_rates(task_name, callback, taxes):
     spec = yaml.safe_load((ROOT / 'plans/resonance_pc/tasks' / (task_name+'.yaml')).read_text('utf-8'))[task_name]
-    payload = {'city_tax_rates_bps': taxes}
+    payload = {'city_tax_rates_bps': taxes, 'negotiation_max_attempts': 2}
     if task_name.startswith('preview'):
         payload['start_city_id'] = '19'
     ok, values = InputValidator(None).validate_inputs_against_meta(spec['meta']['inputs'], payload)
@@ -33,6 +33,8 @@ def test_schema_and_action_keep_exact_tax_rates(task_name, callback, taxes):
                 for key, value in spec['steps']['run']['params'].items()}
     inspect.signature(callback).bind(**rendered)
     assert rendered['city_tax_rates_bps'] == taxes
+    assert rendered['negotiation_max_attempts'] == 2
+    assert normalize_planning_inputs(rendered)['negotiation_max_attempts'] == 2
     assert normalize_planning_inputs(rendered)['city_tax_rates_bps'] == taxes
 
 
@@ -97,6 +99,17 @@ def test_metadata_records_native_special_cases_and_user_receipt():
     assert rules['source']['sample']['buy_total'] == 1472
     assert rules['source']['sample']['sell_total'] == 1568
     assert rules['source']['sample']['net_profit'] == 96
+
+
+def test_legacy_negotiation_metadata_uses_bounded_model(tmp_path):
+    rules = json.loads((ROOT / 'plans/resonance_pc/data/meta/trade_rules.json').read_text('utf-8'))
+    legacy = deepcopy(rules)
+    legacy['model_version'] = 'resonance_pc_batch_profit_tax_2026_10_18'
+    legacy['negotiation']['model'] = 'binary_to_cap_expected_fatigue'
+    api = ResonancePcTradePlannerService(None)
+    api.trade_rules_file = tmp_path / 'trade_rules.json'
+    api.trade_rules_file.write_text(json.dumps(legacy), encoding='utf-8')
+    assert api._load_trade_rules_payload() == rules
 
 
 @pytest.fixture

@@ -30,7 +30,7 @@ class FreightPassengerPanel(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.enabled = FreightSwitch("附加客运", self)
-        self.enabled.setToolTip("货运开始时读取客运信息。客舱为空时才安排本趟揽客。")
+        self.enabled.setToolTip("货运开始时读取客运信息。客舱为空时按货运净收益与客运收入合计选路，并遵守传单上限和单批收益下限。")
         parameter_row(outer, "附加客运", self.enabled)
         self.notice = QLabel("固定线路暂不支持附加客运。", self)
         self.notice.setProperty("caption", True)

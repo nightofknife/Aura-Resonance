@@ -1323,6 +1323,10 @@ exports:
       type: Any
       required: false
       default: false
+    - name: negotiation_max_attempts
+      type: Any
+      required: false
+      default: 5
   - name: resonance_pc.auto_cycle_trade_flow
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_auto_cycle_trade_flow
@@ -3342,6 +3346,30 @@ exports:
       type: Any
       required: false
       default: false
+    - name: negotiation_max_attempts
+      type: Any
+      required: false
+      default: 5
+    - name: passenger_options
+      type: Any
+      required: false
+      default: null
+    - name: passenger_inventory
+      type: Any
+      required: false
+      default: null
+    - name: passenger_target
+      type: Any
+      required: false
+      default: null
+    - name: passenger_max_flyers
+      type: Any
+      required: false
+      default: null
+    - name: passenger_min_trip_revenue
+      type: Any
+      required: false
+      default: 0
   - name: resonance_pc.trade_route_execution_init
     module: plans.resonance_pc.src.actions.trade_planner_pc_actions
     function: resonance_pc_trade_route_execution_init
@@ -3855,4 +3883,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-11-28T07:12:10Z'
+  generated_at: '2026-11-29T15:09:57Z'

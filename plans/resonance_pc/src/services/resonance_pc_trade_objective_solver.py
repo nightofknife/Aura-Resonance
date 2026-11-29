@@ -24,7 +24,7 @@ class _Label:
     ticks: int
     books: int
     negotiations: int
-    profit: int
+    profit: Fraction
     route: Tuple[TradeEdgeOption, ...]
     cities: Tuple[str, ...]
     signatures: Tuple[Any, ...]
@@ -36,7 +36,7 @@ class _Label:
     def extend(self, option: TradeEdgeOption, cost: int) -> "_Label":
         return _Label(option.to_city_id, self.ticks + cost, self.books + option.books_used,
                       self.negotiations + option.full_negotiation_used,
-                      self.profit + int(option.expected_profit), self.route + (option,),
+                      self.profit + option.expected_profit, self.route + (option,),
                       self.cities + (option.to_city_id,), self.signatures + (option.stable_signature,))
 
 
@@ -57,7 +57,7 @@ def _resources_fit(prepared: PreparedSearch, books: int, negotiations: int) -> b
             and (prepared.all_plan == 1 or negotiations <= prepared.negotiation_budget))
 
 
-def _dominates_target(a: _Label, b: _Label, prepared: PreparedSearch, goal: int,
+def _dominates_target(a: _Label, b: _Label, prepared: PreparedSearch, goal: Fraction,
                       *, prefer_fill: bool = False) -> bool:
     a_profit = a.profit if prefer_fill else min(a.profit, goal)
     b_profit = b.profit if prefer_fill else min(b.profit, goal)
@@ -74,7 +74,7 @@ def _dominates_target(a: _Label, b: _Label, prepared: PreparedSearch, goal: int,
             or a.tie <= b.tie)
 
 
-def _insert_target(frontier: list, candidate: _Label, prepared: PreparedSearch, goal: int,
+def _insert_target(frontier: list, candidate: _Label, prepared: PreparedSearch, goal: Fraction,
                    *, prefer_fill: bool = False) -> bool:
     if any(_dominates_target(old, candidate, prepared, goal, prefer_fill=prefer_fill)
            for old in frontier):
@@ -86,12 +86,12 @@ def _insert_target(frontier: list, candidate: _Label, prepared: PreparedSearch, 
 
 
 def solve_target(prepared: PreparedSearch, *, curves: Sequence[EdgeBookCurve],
-                 target: int, incumbent: ExactSearchResult) -> ExactSearchResult:
+                 target: Fraction, incumbent: ExactSearchResult) -> ExactSearchResult:
     """Process fatigue layers exactly, retaining all nondominated target labels.
 
     Curves are expanded only when a partial route needs their low-book choices.
     Profit-policy goal transitions use their minimum book count; fill-policy
-    transitions use their legal book limit. An incumbent fatigue bound prevents
+    transitions use their most profitable legal load. An incumbent fatigue bound prevents
     continuations that cannot improve the primary objective.
     """
     prefer_fill = any(curve.policy == "fill" for curve in curves)
@@ -163,10 +163,10 @@ def solve_target(prepared: PreparedSearch, *, curves: Sequence[EdgeBookCurve],
                 limit = curve.legal_limit if prepared.unbounded_books else min(
                     curve.legal_limit, prepared.book_budget - node.books)
                 stats["goal_probes"] += 1
-                needed = max(target - node.profit, 0)
-                books = ((limit if curve.profit_at(limit) >= needed else None) if prefer_fill
+                needed = target - node.profit
+                books = (curve.best_book_count(limit) if prefer_fill
                          else curve.minimum_books_for_profit(needed, limit))
-                if books is None:
+                if books is None or curve.profit_at(books) < needed:
                     continue
                 candidate = node.extend(option_at(curve, books), cost)
                 if goal_key(candidate) < goal_key(best):
@@ -196,9 +196,10 @@ def solve_target(prepared: PreparedSearch, *, curves: Sequence[EdgeBookCurve],
                     pending[next_ticks] = {}
                     heapq.heappush(heap, next_ticks)
                 frontier = pending[next_ticks].setdefault(key, [])
-                # Without a binding book budget, lower fill counts cannot
-                # improve fatigue or profit on this same transition.
-                book_counts = (limit,) if prefer_fill and prepared.unbounded_books else range(limit + 1)
+                # A nonbinding budget leaves only the most profitable option
+                # (then fewest books) relevant for this transition.
+                book_counts = ((curve.best_book_count(limit),)
+                               if prefer_fill and prepared.unbounded_books else range(limit + 1))
                 for books in book_counts:
                     if books % 256 == 0:
                         check_solver_cancelled()
