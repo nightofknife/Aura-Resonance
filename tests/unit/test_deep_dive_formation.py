@@ -151,6 +151,76 @@ def test_enemy_turn_direct_boss_formation_requires_matching_board(mismatch):
             assert state['phase'] == 'enemy_wait' and not state['event_stack']
 
 
+@pytest.mark.parametrize('level, rounds_remaining, rotation_id, collision_cell', [
+    (20102206, 1, 7, dict(face=4, row=3, col=3)),
+    (20102217, 5, 14, dict(face=5, row=2, col=2)),
+])
+def test_last_rotation_hands_enemy_boss_formation_to_battle_once(
+        level, rounds_remaining, rotation_id, collision_cell, monkeypatch, tmp_path):
+    map_id = 89400008
+    before = dict(plane_index=1, rounds_remaining=rounds_remaining,
+                  moves_used=1, moves_total=1, rotations_used=0, rotations_total=1)
+    state = dict(
+        schema=runtime.SCHEMA, session_key='fixture', sequence=0, status='running',
+        phase='operation_outcome', phase_started=time.monotonic(), terminal_reached=False,
+        plane_index=1, rounds_remaining=rounds_remaining, map_revision=0, pose_epoch=0,
+        layout=dict(coordinate_frame='native_board', native_board=dict(map_id=map_id)),
+        pending_action=dict(action_id='rotation', kind='rotate', rotation_id=rotation_id,
+                            phase='outcome_wait', before_hud=before, submitted=True,
+                            preview_evidence=dict(status='matched', source='bridge')),
+        actions=[], event_stack=[], output_dir=str(tmp_path), json_path=str(tmp_path / 'session.json'),
+    )
+    # The traces stop during formation entry. Reconstruct the post-collision
+    # board from the planned destination and the ready panel from the logged battle ID.
+    board = dict(
+        map_id=map_id, turn=dict(plane_index=1, moves_left=0, rotations_left=0),
+        objects=[dict(type=kind, **collision_cell) for kind in ('player', 'singularity')],
+    )
+    enemy_turn = dict(scene='enemy_turn', kind='none', status='absent', player_turn=False)
+    animating = dict(
+        scene='unknown', kind='formation_start', status='waiting', player_turn=False,
+        panel_url='UI/CubeRogue/Team_Cube/Team_Battle', subject_id=level,
+        wait_reason='formation_animating', selected_count=5, required_count=5,
+    )
+    ready = dict(animating, status='ready', revision=1,
+                 rows=[dict(id=level, index=1, disabled=False, selected=False)])
+    ready.pop('wait_reason')
+    submit = Mock(return_value='submitted')
+    bridge = SimpleNamespace(
+        read_deep_dive_screen=Mock(side_effect=[enemy_turn, animating, animating, ready, ready, ready, ready]),
+        read_deep_dive_board=Mock(return_value=board),
+        execute_deep_dive_choice=submit,
+    )
+    app = SimpleNamespace(controller=SimpleNamespace(bridge=bridge))
+    store = AsyncMock()
+    store.get.return_value = state
+    monkeypatch.setattr(runtime, 'POLL', 0)
+
+    async def advance():
+        result = await runtime.advance_deep_dive_planned_run('fixture', app=app, state_store=store)
+        assert result['status'] == 'running', result['reason']
+
+    async def run():
+        await advance()
+        assert state['phase'] == 'enemy_wait'
+        assert state['actions'][0]['confirmation_evidence']['accepted_stage'] == 'enemy_turn'
+        for _ in range(3):  # Two animating reads and the first ready read.
+            await advance()
+            submit.assert_not_called()
+        for _ in range(3):
+            await advance()
+
+    asyncio.run(run())
+    submit.assert_called_once_with(dict(kind='formation_start', revision=1, subject_id=level,
+                                       index=1, id=level, command='confirm'))
+    context, = state['event_stack']
+    assert (context['owner'], context['event_type'], context['battle_level']) == (
+        'enemy_move_encounter', 'boss_battle', level,
+    )
+    assert context['phase'] == 'battle_wait'
+    assert context['pending']['action'] == 'battle_start'
+
+
 def test_last_move_elite_node_hands_native_boss_formation_to_plane_transition(monkeypatch, tmp_path):
     level = 20101778
     formation = observe_choice({}, dict(
