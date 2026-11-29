@@ -134,3 +134,25 @@ def test_old_freight_config_keeps_recruitment_cities_on_migration(tmp_path, citi
     repository.save_trade_inputs(migrated)
     reopened = ResonanceConfigRepository(base_path=tmp_path)
     assert reopened.load_trade_inputs()["passenger_options"] == expected
+
+
+@pytest.mark.parametrize("stored,maximum", [
+    ({}, 0),
+    ({"flyer_target": 0}, None),
+    ({"flyer_target": 45}, 45),
+    ({"max_flyers": None}, None),
+    ({"flyer_target": 0, "max_flyers": 0}, 0),
+])
+def test_automatic_flyer_preset_stays_distinct_from_explicit_zero(tmp_path, stored, maximum):
+    repository = ResonanceConfigRepository(base_path=tmp_path)
+    repository.set_value(config_repository.TRADE_INPUTS_KEY, json.dumps({
+        "auto_passenger": True, "passenger_options": stored,
+    }))
+
+    migrated = repository.load_trade_inputs()
+
+    assert migrated["passenger_options"]["max_flyers"] == maximum
+    assert repository.load_trade_preview_inputs()["passenger_options"]["max_flyers"] == maximum
+    repository.save_trade_inputs(migrated)
+    reopened = ResonanceConfigRepository(base_path=tmp_path)
+    assert reopened.load_trade_inputs()["passenger_options"]["max_flyers"] == maximum

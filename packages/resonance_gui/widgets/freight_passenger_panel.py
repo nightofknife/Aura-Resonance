@@ -14,6 +14,9 @@ from .freight_city_dialog import FreightCityDialog
 from .freight_parameter_widgets import FreightSwitch, parameter_row
 
 
+_AUTO_FLYER_LIMIT = -1
+
+
 class FreightPassengerPanel(QWidget):
     changed = Signal()
 
@@ -42,12 +45,14 @@ class FreightPassengerPanel(QWidget):
         form.addRow("揽客站点", self.recruitment_cities_button)
 
         self.max_flyers = QSpinBox(self.fields)
+        self.max_flyers.setRange(_AUTO_FLYER_LIMIT, 2_147_483_647)
+        self.max_flyers.setSpecialValueText("按客运等级自动计算")
         self.max_flyers.setSuffix(" 张")
-        self.max_flyers.setToolTip("整趟累计用量上限。每站按最大用量招募，超出剩余额度就跳过。0 张表示本趟跳过揽客。")
+        self.max_flyers.setToolTip("整趟累计用量上限。自动计算使用开局读到的客运等级。0 张表示本趟跳过揽客。")
         self.min_trip_revenue = QSpinBox(self.fields)
+        self.min_trip_revenue.setRange(0, 2_147_483_647)
         self.min_trip_revenue.setToolTip("一批乘客从揽客到结算的预计总收益须达到此值。")
         for field in (self.max_flyers, self.min_trip_revenue):
-            field.setRange(0, 2_147_483_647)
             field.setGroupSeparatorShown(True)
 
         self.seat_level = QSpinBox(self.fields)
@@ -115,7 +120,8 @@ class FreightPassengerPanel(QWidget):
         try:
             self.enabled.setChecked(bool(enabled))
             self._set_recruitment_cities(values["recruitment_city_ids"])
-            self.max_flyers.setValue(values["max_flyers"])
+            max_flyers = values["max_flyers"]
+            self.max_flyers.setValue(_AUTO_FLYER_LIMIT if max_flyers is None else max_flyers)
             self.min_trip_revenue.setValue(values["min_trip_revenue"])
             self.seat_level.setValue(values["seat_level"])
             self.furniture_bonus_bps.setValue(values["furniture_bonus_bps"] / 100)
@@ -125,9 +131,10 @@ class FreightPassengerPanel(QWidget):
 
     def collect_options(self) -> dict[str, int | list[str] | None]:
         city_ids = self._recruitment_city_ids
+        max_flyers = self.max_flyers.value()
         return {
             "recruitment_city_ids": None if city_ids is None else list(city_ids),
-            "max_flyers": self.max_flyers.value(),
+            "max_flyers": None if max_flyers == _AUTO_FLYER_LIMIT else max_flyers,
             "min_trip_revenue": self.min_trip_revenue.value(),
             "seat_level": self.seat_level.value(),
             "furniture_bonus_bps": round(self.furniture_bonus_bps.value() * 100),

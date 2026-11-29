@@ -1433,10 +1433,11 @@ auto_cycle_trade_pc:
             name: max_flyers
             type: number
             strict_integer: true
+            nullable: true
             min: 0
             default: 0
             required: false
-            description: 整趟累计使用的传单上限，0 表示本趟不使用传单。
+            description: 整趟累计使用的传单上限，null 按客运等级自动计算，0 表示本趟不使用传单。
           min_trip_revenue:
             name: min_trip_revenue
             type: number

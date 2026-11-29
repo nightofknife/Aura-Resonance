@@ -1630,8 +1630,9 @@ def freight_passenger_summary_text(passenger: Any) -> str:
             lines.append(f"开局客舱 {number(occupied)} / {number(capacity)} 座已占用")
         if inventory is None:
             inventory = startup.get("flyers_remaining")
-    if maximum is not None:
-        limits = f"本趟传单上限 {number(maximum)} 张"
+    if "max_flyers" in passenger:
+        limits = ("本趟传单上限按客运等级自动计算" if maximum is None
+                  else f"本趟传单上限 {number(maximum)} 张")
         if minimum_revenue is not None:
             limits += f"，单次收益下限 {number(minimum_revenue)}"
         lines.append(limits)

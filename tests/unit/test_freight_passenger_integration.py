@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from datetime import datetime
 
 import pytest
 
-from packages.resonance_shared.passenger_parameters import SCORE_NAMES
+from packages.resonance_shared.passenger_parameters import (
+    SCORE_NAMES, normalize_passenger_settings, resolve_flyer_target,
+)
 from plans.resonance_pc.src.actions import _freight_passenger_session as passenger
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions.passenger_pc_actions import PassengerPcError
@@ -124,11 +127,11 @@ def test_attached_passenger_preserves_solver_request_route_and_trailer_allocatio
 def test_live_settings_feed_the_passenger_model(attached, monkeypatch):
     _, state = attached
     state["seat_capacity"] = 42
-    options_seen = []
+    planner_calls = []
     plan_passengers = passenger.build_passenger_plan
 
     def plan(route, options, **kwargs):
-        options_seen.append(deepcopy(options))
+        planner_calls.append(deepcopy((route, options, kwargs)))
         return plan_passengers(route, options, **kwargs)
 
     monkeypatch.setattr(passenger, "build_passenger_plan", plan)
@@ -139,11 +142,66 @@ def test_live_settings_feed_the_passenger_model(attached, monkeypatch):
     assert result["success"] is True
     assert result["passenger_options"] == settings
     assert {key: result["passenger"][key] for key in settings} == settings
-    assert options_seen
-    assert all(option["seat_level"] == 3 and option["furniture_bonus_bps"] == 1250
-               and option["seat_capacity"] == 42 and option["cleanliness_bps"] == 8750
-               and option["recruitment_city_ids"] == ["15"]
-               for option in options_seen)
+    route, options, kwargs = planner_calls[0]
+    assert route == result["route"]
+    assert {key: options[key] for key in ("seat_level", "furniture_bonus_bps", "seat_capacity",
+                                          "cleanliness_bps", "transport_level", "recruitment_city_ids")} == {
+        "seat_level": 3, "furniture_bonus_bps": 1250, "seat_capacity": 42, "cleanliness_bps": 8750,
+        "transport_level": 29, "recruitment_city_ids": ["15"],
+    }
+    assert options["scores"] == {key: 1234 for key in SCORE_NAMES}
+    assert kwargs["inventory"] == 70
+    assert kwargs["max_flyers"] == 70
+    assert kwargs["min_trip_revenue"] == 100
+
+
+@pytest.mark.parametrize("server_day,stock,expected_cap,should_recruit", [
+    (datetime(2026, 11, 23, 12), 70, 79, True),
+    (datetime(2026, 11, 23, 12), 85, 79, False),
+    (datetime(2026, 11, 28, 12), 70, 129, True),
+])
+def test_migrated_automatic_flyer_target_reaches_planner_as_hard_cap(
+    attached, monkeypatch, server_day, stock, expected_cap, should_recruit,
+):
+    operations, state = attached
+    state["passenger_stock"] = stock
+    resolver_calls = []
+    planner_calls = []
+    quote_caps = []
+    plan_passengers = passenger.build_passenger_plan
+    recruit_passengers = passenger._recruit_passengers_by_flyer
+
+    def resolve(options):
+        resolver_calls.append((list(operations), options["transport_level"]))
+        return resolve_flyer_target(options, now=server_day)
+
+    def plan(route, options, **kwargs):
+        planner_calls.append((kwargs["inventory"], kwargs["max_flyers"], kwargs["min_trip_revenue"]))
+        return plan_passengers(route, options, **kwargs)
+
+    def recruit(*args, **kwargs):
+        quote_caps.append(kwargs["max_flyers"])
+        return recruit_passengers(*args, **kwargs)
+
+    monkeypatch.setattr(trade, "resolve_flyer_target", resolve)
+    monkeypatch.setattr(passenger, "build_passenger_plan", plan)
+    monkeypatch.setattr(passenger, "_recruit_passengers_by_flyer", recruit)
+    settings = normalize_passenger_settings({"flyer_target": 0, "min_trip_revenue": 100}, migrate_legacy=True)
+    assert settings["max_flyers"] is None
+
+    result = run_attached(passenger_options=settings)
+
+    assert result["success"] is True
+    assert len(resolver_calls) == 1
+    operations_at_resolution, level = resolver_calls[0]
+    assert "passenger_startup" in operations_at_resolution and level == 29
+    assert result["passenger_options"]["max_flyers"] is None
+    assert result["passenger"]["max_flyers"] == expected_cap
+    assert planner_calls[0] == (stock, expected_cap, 100)
+    assert quote_caps == ([expected_cap] if should_recruit else [])
+    assert result["passenger"]["flyers_used"] == (70 if should_recruit else 0)
+    if not should_recruit:
+        assert result["passenger"]["stop_reason"] == "passenger_max_flyers_exceeded"
 
 
 def test_occupied_cabin_skips_all_passenger_work_and_continues_freight(attached, monkeypatch):
@@ -181,11 +239,12 @@ def test_unconfirmed_passenger_startup_blocks_market_and_freight(attached, start
     assert operations == ["passenger_startup"]
 
 
-def test_offline_preview_reports_live_cabin_data_is_required(attached, monkeypatch):
+@pytest.mark.parametrize("max_flyers", [150, None])
+def test_offline_preview_reports_live_cabin_data_is_required(attached, monkeypatch, max_flyers):
     operations, _ = attached
     monkeypatch.setattr(trade, "read_passenger_startup",
                         lambda *args, **kwargs: pytest.fail("Offline preview cannot use live game input"))
-    settings = {"max_flyers": 150, "min_trip_revenue": 5000, "seat_level": 4, "furniture_bonus_bps": 1000,
+    settings = {"max_flyers": max_flyers, "min_trip_revenue": 5000, "seat_level": 4, "furniture_bonus_bps": 1000,
                 "recruitment_city_ids": ["11"]}
 
     result = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(

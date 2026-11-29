@@ -83,7 +83,7 @@ from ._freight_contract import (
     fixed_start_stop, integer, normalize_planning_inputs, plan_view, planning_event_data, start_mismatch,
 )
 from ._freight_trailer_policy import FreightTrailerPlan, validate_trailer_options
-from packages.resonance_shared.passenger_parameters import normalize_passenger_settings
+from packages.resonance_shared.passenger_parameters import normalize_passenger_settings, resolve_flyer_target
 from ._freight_passenger_session import FreightPassengerSession
 from ._passenger_startup import read_passenger_startup
 from .passenger_pc_actions import PassengerPcError
@@ -3719,6 +3719,10 @@ async def resonance_pc_auto_cycle_trade_flow(
         passenger_summary = {"enabled": True, "startup": passenger_startup, **passenger_settings}
         if not passenger_active:
             passenger_summary.update(status="skipped", stop_reason="cabin_occupied")
+        elif passenger_settings["max_flyers"] is None:
+            passenger_summary["max_flyers"] = resolve_flyer_target({
+                "transport_level": passenger_startup["transport_level"],
+            })
         if context is not None:
             context.data["freight_passenger"] = passenger_summary
         logger.info("[FreightPassenger] startup=%s", json.dumps(passenger_summary, ensure_ascii=False, default=str))
@@ -3916,7 +3920,7 @@ async def resonance_pc_auto_cycle_trade_flow(
         passenger_session = FreightPassengerSession(
             route, observed_options, city_prestige=request.get("city_prestige"),
             inventory=passenger_startup["flyers_remaining"], emit=passenger_emit,
-            max_flyers=passenger_settings["max_flyers"], min_trip_revenue=passenger_settings["min_trip_revenue"],
+            max_flyers=passenger_summary["max_flyers"], min_trip_revenue=passenger_settings["min_trip_revenue"],
         )
         plan["passenger"] = {**passenger_summary, **passenger_session.snapshot()}
     plan["auto_passenger"] = auto_passenger

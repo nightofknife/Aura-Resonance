@@ -61,11 +61,12 @@ def normalize_passenger_settings(options: Any, *, migrate_legacy: bool = False) 
     if unknown:
         raise ValueError(f"unknown passenger options: {', '.join(sorted(map(str, unknown)))}")
 
-    flyer_default = DEFAULT_PASSENGER_SETTINGS["max_flyers"]
-    if migrate_legacy and "max_flyers" not in options:
-        flyer_default = options.get("flyer_target", flyer_default)
+    max_flyers = options.get("max_flyers", DEFAULT_PASSENGER_SETTINGS["max_flyers"])
+    if migrate_legacy and "max_flyers" not in options and "flyer_target" in options:
+        legacy_target = _integer(options["flyer_target"], "flyer_target", 0)
+        max_flyers = legacy_target or None
     return {
-        "max_flyers": _integer(options.get("max_flyers", flyer_default), "max_flyers", 0),
+        "max_flyers": None if max_flyers is None else _integer(max_flyers, "max_flyers", 0),
         "min_trip_revenue": _integer(
             options.get("min_trip_revenue", DEFAULT_PASSENGER_SETTINGS["min_trip_revenue"]), "min_trip_revenue", 0,
         ),

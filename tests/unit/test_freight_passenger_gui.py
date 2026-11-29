@@ -105,8 +105,10 @@ def test_fixed_mode_disables_attached_without_erasing_free_draft(page):
                                     "passenger_options": {"max_flyers": 128}})
 
 
-@pytest.mark.parametrize("old_limit, city_ids", [(0, None), (91, ["11"]), (91, [])])
-def test_legacy_settings_migrate_limits_and_keep_manual_inputs(tmp_path, old_limit, city_ids):
+@pytest.mark.parametrize("old_limit, city_ids, new_limit", [
+    (0, None, None), (91, ["11"], 91), (91, [], 91),
+])
+def test_legacy_settings_migrate_limits_and_keep_manual_inputs(tmp_path, old_limit, city_ids, new_limit):
     store = QSettings(str(tmp_path / "legacy.ini"), QSettings.IniFormat)
     settings = ResonanceConfigRepository(store)
     legacy = {
@@ -125,7 +127,7 @@ def test_legacy_settings_migrate_limits_and_keep_manual_inputs(tmp_path, old_lim
         store.setValue(key, json.dumps(legacy))
 
     expected = {
-        "max_flyers": old_limit, "min_trip_revenue": 0, "seat_level": 2, "furniture_bonus_bps": 275,
+        "max_flyers": new_limit, "min_trip_revenue": 0, "seat_level": 2, "furniture_bonus_bps": 275,
         "recruitment_city_ids": city_ids,
     }
     for inputs in (settings.load_trade_inputs(), settings.load_trade_preview_inputs()):
@@ -135,6 +137,27 @@ def test_legacy_settings_migrate_limits_and_keep_manual_inputs(tmp_path, old_lim
     settings.save_trade_preview_inputs(settings.load_trade_preview_inputs())
     for key in (TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY):
         assert json.loads(store.value(key))["passenger_options"] == expected
+
+
+def test_legacy_auto_flyer_limit_restores_and_round_trips_separately_from_manual_zero(page):
+    settings = page._settings
+    settings.set_value(TRADE_INPUTS_KEY, json.dumps({
+        "auto_passenger": True, "passenger_options": {"flyer_target": 0},
+    }))
+    page.set_inputs(settings.load_trade_inputs())
+    spin = page.passenger_panel.max_flyers
+    assert spin.text() == "按客运等级自动计算"
+    assert page.collect_task_inputs()["passenger_options"]["max_flyers"] is None
+    page.save_ui_state()
+    assert json.loads(settings.value(TRADE_INPUTS_KEY))["passenger_options"]["max_flyers"] is None
+
+    spin.setValue(0)
+    assert spin.text() == "0 张"
+    assert page.collect_task_inputs()["passenger_options"]["max_flyers"] == 0
+    page.save_ui_state()
+    page.set_inputs(settings.load_trade_inputs())
+    assert spin.value() == 0
+    assert page.collect_task_inputs()["passenger_options"]["max_flyers"] == 0
 
 
 def test_recruitment_city_dialog_persists_edits_without_changing_freight_cities(page, monkeypatch):
@@ -252,6 +275,9 @@ def test_passenger_startup_skip_and_preview_explain_current_status():
     text = freight_passenger_summary_text(preview)
     assert "正式运行时读取客舱和传单库存" in text
     assert "本趟传单上限 100 张" in text and "单次收益下限 25,000" in text
+    automatic = freight_passenger_summary_text({**preview, "max_flyers": None})
+    assert "本趟传单上限按客运等级自动计算" in automatic
+    assert "单次收益下限 25,000" in automatic
 
 
 def test_progress_updates_attachment_without_replacing_freight_route_or_revision():
