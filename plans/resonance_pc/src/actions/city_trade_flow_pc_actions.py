@@ -131,6 +131,14 @@ def _attached_passenger_settings(enabled: bool, options: Optional[Dict[str, Any]
     return normalize_passenger_settings(options)
 
 
+def _passenger_settings_skip_reason(settings: dict) -> str | None:
+    if settings["max_flyers"] == 0:
+        return "max_flyers_zero"
+    if settings["recruitment_city_ids"] == []:
+        return "no_recruitment_cities"
+    return None
+
+
 async def _passenger_ensure_main(page_state: str, app: Any, vision: Any) -> str:
     if page_state == "city_main":
         try:
@@ -3349,7 +3357,9 @@ async def _preview_trade_plan_from_start_city(
     route = plan["route"]
     if passenger_settings is not None:
         plan["passenger"] = {
-            "enabled": True, "status": "skipped", "stop_reason": "live_data_required", **passenger_settings,
+            "enabled": True, "status": "skipped",
+            "stop_reason": _passenger_settings_skip_reason(passenger_settings) or "live_data_required",
+            **passenger_settings,
         }
         plan["passenger_options"] = passenger_settings
     if reporter is not None:
@@ -3699,30 +3709,35 @@ async def resonance_pc_auto_cycle_trade_flow(
     passenger_summary = None
     passenger_active = False
     if passenger_settings is not None:
-        if reporter is not None:
-            await reporter.emit("passenger_startup", "started")
-        try:
-            _check_trade_cancelled()
-            passenger_startup = await tracked_to_thread(
-                read_passenger_startup, app, ocr, vision, interaction=interaction,
-            )
-            if passenger_startup.get("page_state") != "city_main":
-                _raise_error("passenger_startup_main_not_restored",
-                             "客运信息识别后未确认返回站场主界面", passenger_startup)
-        except (PassengerPcError, CityTradeFlowError) as exc:
-            logger.warning("[FreightPassenger] startup failed code=%s detail=%s", exc.code,
-                           json.dumps(exc.detail, ensure_ascii=False, default=str))
+        passenger_summary = {"enabled": True, **passenger_settings}
+        skip_reason = _passenger_settings_skip_reason(passenger_settings)
+        if skip_reason is not None:
+            passenger_summary.update(status="skipped", stop_reason=skip_reason, flyers_used=0)
+        else:
             if reporter is not None:
-                await reporter.emit("passenger_startup", "failed", data={"message": str(exc), "error": exc.to_dict()})
-            raise
-        passenger_active = passenger_startup["occupied_seats"] == 0
-        passenger_summary = {"enabled": True, "startup": passenger_startup, **passenger_settings}
-        if not passenger_active:
-            passenger_summary.update(status="skipped", stop_reason="cabin_occupied")
-        elif passenger_settings["max_flyers"] is None:
-            passenger_summary["max_flyers"] = resolve_flyer_target({
-                "transport_level": passenger_startup["transport_level"],
-            })
+                await reporter.emit("passenger_startup", "started")
+            try:
+                _check_trade_cancelled()
+                passenger_startup = await tracked_to_thread(
+                    read_passenger_startup, app, ocr, vision, interaction=interaction,
+                )
+                if passenger_startup.get("page_state") != "city_main":
+                    _raise_error("passenger_startup_main_not_restored",
+                                 "客运信息识别后未确认返回站场主界面", passenger_startup)
+            except (PassengerPcError, CityTradeFlowError) as exc:
+                logger.warning("[FreightPassenger] startup failed code=%s detail=%s", exc.code,
+                               json.dumps(exc.detail, ensure_ascii=False, default=str))
+                if reporter is not None:
+                    await reporter.emit("passenger_startup", "failed", data={"message": str(exc), "error": exc.to_dict()})
+                raise
+            passenger_summary["startup"] = passenger_startup
+            passenger_active = passenger_startup["occupied_seats"] == 0
+            if not passenger_active:
+                passenger_summary.update(status="skipped", stop_reason="cabin_occupied")
+            elif passenger_settings["max_flyers"] is None:
+                passenger_summary["max_flyers"] = resolve_flyer_target({
+                    "transport_level": passenger_startup["transport_level"],
+                })
         if context is not None:
             context.data["freight_passenger"] = passenger_summary
         logger.info("[FreightPassenger] startup=%s", json.dumps(passenger_summary, ensure_ascii=False, default=str))

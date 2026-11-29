@@ -253,13 +253,18 @@ def test_unconfirmed_passenger_startup_blocks_market_and_freight(attached, start
     assert operations == ["passenger_startup"]
 
 
-@pytest.mark.parametrize("max_flyers", [150, None])
-def test_offline_preview_reports_live_cabin_data_is_required(attached, monkeypatch, max_flyers):
+@pytest.mark.parametrize("max_flyers,cities,reason", [
+    (150, ["11"], "live_data_required"),
+    (None, ["11"], "live_data_required"),
+    (0, ["11"], "max_flyers_zero"),
+    (None, [], "no_recruitment_cities"),
+])
+def test_offline_preview_reports_passenger_startup_status(attached, monkeypatch, max_flyers, cities, reason):
     operations, _ = attached
     monkeypatch.setattr(trade, "read_passenger_startup",
                         lambda *args, **kwargs: pytest.fail("Offline preview cannot use live game input"))
     settings = {"max_flyers": max_flyers, "min_trip_revenue": 5000, "seat_level": 4, "furniture_bonus_bps": 1000,
-                "recruitment_city_ids": ["11"]}
+                "recruitment_city_ids": cities}
 
     result = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(
         start_city_id="15", auto_passenger=True, passenger_options=settings,
@@ -269,7 +274,7 @@ def test_offline_preview_reports_live_cabin_data_is_required(attached, monkeypat
     assert result["success"] is True
     assert result["route"] == routes()
     assert result["passenger"] == {
-        "enabled": True, "status": "skipped", "stop_reason": "live_data_required", **settings,
+        "enabled": True, "status": "skipped", "stop_reason": reason, **settings,
     }
     assert result["passenger_options"] == settings
     assert not any(phase["key"].startswith("passenger_") for visit in result["city_visits"] for phase in visit["phases"])
@@ -322,7 +327,6 @@ def test_initial_inventory_is_read_even_if_start_city_cannot_recruit(attached, m
 @pytest.mark.parametrize("cities,recruitment", [
     (None, ["recruit:海角城"]),
     (["11"], ["recruit:岚心城"]),
-    ([], []),
 ])
 def test_saved_recruitment_cities_filter_origins_without_changing_freight(attached, cities, recruitment):
     operations, _ = attached
@@ -335,8 +339,6 @@ def test_saved_recruitment_cities_filter_origins_without_changing_freight(attach
     assert [operation for operation in operations if operation.startswith("recruit:")] == recruitment
     if cities == ["11"]:
         assert operations.index("travel:0") < operations.index("recruit:岚心城") < operations.index("travel:1")
-    if cities == []:
-        assert result["passenger"]["flyers_used"] == 0
     assert "final_sale" in operations
 
 
@@ -384,7 +386,28 @@ def test_insufficient_route_keeps_the_unused_allowance(attached):
 
 
 @pytest.mark.parametrize("settings,reason", [
-    ({"max_flyers": 0}, "max_flyers_reached"),
+    ({"max_flyers": 0}, "max_flyers_zero"),
+    ({"max_flyers": 70, "recruitment_city_ids": []}, "no_recruitment_cities"),
+    ({"max_flyers": None, "recruitment_city_ids": []}, "no_recruitment_cities"),
+])
+def test_deterministically_skipped_passenger_does_not_open_game_pages(attached, settings, reason):
+    operations, state = attached
+    state["startup_error"] = PassengerPcError("unexpected_startup", "Passenger UI must remain closed")
+
+    result = run_attached(passenger_options=settings)
+
+    assert result["success"] is True and result["route"] == routes()
+    assert result["passenger"]["status"] == "skipped"
+    assert result["passenger"]["stop_reason"] == reason
+    assert result["passenger"]["flyers_used"] == 0 and "startup" not in result["passenger"]
+    assert state["context"].data["freight_passenger"] == result["passenger"]
+    assert state["passenger_stock"] == 70
+    assert operations[0] == "open_panel" and "final_sale" in operations
+    assert all(not op.startswith(("passenger_", "recruit:")) for op in operations)
+    assert not any(phase["key"].startswith("passenger_") for visit in result["city_visits"] for phase in visit["phases"])
+
+
+@pytest.mark.parametrize("settings,reason", [
     ({"max_flyers": 69}, "passenger_max_flyers_exceeded"),
     ({"max_flyers": 70, "min_trip_revenue": 1_000_000_000}, "passenger_revenue_below_minimum"),
 ])
@@ -407,10 +430,7 @@ def test_ineligible_passenger_batches_are_not_recruited(attached, settings, reas
     assert state["passenger_stock"] == 70
     assert not any(op.startswith("recruit:") for op in operations)
     assert "final_sale" in operations
-    if settings["max_flyers"] == 0:
-        assert result["passenger"]["stop_reason"] == reason
-    else:
-        assert reason in rejection_reasons
+    assert reason in rejection_reasons
 
 
 @pytest.mark.parametrize("options", [

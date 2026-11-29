@@ -205,6 +205,8 @@ TRADE_STAGE_LABELS = {
 PASSENGER_REASON_LABELS = {
     "cabin_occupied": "客舱已有乘客，本趟跳过附加客运",
     "live_data_required": "正式运行时读取客舱和传单库存，再安排附加客运",
+    "max_flyers_zero": "本趟传单上限为 0 张，已跳过附加客运",
+    "no_recruitment_cities": "未选择揽客站点，已跳过附加客运",
     "max_flyers_reached": "本趟传单额度已用完",
     "passenger_max_flyers_exceeded": "本批预计净扣券量超出剩余额度，已跳过",
     "passenger_actual_flyers_exceeded": "实际扣券超过本趟上限，停止新的揽客",
