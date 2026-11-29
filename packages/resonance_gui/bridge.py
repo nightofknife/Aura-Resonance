@@ -67,6 +67,7 @@ class RunnerBridge(QObject):
     deepDiveLoopProgress = Signal(dict)
     deepDivePlannedRunProgress = Signal(dict)
     targetStatusChanged = Signal(dict)
+    inputBridgeReinstallFinished = Signal(str)
     cancelRequested = Signal(dict)
     busyChanged = Signal(bool)
     logMessage = Signal(str)
@@ -224,6 +225,20 @@ class RunnerBridge(QObject):
             payload = {"ok": False, "game_name": PC_GAME_NAME, "error": str(exc)}
         self.targetStatusChanged.emit(dict(payload or {}))
 
+    @Slot()
+    def reinstall_input_bridge(self) -> None:
+        if self._busy:
+            self.inputBridgeReinstallFinished.emit("请先停止正在运行的任务，再重装桥接器。")
+            return
+        try:
+            self._runner_instance().reinstall_input_bridge()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[InputBridge] reinstall failed: %s", exc)
+            error = str(exc)
+        else:
+            error = ""
+        self.inputBridgeReinstallFinished.emit(error)
+        self.refresh_target()
 
     @Slot(str, object, object, float)
     def run_pc_task(self, task_ref: str, inputs: object, label: object = None, timeout_sec: float = 0.0) -> None:

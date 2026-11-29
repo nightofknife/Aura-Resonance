@@ -87,6 +87,7 @@ class ResonanceMainWindow(QMainWindow):
     requestCancelCurrent = Signal()
     requestBridgeClose = Signal()
     requestInputBridgeEnabled = Signal(bool)
+    requestReinstallInputBridge = Signal()
 
     def __init__(
         self,
@@ -369,7 +370,9 @@ class ResonanceMainWindow(QMainWindow):
         self.settings_page.gamePathSaved.connect(
             lambda path: self.workflow_page.startup_path_label.setText(f"游戏路径：{path or '未设置'}")
         )
-        self.settings_page.settingsSaved.connect(self._sync_input_bridge_setting)
+        self.settings_page.inputBridgeEnabledChanged.connect(self.requestInputBridgeEnabled.emit)
+        self.settings_page.inputBridgeRefreshRequested.connect(self.requestRefreshTarget.emit)
+        self.settings_page.inputBridgeReinstallRequested.connect(self._reinstall_input_bridge)
         self.trade_page.auto_sparkling_water.toggled.connect(self._save_auto_sparkling_water)
         self.trade_page.auto_bento.toggled.connect(self._save_auto_bento)
         self.trade_page.auto_pickup.toggled.connect(self._save_auto_pickup)
@@ -485,6 +488,8 @@ class ResonanceMainWindow(QMainWindow):
         self.requestCancelCurrent.connect(self._bridge.cancel_current)
         self.requestBridgeClose.connect(self._bridge.close)
         self.requestInputBridgeEnabled.connect(self._bridge.set_input_bridge_enabled)
+        self.requestReinstallInputBridge.connect(self._bridge.reinstall_input_bridge)
+        self._bridge.inputBridgeReinstallFinished.connect(self.settings_page.finish_input_bridge_reinstall)
         self._bridge.closeCompleted.connect(self._on_bridge_closed)
         self._bridge.closeFailed.connect(self._on_bridge_close_failed)
         self._bridge_thread.finished.connect(self._bridge.deleteLater)
@@ -632,9 +637,16 @@ class ResonanceMainWindow(QMainWindow):
         self._switch_page("workflow")
 
 
+    @Slot()
+    def _reinstall_input_bridge(self) -> None:
+        if self._closing or self._busy or self._workflow_active or self._small_task_active_ref:
+            self.settings_page.finish_input_bridge_reinstall("请先停止正在运行的任务，再重装桥接器。")
+            return
+        self.requestReinstallInputBridge.emit()
+
     def _sync_input_bridge_setting(self) -> None:
         active = self._busy or self._workflow_active
-        self.settings_page.use_input_bridge.setEnabled(not active)
+        self.settings_page.set_input_bridge_task_active(active)
         if active:
             return
         value = self._settings.value("game/use_input_bridge", False)

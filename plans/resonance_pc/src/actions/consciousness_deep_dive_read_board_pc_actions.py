@@ -13,7 +13,7 @@ def require_deep_dive_bridge(require_live: bool = True, require_turn: bool = Fal
                              require_battle_retry: bool = False, require_shop: bool = False,
                              require_screen: bool = False):
     if not bridge.enabled:
-        raise TargetRuntimeError("input_bridge_required", "识海深潜需要桥接输入器。请在设置中启用并保存「使用桥接输入器」。")
+        raise TargetRuntimeError("input_bridge_required", "识海深潜需要桥接输入器。请在设置中开启「使用桥接输入器」。")
     capabilities = bridge.ensure_ready() if require_live else {}
     if require_live and not capabilities.get("deep_dive_board"):
         raise TargetRuntimeError("deep_dive_board_unsupported", "当前桥接宿主未提供识海深潜棋盘直读。")
