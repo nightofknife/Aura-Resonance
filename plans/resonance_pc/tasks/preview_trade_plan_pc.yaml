@@ -304,7 +304,7 @@ preview_trade_plan_pc:
             min: 0
             default: 0
             required: false
-            description: 整趟累计使用的传单上限，null 按客运等级自动计算，0 表示本趟不使用传单。
+            description: 整趟传单用量上限，派发前按预计净扣券量判断。null 按客运等级自动计算，0 跳过揽客。
           min_trip_revenue:
             name: min_trip_revenue
             type: number

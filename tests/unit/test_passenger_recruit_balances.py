@@ -411,14 +411,12 @@ def test_confirm_waits_for_two_matching_maximum_reads_and_records_net_debit(quot
         assert quote_rig.clicks[-1] == p._AMOUNT_MAX_TEMPLATE
         assert maximum == 200
         checks.append("guard")
-        return True
 
     def before_submit():
         assert quote_rig.clicks[-1] == p._AMOUNT_MAX_TEMPLATE
         checks.append("submit")
 
-    result = quote_rig.run(max_flyers=200, quote_guard=quote_guard,
-                           submission_observer=before_submit)
+    result = quote_rig.run(quote_guard=quote_guard, submission_observer=before_submit)
 
     assert checks == ["guard", "submit"]
     assert quote_rig.clicks[-2:] == [p._AMOUNT_MAX_TEMPLATE, ("confirm", 700, 500)]
@@ -429,32 +427,48 @@ def test_confirm_waits_for_two_matching_maximum_reads_and_records_net_debit(quot
     assert (result["flyers_before"], result["flyers_remaining"], result["flyers_used"]) == (205, 70, 135)
 
 
-@pytest.mark.parametrize(("label", "cap", "revenue_ok", "code", "guard_calls"), [
-    ("200/205", 199, True, "passenger_max_flyers_exceeded", []),
-    ("200/205", 200, False, "passenger_revenue_below_minimum", [200]),
-    ("190/195", 200, True, "passenger_max_flyers_unreadable", []),
-    ("190/205", 200, True, "passenger_max_flyers_unreadable", []),
+@pytest.mark.parametrize(("label", "guard_error", "code", "guard_calls"), [
+    ("200/205", "passenger_max_flyers_exceeded", "passenger_max_flyers_exceeded", [200]),
+    ("200/205", "passenger_revenue_below_minimum", "passenger_revenue_below_minimum", [200]),
+    ("190/195", None, "passenger_max_flyers_unreadable", []),
+    ("190/205", None, "passenger_max_flyers_unreadable", []),
 ])
 def test_rejected_maximum_preserves_unsubmitted_amount_prompt(
-        quote_rig, label, cap, revenue_ok, code, guard_calls):
+        quote_rig, label, guard_error, code, guard_calls):
     quote_rig.quote_reads = [label]
     checked = []
 
     def quote_guard(maximum):
         checked.append(maximum)
-        return revenue_ok
+        if guard_error:
+            raise p.PassengerPcError(guard_error, "ineligible quote", {"expected_flyers_used": 60})
 
     with pytest.raises(p.PassengerPcError) as caught:
-        quote_rig.run(max_flyers=cap, quote_guard=quote_guard,
+        quote_rig.run(quote_guard=quote_guard,
                       submission_observer=lambda: pytest.fail("rejected maximum submitted"))
 
     assert caught.value.code == code
     receipt = caught.value.detail["recruitment"]
     assert receipt["submission_state"] == "not_submitted"
     assert receipt["page_state"] == "amount_prompt" and receipt["flyers_used"] is None
+    if guard_error:
+        assert caught.value.detail["expected_flyers_used"] == 60
+        assert (receipt["quoted_max_flyers"], receipt["quoted_flyer_stock"]) == (200, 205)
     assert checked == guard_calls
     assert quote_rig.clicks[-1] == p._AMOUNT_MAX_TEMPLATE
     assert quote_rig.captures == 0
+
+
+def test_confirmed_net_debit_cannot_exceed_the_selected_maximum(quote_rig):
+    quote_rig.frames = [[{"text": "0"}]]
+
+    with pytest.raises(p.PassengerPcError) as caught:
+        quote_rig.run(quote_guard=lambda maximum: None)
+
+    assert caught.value.code == "passenger_flyer_debit_exceeds_quote"
+    receipt = caught.value.detail["recruitment"]
+    assert receipt["submission_state"] == "result_confirmed"
+    assert (receipt["quoted_max_flyers"], receipt["flyers_used"]) == (200, 205)
 
 
 @pytest.mark.parametrize("closed", [True, False])

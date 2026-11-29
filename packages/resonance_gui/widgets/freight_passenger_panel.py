@@ -48,7 +48,10 @@ class FreightPassengerPanel(QWidget):
         self.max_flyers.setRange(_AUTO_FLYER_LIMIT, 2_147_483_647)
         self.max_flyers.setSpecialValueText("按客运等级自动计算")
         self.max_flyers.setSuffix(" 张")
-        self.max_flyers.setToolTip("整趟累计用量上限。自动计算使用开局读到的客运等级。0 张表示本趟跳过揽客。")
+        self.max_flyers.setToolTip(
+            "派发前按退券后的预计扣券量核对剩余额度，派发后按实际扣券记账。"
+            "自动上限按开局客运等级计算。0 张表示本趟跳过揽客。"
+        )
         self.min_trip_revenue = QSpinBox(self.fields)
         self.min_trip_revenue.setRange(0, 2_147_483_647)
         self.min_trip_revenue.setToolTip("一批乘客从揽客到结算的预计总收益须达到此值。")

@@ -961,15 +961,12 @@ def _recruit_passengers_by_flyer(
     read_passenger_count: bool = True,
     submission_observer: Optional[Callable[[], None]] = None,
     known_flyers_before: Optional[int] = None,
-    max_flyers: Optional[int] = None,
-    quote_guard: Optional[Callable[[int], bool]] = None,
+    quote_guard: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, Any]:
     if type(read_passenger_count) is not bool:
         raise ValueError("read_passenger_count must be a boolean")
     if known_flyers_before is not None and (type(known_flyers_before) is not int or known_flyers_before < 0):
         raise ValueError("known_flyers_before must be a nonnegative confirmed balance")
-    if max_flyers is not None and (type(max_flyers) is not int or max_flyers < 0):
-        raise ValueError("max_flyers must be a nonnegative integer")
     if quote_guard is not None and not callable(quote_guard):
         raise ValueError("quote_guard must be callable")
     receipt: Dict[str, Any] = {"submission_state": "not_submitted", "flyers_before": None,
@@ -985,7 +982,7 @@ def _recruit_passengers_by_flyer(
         return _recruit_passengers_by_flyer_impl(
             to_city_name, max_search_steps=max_search_steps, app=app, ocr=ocr, vision=vision,
             read_passenger_count=read_passenger_count, receipt=receipt, submitted=submitted,
-            known_flyers_before=known_flyers_before, max_flyers=max_flyers, quote_guard=quote_guard,
+            known_flyers_before=known_flyers_before, quote_guard=quote_guard,
         )
     except BaseException as exc:
         # Cancellation must retain the same durable consumption boundary as UI failures.
@@ -999,8 +996,7 @@ def _recruit_passengers_by_flyer_impl(
     to_city_name: str, *, max_search_steps: int, app: Any, ocr: Any, vision: Any,
     read_passenger_count: bool, receipt: Dict[str, Any], submitted: Callable[[], None],
     known_flyers_before: Optional[int] = None,
-    max_flyers: Optional[int] = None,
-    quote_guard: Optional[Callable[[int], bool]] = None,
+    quote_guard: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, Any]:
     if app is None or ocr is None or vision is None:
         raise RuntimeError("app/ocr/vision services are required")
@@ -1051,7 +1047,7 @@ def _recruit_passengers_by_flyer_impl(
         _AMOUNT_MAX_REGION,
         error_code="passenger_amount_max_not_found",
     )
-    if max_flyers is not None or quote_guard is not None:
+    if quote_guard is not None:
         receipt["page_state"] = "amount_prompt"
         budget = ObservationBudget(5.0, monotonic=time.monotonic, check_cancelled=_check_cancelled)
         quote = _read_maximum_flyer_quote(app, ocr, vision, budget)
@@ -1061,12 +1057,7 @@ def _recruit_passengers_by_flyer_impl(
             _raise("passenger_max_flyers_unreadable", "The amount prompt and confirmed flyer stock disagree",
                    {"flyers_before": initial_flyers, "quoted_flyer_stock": observed_stock,
                     "quoted_max_flyers": selected})
-        if max_flyers is not None and selected > max_flyers:
-            _raise("passenger_max_flyers_exceeded", "The selected maximum exceeds the remaining flyer allowance",
-                   {"quoted_max_flyers": selected, "max_flyers": max_flyers})
-        if quote_guard is not None and not quote_guard(selected):
-            _raise("passenger_revenue_below_minimum", "The selected maximum does not meet the expected revenue floor",
-                   {"quoted_max_flyers": selected})
+        quote_guard(selected)
         if not budget.active():
             _raise("passenger_max_flyers_unreadable", "The observed maximum expired before confirmation",
                    {"quoted_max_flyers": selected})

@@ -69,7 +69,11 @@ class FreightPassengerSession:
         return plan
 
     def _allowance_reached_reason(self):
-        return "max_flyers_reached" if self.max_flyers is not None else "target_met"
+        if self.max_flyers is None:
+            return "target_met"
+        if self.flyers_used > self.max_flyers:
+            return "passenger_actual_flyers_exceeded"
+        return "max_flyers_reached"
 
     async def _emit(self, stage, state, city_index, **fields):
         if self.emit is not None:
@@ -194,10 +198,22 @@ class FreightPassengerSession:
         remaining_allowance = self.max_flyers - self.flyers_used if self.max_flyers is not None else None
         quoted_trip = None
 
-        def quote_guard(quoted_flyers: int) -> bool:
+        def quote_guard(quoted_flyers: int) -> None:
             nonlocal quoted_trip
             quoted_trip = price_passenger_quote(trip, self.options, quoted_flyers)
-            return quoted_trip["expected_revenue"] >= self.min_trip_revenue
+            expected_debit = quoted_trip["expected_flyers_used"]
+            if remaining_allowance is not None and expected_debit > remaining_allowance:
+                raise PassengerPcError(
+                    "passenger_max_flyers_exceeded", "预计净扣传单超过剩余额度",
+                    {"expected_flyers_used": expected_debit, "remaining_max_flyers": remaining_allowance,
+                     "quoted_max_flyers": quoted_flyers},
+                )
+            if quoted_trip["expected_revenue"] < self.min_trip_revenue:
+                raise PassengerPcError(
+                    "passenger_revenue_below_minimum", "本批预计收益低于下限",
+                    {"expected_revenue": quoted_trip["expected_revenue"],
+                     "min_trip_revenue": self.min_trip_revenue, "quoted_max_flyers": quoted_flyers},
+                )
 
         async def flush_submission_events():
             if submission_events:
@@ -219,8 +235,7 @@ class FreightPassengerSession:
                 _recruit_passengers_by_flyer, trip["to_city"], app=app, ocr=ocr, vision=vision,
                 read_passenger_count=False, submission_observer=submitted,
                 known_flyers_before=self.inventory,
-                **({"max_flyers": remaining_allowance, "quote_guard": quote_guard}
-                   if remaining_allowance is not None else {}),
+                **({"quote_guard": quote_guard} if remaining_allowance is not None else {}),
             )
             batch["recruitment"] = deepcopy(recruitment)
             before, after, used = (recruitment.get(key) for key in
@@ -243,6 +258,8 @@ class FreightPassengerSession:
                                        "Confirmed consumption exceeded the selected maximum before submission",
                                        {"flyers_used": used, "maximum_flyers": quoted_trip["maximum_flyers"],
                                         "recruitment": recruitment})
+            if self.max_flyers is not None and self.flyers_used >= self.max_flyers:
+                self.stop_reason = self._allowance_reached_reason()
             await flush_submission_events()
             await self._emit("passenger_recruit", "completed", index, recruitment=deepcopy(recruitment))
             return {"page_state": "city_main", "triggered": True, "recruitment": recruitment}
@@ -250,6 +267,7 @@ class FreightPassengerSession:
             batch["error"] = self._error(exc)
             if quoted_trip is not None:
                 batch["quoted_expected_revenue"] = quoted_trip["expected_revenue"]
+                batch["quoted_expected_flyers_used"] = quoted_trip["expected_flyers_used"]
             detail = getattr(exc, "detail", {}) or {}
             receipt = detail.get("recruitment") or detail.get("cancelled_operation_result")
             if isinstance(receipt, dict):

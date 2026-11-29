@@ -2,9 +2,9 @@
 
 The dynamic program is exact for the *approximate* passenger model below.
 It does not reconstruct the game's server settlement or alter freight legs.
-Each selected interval represents one maximum-fill recruitment. The current
-policy admits only whole batches that fit the remaining allowance and meet
-the minimum expected revenue.
+Each selected interval represents one maximum-fill recruitment. Its expected
+post-refund debit must fit the remaining allowance and its expected revenue
+must meet the minimum.
 """
 
 from __future__ import annotations
@@ -213,13 +213,13 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
     start = _nonnegative_int(start_index, "start_index")
     if start > len(route):
         raise ValueError("start_index cannot exceed the freight route length")
-    hard_limit = max_flyers is not None
-    if hard_limit:
+    capped = max_flyers is not None
+    if capped:
         target = _nonnegative_int(max_flyers, "max_flyers")
     else:
         target = resolve_flyer_target(values) if target_remaining is None else _nonnegative_int(target_remaining, "target_remaining")
     minimum = _nonnegative_int(min_trip_revenue, "min_trip_revenue")
-    available = (None if hard_limit else target) if inventory is None else _nonnegative_int(inventory, "inventory")
+    available = (None if capped else target) if inventory is None else _nonnegative_int(inventory, "inventory")
     assumptions = [
         "Expected values use a CN native numeric catalog, not the server settlement implementation.",
         "Recruitment range midpoint and deterministic seat clipping approximate random recruitment and early full-seat stopping.",
@@ -228,23 +228,23 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
         "Cleanliness is held constant and the intermediate cleanliness penalty is approximated on total income.",
         "Revenue uses shortest endpoint rail distance, not accumulated freight distance; bucket selection uses nearest 1000 raw units.",
     ]
-    if hard_limit:
+    if capped:
         assumptions.append(
             "Maximum selects all available flyers rounded to the batch size. "
-            "The gross selection must fit the remaining allowance before any possible refund. "
-            "Plans estimate the net amount spent after refunds and apply the per-trip revenue floor."
+            "The remaining allowance applies to the expected net amount spent after refunds. "
+            "Actual net debits may differ. Plans apply the per-trip revenue floor."
         )
     else:
         assumptions.append("Every recruitment uses maximum-fill; the target stops future recruitment and does not cap the last trip.")
-    if inventory is None and not hard_limit:
+    if inventory is None and not capped:
         assumptions.append("Preview inventory is assumed equal to the spending target; runtime must read actual inventory.")
     result = {"trips": [], "target": target, "inventory": available, "expected_flyers_used": 0,
               "expected_revenue": 0.0, "stop_reason": "route_exhausted", "assumptions": assumptions,
               "model_version": model["model_version"]}
-    if hard_limit:
+    if capped:
         result.update(max_flyers=target, min_trip_revenue=minimum)
     if not target:
-        result["stop_reason"] = "max_flyers_reached" if hard_limit else "target_completed"
+        result["stop_reason"] = "max_flyers_reached" if capped else "target_completed"
         return result
     if available is None:
         result["stop_reason"] = "live_data_required"
@@ -255,21 +255,18 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
     if available < model["flyer_batch"]:
         result["stop_reason"] = "inventory_below_batch"
         return result
-    if hard_limit and target < model["flyer_batch"]:
+    if capped and target < model["flyer_batch"]:
         result["stop_reason"] = "passenger_max_flyers_exceeded"
         return result
     candidates = _trip_candidates(visits, values, city_prestige, start, model)
-    if hard_limit and candidates and available - available % model["flyer_batch"] > target:
-        # Skipping one stop leaves that same maximum at the next eligible stop.
-        result["stop_reason"] = "passenger_max_flyers_exceeded"
-        return result
-    # State = (visit, spent). Retain highest revenue, then fewest intervals,
+    # State = (visit, expected net debit). Retain highest revenue, then fewest intervals,
     # then lexicographically earliest indices. Skipping a visit always
     # preserves its remaining inventory and spending allowance.
     states: list[dict[int, tuple[float, tuple]]] = [{} for _ in range(len(route) + 1)]
     states[start][0] = (0.0, ())
     extra_cache: dict[int, float] = {}
     trip_cache: dict[tuple, dict] = {}
+    above_allowance = False
     below_minimum = False
 
     def tie_key(state):
@@ -288,8 +285,6 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
                 continue
             current_inventory = available - spent
             gross = current_inventory - current_inventory % model["flyer_batch"]
-            if hard_limit and spent + gross > target:
-                continue
             for candidate in candidates.get(i, []):
                 batches = min(gross // model["flyer_batch"],
                               math.ceil(values["seat_capacity"] / candidate["passengers_per_batch"]))
@@ -298,27 +293,32 @@ def build_passenger_plan(route: Any, options: Any, *, city_prestige: Any = None,
                 if trip is None:
                     trip = _full_trip(candidate, current_inventory, values, model, extra_cache=extra_cache)
                     trip_cache[cache_key] = trip
-                if hard_limit:
-                    trip = {**trip, "maximum_flyers": gross}
                 next_spent = spent + trip["expected_flyers_used"]
+                if capped and next_spent > target:
+                    above_allowance = True
+                    continue
                 if trip["expected_revenue"] < minimum:
                     below_minimum = True
                     continue
+                if capped:
+                    trip = {**trip, "maximum_flyers": gross}
                 retain(trip["to_index"], next_spent,
                        (round(state[0] + trip["expected_revenue"], 6), state[1] + (trip,)))
 
     def final_key(item):
         spent, state = item
-        return tie_key(state) if hard_limit else (max(0, target - spent), *tie_key(state))
+        return tie_key(state) if capped else (max(0, target - spent), *tie_key(state))
 
     spent, state = min(states[len(route)].items(), key=final_key)
     result.update(trips=list(state[1]), expected_flyers_used=spent, expected_revenue=state[0])
     if spent >= target:
-        result["stop_reason"] = "max_flyers_reached" if hard_limit else "target_completed"
+        result["stop_reason"] = "max_flyers_reached" if capped else "target_completed"
     elif available - spent < model["flyer_batch"]:
         result["stop_reason"] = "inventory_exhausted"
     elif not candidates:
         result["stop_reason"] = "no_eligible_trips"
     elif not state[1] and below_minimum:
         result["stop_reason"] = "passenger_revenue_below_minimum"
+    elif not state[1] and above_allowance:
+        result["stop_reason"] = "passenger_max_flyers_exceeded"
     return result

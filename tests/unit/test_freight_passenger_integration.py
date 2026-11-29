@@ -20,7 +20,7 @@ from tests.unit.test_resonance_pc_sparkling_water_trade import Market, harness, 
 def attached(harness, monkeypatch):
     operations, state = harness
     state.update(passenger_stock=70, passenger_used=70, passenger_settlement=None,
-                 seat_capacity=64, occupied_seats=0)
+                 seat_capacity=64, occupied_seats=0, passenger_quotes=[])
 
     def startup(app, ocr, vision, interaction=None):
         operations.append("passenger_startup")
@@ -48,12 +48,13 @@ def attached(harness, monkeypatch):
         operations.append("market")
         return {"snapshot_id": "market"}
 
-    def recruit(destination, *, known_flyers_before, max_flyers, quote_guard, submission_observer, **kwargs):
+    def recruit(destination, *, known_flyers_before, quote_guard, submission_observer, **kwargs):
         assert kwargs["read_passenger_count"] is False
         assert known_flyers_before == state["passenger_stock"]
         maximum = known_flyers_before - known_flyers_before % 10
-        assert 0 < maximum <= max_flyers
-        assert quote_guard(maximum) is True
+        assert maximum > 0
+        quote_guard(maximum)
+        state["passenger_quotes"].append(maximum)
         operations.append("recruit:" + destination)
         submission_observer()
         if state.get("recruit_failure"):
@@ -155,21 +156,19 @@ def test_live_settings_feed_the_passenger_model(attached, monkeypatch):
     assert kwargs["min_trip_revenue"] == 100
 
 
-@pytest.mark.parametrize("server_day,stock,expected_cap,should_recruit", [
-    (datetime(2026, 11, 23, 12), 70, 79, True),
-    (datetime(2026, 11, 23, 12), 85, 79, False),
-    (datetime(2026, 11, 28, 12), 70, 129, True),
+@pytest.mark.parametrize("server_day,stock,expected_cap,quoted_maximum", [
+    (datetime(2026, 11, 23, 12), 70, 79, 70),
+    (datetime(2026, 11, 23, 12), 85, 79, 80),
+    (datetime(2026, 11, 28, 12), 455, 129, 450),
 ])
-def test_migrated_automatic_flyer_target_reaches_planner_as_hard_cap(
-    attached, monkeypatch, server_day, stock, expected_cap, should_recruit,
+def test_migrated_automatic_flyer_target_reaches_planner_as_net_allowance(
+    attached, monkeypatch, server_day, stock, expected_cap, quoted_maximum,
 ):
     operations, state = attached
     state["passenger_stock"] = stock
     resolver_calls = []
     planner_calls = []
-    quote_caps = []
     plan_passengers = passenger.build_passenger_plan
-    recruit_passengers = passenger._recruit_passengers_by_flyer
 
     def resolve(options):
         resolver_calls.append((list(operations), options["transport_level"]))
@@ -179,13 +178,8 @@ def test_migrated_automatic_flyer_target_reaches_planner_as_hard_cap(
         planner_calls.append((kwargs["inventory"], kwargs["max_flyers"], kwargs["min_trip_revenue"]))
         return plan_passengers(route, options, **kwargs)
 
-    def recruit(*args, **kwargs):
-        quote_caps.append(kwargs["max_flyers"])
-        return recruit_passengers(*args, **kwargs)
-
     monkeypatch.setattr(trade, "resolve_flyer_target", resolve)
     monkeypatch.setattr(passenger, "build_passenger_plan", plan)
-    monkeypatch.setattr(passenger, "_recruit_passengers_by_flyer", recruit)
     settings = normalize_passenger_settings({"flyer_target": 0, "min_trip_revenue": 100}, migrate_legacy=True)
     assert settings["max_flyers"] is None
 
@@ -198,10 +192,30 @@ def test_migrated_automatic_flyer_target_reaches_planner_as_hard_cap(
     assert result["passenger_options"]["max_flyers"] is None
     assert result["passenger"]["max_flyers"] == expected_cap
     assert planner_calls[0] == (stock, expected_cap, 100)
-    assert quote_caps == ([expected_cap] if should_recruit else [])
-    assert result["passenger"]["flyers_used"] == (70 if should_recruit else 0)
-    if not should_recruit:
-        assert result["passenger"]["stop_reason"] == "passenger_max_flyers_exceeded"
+    assert state["passenger_quotes"] == [quoted_maximum]
+    assert result["passenger"]["flyers_used"] == 70
+    assert result["passenger"]["remaining_max_flyers"] == expected_cap - 70
+    assert result["passenger"]["inventory"] == stock - 70
+    batch, = result["passenger"]["batches"]
+    assert batch["trip"]["expected_flyers_used"] == 70
+    assert batch["trip"]["maximum_flyers"] == quoted_maximum
+
+
+def test_actual_debit_above_estimate_finishes_loaded_batch_and_freight(attached):
+    operations, state = attached
+    state.update(passenger_stock=455, passenger_used=140)
+
+    result = run_attached(passenger_options={"max_flyers": 129})
+
+    assert result["success"] is True
+    assert state["passenger_quotes"] == [450]
+    assert operations.count("passenger_settle") == 1
+    assert "final_sale" in operations
+    assert result["passenger"]["stop_reason"] == "passenger_actual_flyers_exceeded"
+    assert result["passenger"]["flyers_used"] == 140
+    assert result["passenger"]["remaining_max_flyers"] == 0
+    assert result["passenger"]["loaded_destination"] is None
+    assert result["requires_manual_completion"] is False
 
 
 def test_occupied_cabin_skips_all_passenger_work_and_continues_freight(attached, monkeypatch):

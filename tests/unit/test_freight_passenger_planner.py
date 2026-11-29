@@ -256,20 +256,56 @@ def test_native_catalog_is_self_contained_and_produces_a_bounded_plan():
     assert source == before
 
 
-@pytest.mark.parametrize(("cap", "accepted"), [(449, False), (450, True)])
-def test_hard_cap_gates_gross_maximum_before_expected_refunds(simple_model, cap, accepted):
+@pytest.mark.parametrize(("cap", "accepted"), [(39, False), (40, True), (129, True)])
+def test_allowance_compares_expected_net_debit_after_refunds(simple_model, cap, accepted):
     plan = planner.build_passenger_plan(
-        route("A", "B"), {"seat_capacity": 16}, inventory=455, max_flyers=cap,
+        route("A", "B"), {"seat_capacity": 64}, inventory=455, max_flyers=cap,
     )
 
     if accepted:
-        assert len(plan["trips"]) == 1
-        assert plan["trips"][0]["maximum_flyers"] == 450
-        assert plan["expected_flyers_used"] == 10
+        trip, = plan["trips"]
+        assert trip["maximum_flyers"] == 450
+        assert trip["expected_flyers_used"] == plan["expected_flyers_used"] == 40
+        assert trip["expected_passengers"] == 64
     else:
         assert plan["trips"] == []
         assert plan["expected_flyers_used"] == 0
         assert plan["stop_reason"] == "passenger_max_flyers_exceeded"
+
+
+def test_allowance_covers_cumulative_net_debits_without_trimming_maximum(simple_model):
+    distances = simple_model["raw_distances"]
+    distances["A"].update({"C": 0, "D": 0})
+    distances["B"]["D"] = 0
+    source = route("A", "B", "C", "D")
+    options = {"seat_capacity": 64}
+
+    below_two_trips = planner.build_passenger_plan(source, options, inventory=455, max_flyers=79)
+    assert below_two_trips["expected_flyers_used"] == 40
+    assert len(below_two_trips["trips"]) == 1
+
+    two_trips = planner.build_passenger_plan(source, options, inventory=455, max_flyers=80)
+    assert two_trips["expected_flyers_used"] == 80
+    assert [trip["maximum_flyers"] for trip in two_trips["trips"]] == [450, 410]
+    assert [trip["expected_flyers_used"] for trip in two_trips["trips"]] == [40, 40]
+
+
+def test_later_trip_can_fit_allowance_when_earlier_trip_does_not(simple_model):
+    simple_model["raw_distances"]["A"]["C"] = 0
+    simple_model["raw_distances"]["B"]["C"] = 10_000
+    simple_model["distance_buckets"][0].update(adPassageMin=8, adPassageMax=8)
+    simple_model["distance_buckets"].append({
+        "distance": 10_000, "adPassageMin": 16, "adPassageMax": 16, "earning": 1,
+    })
+
+    plan = planner.build_passenger_plan(
+        route("A", "B", "C"), {"seat_capacity": 64}, inventory=455, max_flyers=70,
+    )
+
+    trip, = plan["trips"]
+    assert (trip["from_city_id"], trip["to_city_id"]) == ("B", "C")
+    assert trip["maximum_flyers"] == 450
+    assert trip["expected_flyers_used"] == 40
 
 
 def test_revenue_floor_is_per_trip_and_accepts_an_exact_match(simple_model):
