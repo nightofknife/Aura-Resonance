@@ -4,9 +4,13 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QDialog, QDoubleSpinBox, QFormLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+)
 
 from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SETTINGS, normalize_passenger_settings
+from ..trade_catalog import load_passenger_recruitment_city_options
+from .freight_city_dialog import FreightCityDialog
 from .freight_parameter_widgets import FreightSwitch, parameter_row
 
 
@@ -17,6 +21,9 @@ class FreightPassengerPanel(QWidget):
         super().__init__(parent)
         self._restoring = False
         self._available = True
+        self._recruitment_city_options = load_passenger_recruitment_city_options()
+        self._eligible_recruitment_city_ids = {city_id for city_id, _ in self._recruitment_city_options}
+        self._recruitment_city_ids: list[str] | None = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.enabled = FreightSwitch("附加客运", self)
@@ -29,6 +36,11 @@ class FreightPassengerPanel(QWidget):
         self.fields = QWidget(self)
         form = QFormLayout(self.fields)
         form.setContentsMargins(0, 0, 0, 0)
+        self.recruitment_cities_button = QPushButton(self.fields)
+        self.recruitment_cities_button.setToolTip("仅在勾选的站点揽客。清空后，本次货运跳过揽客。")
+        self.recruitment_cities_button.clicked.connect(self._edit_recruitment_cities)
+        form.addRow("揽客站点", self.recruitment_cities_button)
+
         self.max_flyers = QSpinBox(self.fields)
         self.max_flyers.setSuffix(" 张")
         self.max_flyers.setToolTip("整趟累计用量上限。每站按最大用量招募，超出剩余额度就跳过。0 张表示本趟跳过揽客。")
@@ -69,6 +81,28 @@ class FreightPassengerPanel(QWidget):
         if not self._restoring:
             self.changed.emit()
 
+    def _set_recruitment_cities(self, city_ids: list[str] | None) -> None:
+        self._recruitment_city_ids = None if city_ids is None else list(city_ids)
+        total = len(self._eligible_recruitment_city_ids)
+        count = total if city_ids is None else len(self._eligible_recruitment_city_ids.intersection(city_ids))
+        text = f"全部 {total} 站" if count == total else f"已选 {count} / {total} 站"
+        self.recruitment_cities_button.setText(text)
+
+    def _edit_recruitment_cities(self) -> None:
+        eligible = self._eligible_recruitment_city_ids
+        current = set(eligible) if self._recruitment_city_ids is None else eligible.intersection(self._recruitment_city_ids)
+        dialog = FreightCityDialog(
+            self, current, city_options=self._recruitment_city_options,
+            title="选择揽客站点", selection_hint="仅在所选站点揽客",
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted and self.recruitment_cities_button.isEnabled():
+            selected = dialog.selected_city_ids()
+            if selected != current:
+                ordered = [city_id for city_id, _ in self._recruitment_city_options if city_id in selected]
+                self._set_recruitment_cities(None if selected == eligible else ordered)
+                self._changed()
+        dialog.deleteLater()
+
     def set_available(self, available: bool, *, busy: bool = False):
         self._available = available
         self.enabled.setEnabled(available and not busy)
@@ -80,6 +114,7 @@ class FreightPassengerPanel(QWidget):
         self._restoring = True
         try:
             self.enabled.setChecked(bool(enabled))
+            self._set_recruitment_cities(values["recruitment_city_ids"])
             self.max_flyers.setValue(values["max_flyers"])
             self.min_trip_revenue.setValue(values["min_trip_revenue"])
             self.seat_level.setValue(values["seat_level"])
@@ -88,8 +123,10 @@ class FreightPassengerPanel(QWidget):
             self._restoring = False
         self._sync_fields()
 
-    def collect_options(self) -> dict[str, int]:
+    def collect_options(self) -> dict[str, int | list[str] | None]:
+        city_ids = self._recruitment_city_ids
         return {
+            "recruitment_city_ids": None if city_ids is None else list(city_ids),
             "max_flyers": self.max_flyers.value(),
             "min_trip_revenue": self.min_trip_revenue.value(),
             "seat_level": self.seat_level.value(),

@@ -28,10 +28,13 @@ def test_freight_keeps_attached_passenger_inputs_and_shared_assets():
         options = inputs["passenger_options"]["properties"]
         assert {key: schema["default"] for key, schema in options.items()} == {
             "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
+            "recruitment_city_ids": None,
         }
         assert options["seat_level"]["min"] == 1
         assert options["seat_level"]["max"] == 5
         assert options["furniture_bonus_bps"]["min"] == 0
+        assert options["recruitment_city_ids"]["type"] == "list"
+        assert options["recruitment_city_ids"]["nullable"] is True
     for path in ("data/meta/passenger_commerce_model.json",
                  "data/meta/passenger_destination_templates.json",
                  "templates/passenger/settlement/revenue.png"):

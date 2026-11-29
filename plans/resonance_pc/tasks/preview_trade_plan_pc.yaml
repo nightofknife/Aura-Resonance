@@ -329,6 +329,17 @@ preview_trade_plan_pc:
             default: 0
             required: false
             description: 估算使用的家具收益加成，100 为 1%。
+          recruitment_city_ids:
+            name: recruitment_city_ids
+            type: list
+            nullable: true
+            default: null
+            required: false
+            description: 允许揽客的站点 ID。省略或 null 允许全部支持站点，空列表跳过揽客。
+            item:
+              name: city_id
+              type: string
+              required: true
   steps:
     run:
       action: resonance_pc.preview_trade_plan_flow

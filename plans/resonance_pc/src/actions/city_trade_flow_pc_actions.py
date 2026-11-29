@@ -121,7 +121,7 @@ class CityTradeFlowError(RuntimeError):
 
 
 def _attached_passenger_settings(enabled: bool, options: Optional[Dict[str, Any]],
-                               trade_mode: str) -> Optional[Dict[str, int]]:
+                                 trade_mode: str) -> Optional[Dict[str, Any]]:
     if type(enabled) is not bool:
         raise ValueError("auto_passenger must be a boolean")
     if not enabled:
@@ -3906,6 +3906,7 @@ async def resonance_pc_auto_cycle_trade_flow(
 
         observed_options = {
             "seat_capacity": passenger_startup["seat_capacity"],
+            "recruitment_city_ids": passenger_settings["recruitment_city_ids"],
             "seat_level": passenger_settings["seat_level"],
             "furniture_bonus_bps": passenger_settings["furniture_bonus_bps"],
             "transport_level": passenger_startup["transport_level"],

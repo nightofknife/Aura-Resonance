@@ -132,7 +132,8 @@ def test_live_settings_feed_the_passenger_model(attached, monkeypatch):
         return plan_passengers(route, options, **kwargs)
 
     monkeypatch.setattr(passenger, "build_passenger_plan", plan)
-    settings = {"max_flyers": 70, "min_trip_revenue": 100, "seat_level": 3, "furniture_bonus_bps": 1250}
+    settings = {"max_flyers": 70, "min_trip_revenue": 100, "seat_level": 3, "furniture_bonus_bps": 1250,
+                "recruitment_city_ids": ["15"]}
     result = run_attached(passenger_options=settings)
 
     assert result["success"] is True
@@ -141,6 +142,7 @@ def test_live_settings_feed_the_passenger_model(attached, monkeypatch):
     assert options_seen
     assert all(option["seat_level"] == 3 and option["furniture_bonus_bps"] == 1250
                and option["seat_capacity"] == 42 and option["cleanliness_bps"] == 8750
+               and option["recruitment_city_ids"] == ["15"]
                for option in options_seen)
 
 
@@ -183,7 +185,8 @@ def test_offline_preview_reports_live_cabin_data_is_required(attached, monkeypat
     operations, _ = attached
     monkeypatch.setattr(trade, "read_passenger_startup",
                         lambda *args, **kwargs: pytest.fail("Offline preview cannot use live game input"))
-    settings = {"max_flyers": 150, "min_trip_revenue": 5000, "seat_level": 4, "furniture_bonus_bps": 1000}
+    settings = {"max_flyers": 150, "min_trip_revenue": 5000, "seat_level": 4, "furniture_bonus_bps": 1000,
+                "recruitment_city_ids": ["11"]}
 
     result = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(
         start_city_id="15", auto_passenger=True, passenger_options=settings,
@@ -241,6 +244,27 @@ def test_initial_inventory_is_read_even_if_start_city_cannot_recruit(attached, m
     assert operations.count("passenger_startup") == 1
     assert operations.index("passenger_startup") < operations.index("travel:0") < operations.index("recruit:岚心城")
     assert operations.index("travel:1") < operations.index("passenger_settle") < operations.index("final_sale")
+
+
+@pytest.mark.parametrize("cities,recruitment", [
+    (None, ["recruit:海角城"]),
+    (["11"], ["recruit:岚心城"]),
+    ([], []),
+])
+def test_saved_recruitment_cities_filter_origins_without_changing_freight(attached, cities, recruitment):
+    operations, _ = attached
+
+    result = run_attached(passenger_options={"max_flyers": 70, "recruitment_city_ids": cities})
+
+    assert result["success"] is True
+    assert result["route"] == routes()
+    assert result["passenger_options"]["recruitment_city_ids"] == cities
+    assert [operation for operation in operations if operation.startswith("recruit:")] == recruitment
+    if cities == ["11"]:
+        assert operations.index("travel:0") < operations.index("recruit:岚心城") < operations.index("travel:1")
+    if cities == []:
+        assert result["passenger"]["flyers_used"] == 0
+    assert "final_sale" in operations
 
 
 def test_settlement_precedes_arrival_investment(attached, monkeypatch):
@@ -319,6 +343,7 @@ def test_ineligible_passenger_batches_are_not_recruited(attached, settings, reas
 @pytest.mark.parametrize("options", [
     {"seat_capacity": 64}, {"max_flyers": True}, {"min_trip_revenue": -1},
     {"seat_level": 6}, {"furniture_bonus_bps": 1.5},
+    {"recruitment_city_ids": "11"}, {"recruitment_city_ids": [11]},
 ])
 def test_invalid_options_rejected_before_game(harness, options):
     operations, _ = harness

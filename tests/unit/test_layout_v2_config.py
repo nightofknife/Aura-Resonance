@@ -1,5 +1,6 @@
 """Layout-v2 preferences start fresh and never import earlier GUI settings."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -109,5 +110,27 @@ def test_retired_passenger_settings_remain_inert_and_do_not_replace_freight_opti
     assert freight_inputs["auto_passenger"] is True
     assert freight_inputs["passenger_options"] == {
         "max_flyers": 100, "min_trip_revenue": 0, "seat_level": 4, "furniture_bonus_bps": 250,
+        "recruitment_city_ids": None,
     }
     assert not hasattr(reopened, "load_passenger_inputs")
+
+
+@pytest.mark.parametrize("cities", [None, ["11", "15"], []])
+def test_old_freight_config_keeps_recruitment_cities_on_migration(tmp_path, cities):
+    repository = ResonanceConfigRepository(base_path=tmp_path)
+    repository.set_value(config_repository.TRADE_INPUTS_KEY, json.dumps({
+        "auto_passenger": True,
+        "passenger_options": {"flyer_target": 90, "seat_capacity": 64, "recruitment_city_ids": cities},
+    }))
+    expected = {
+        "max_flyers": 90, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
+        "recruitment_city_ids": cities,
+    }
+
+    migrated = repository.load_trade_inputs()
+
+    assert migrated["passenger_options"] == expected
+    assert repository.load_trade_preview_inputs()["passenger_options"] == expected
+    repository.save_trade_inputs(migrated)
+    reopened = ResonanceConfigRepository(base_path=tmp_path)
+    assert reopened.load_trade_inputs()["passenger_options"] == expected

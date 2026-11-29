@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QFormLayout
+from PySide6.QtWidgets import QApplication, QDialog, QFormLayout
 
 from packages.resonance_gui.config_repository import (
     TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY, ResonanceConfigRepository,
@@ -20,6 +20,8 @@ from packages.resonance_gui.logic import (
     freight_passenger_summary_text, trade_result_summary,
     extract_freight_passenger_cleanup_evidence,
 )
+from packages.resonance_gui.trade_catalog import load_passenger_recruitment_city_options
+from packages.resonance_gui.widgets.freight_city_dialog import FreightCityDialog
 from packages.resonance_gui.widgets.trade_page import TradePage
 from tests.unit.test_workflow_recovery_refresh import window
 
@@ -42,7 +44,7 @@ def event(sequence, stage, state="completed", **kwargs):
     }}
 
 
-def test_only_four_passenger_inputs_and_draft_round_trip(page):
+def test_passenger_inputs_and_draft_round_trip(page):
     panel = page.passenger_panel
     assert not page.auto_passenger.isChecked()
     assert page.collect_task_inputs()["auto_passenger"] is False
@@ -50,18 +52,22 @@ def test_only_four_passenger_inputs_and_draft_round_trip(page):
     assert not page._form_error()
     assert panel.collect_options() == {
         "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
+        "recruitment_city_ids": None,
     }
     form = panel.fields.layout()
     assert [form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
             for row in range(form.rowCount())] == [
-        "本次传单用量上限", "单次客运收益下限", "硬座等级", "家具收益加成",
+        "揽客站点", "本次传单用量上限", "单次客运收益下限", "硬座等级", "家具收益加成",
     ]
 
     panel.max_flyers.setValue(91)
     panel.min_trip_revenue.setValue(21000)
     panel.seat_level.setValue(3)
     panel.furniture_bonus_bps.setValue(5.25)
-    expected = {"max_flyers": 91, "min_trip_revenue": 21000, "seat_level": 3, "furniture_bonus_bps": 525}
+    expected = {
+        "max_flyers": 91, "min_trip_revenue": 21000, "seat_level": 3, "furniture_bonus_bps": 525,
+        "recruitment_city_ids": None,
+    }
     assert page.collect_task_inputs()["passenger_options"] == expected
     page.save_ui_state()
     draft = page._settings.load_trade_inputs()
@@ -76,9 +82,9 @@ def test_only_four_passenger_inputs_and_draft_round_trip(page):
 
 
 def test_fixed_mode_disables_attached_without_erasing_free_draft(page):
-    page.passenger_panel.max_flyers.setValue(128)
-    page.passenger_panel.seat_level.setValue(4)
-    page.auto_passenger.setChecked(True)
+    page.passenger_panel.set_options(True, {
+        "max_flyers": 128, "seat_level": 4, "recruitment_city_ids": ["11"],
+    })
     page.mode_buttons["fixed"].setChecked(True)
     page.add_route_city("1")
     page.add_route_city("2")
@@ -93,13 +99,14 @@ def test_fixed_mode_disables_attached_without_erasing_free_draft(page):
     assert page.collect_task_inputs()["auto_passenger"] is True
     assert page.passenger_panel.max_flyers.value() == 128
     assert page.passenger_panel.seat_level.value() == 4
+    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == ["11"]
     with pytest.raises(ValueError, match="固定线路"):
         normalize_trade_task_inputs({"trade_mode": "fixed", "auto_passenger": True,
                                     "passenger_options": {"max_flyers": 128}})
 
 
-@pytest.mark.parametrize("old_limit", [0, 91])
-def test_legacy_settings_migrate_limits_and_keep_manual_estimates(tmp_path, old_limit):
+@pytest.mark.parametrize("old_limit, city_ids", [(0, None), (91, ["11"]), (91, [])])
+def test_legacy_settings_migrate_limits_and_keep_manual_inputs(tmp_path, old_limit, city_ids):
     store = QSettings(str(tmp_path / "legacy.ini"), QSettings.IniFormat)
     settings = ResonanceConfigRepository(store)
     legacy = {
@@ -107,7 +114,7 @@ def test_legacy_settings_migrate_limits_and_keep_manual_estimates(tmp_path, old_
         "passenger_options": {
             "flyer_target": old_limit,
             "seat_capacity": 64,
-            "recruitment_city_ids": ["11"],
+            "recruitment_city_ids": city_ids,
             "transport_level": 29,
             "scores": {"comfort": 5943},
             "seat_level": 2,
@@ -117,7 +124,10 @@ def test_legacy_settings_migrate_limits_and_keep_manual_estimates(tmp_path, old_
     for key in (TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY):
         store.setValue(key, json.dumps(legacy))
 
-    expected = {"max_flyers": old_limit, "min_trip_revenue": 0, "seat_level": 2, "furniture_bonus_bps": 275}
+    expected = {
+        "max_flyers": old_limit, "min_trip_revenue": 0, "seat_level": 2, "furniture_bonus_bps": 275,
+        "recruitment_city_ids": city_ids,
+    }
     for inputs in (settings.load_trade_inputs(), settings.load_trade_preview_inputs()):
         assert inputs["auto_passenger"] is True
         assert inputs["passenger_options"] == expected
@@ -127,13 +137,62 @@ def test_legacy_settings_migrate_limits_and_keep_manual_estimates(tmp_path, old_
         assert json.loads(store.value(key))["passenger_options"] == expected
 
 
+def test_recruitment_city_dialog_persists_edits_without_changing_freight_cities(page, monkeypatch):
+    panel = page.passenger_panel
+    page.auto_passenger.setChecked(True)
+    freight_cities = page.selected_city_ids()
+
+    def choose_cape_city(dialog):
+        assert dialog.selected_city_ids() == dialog.city_buttons.keys()
+        assert "17" not in dialog.city_buttons
+        assert "7" in dialog.city_buttons
+        dialog._set_all(False)
+        dialog.city_buttons["11"].setChecked(True)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(FreightCityDialog, "exec", choose_cape_city)
+    panel.recruitment_cities_button.click()
+    page.save_ui_state()
+    page.set_inputs(page._settings.load_trade_inputs())
+    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == ["11"]
+
+    def clear_selection(dialog):
+        assert dialog.selected_city_ids() == {"11"}
+        dialog._set_all(False)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(FreightCityDialog, "exec", clear_selection)
+    panel.recruitment_cities_button.click()
+    page.save_ui_state()
+    page.set_inputs(page._settings.load_trade_inputs())
+    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == []
+    assert page.selected_city_ids() == freight_cities
+
+
+def test_restoring_explicit_all_stations_keeps_the_list(page, monkeypatch):
+    panel = page.passenger_panel
+    saved = [city_id for city_id, _ in load_passenger_recruitment_city_options()]
+    panel.set_options(True, {"recruitment_city_ids": saved})
+
+    def leave_selection_unchanged(dialog):
+        assert dialog.selected_city_ids() == set(saved)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(FreightCityDialog, "exec", leave_selection_unchanged)
+    panel.recruitment_cities_button.click()
+    assert panel.collect_options()["recruitment_city_ids"] == saved
+
+
 def test_preview_keeps_attachment_inputs_independent_of_normal_freight(tmp_path):
     app = QApplication.instance() or QApplication([])
     settings = ResonanceConfigRepository(QSettings(str(tmp_path / "preview.ini"), QSettings.IniFormat))
     assert settings.load_trade_inputs()["auto_passenger"] is False
     widget = TradePage(settings, preview_mode=True)
     try:
-        expected = {"max_flyers": 100, "min_trip_revenue": 25000, "seat_level": 3, "furniture_bonus_bps": 125}
+        expected = {
+            "max_flyers": 100, "min_trip_revenue": 25000, "seat_level": 3, "furniture_bonus_bps": 125,
+            "recruitment_city_ids": ["11"],
+        }
         widget.passenger_panel.set_options(True, expected)
         widget.start_city.setCurrentIndex(widget.start_city.findData("1"))
         snapshot = widget.collect_task_inputs(preview=True)
@@ -145,6 +204,7 @@ def test_preview_keeps_attachment_inputs_independent_of_normal_freight(tmp_path)
         assert settings.load_trade_inputs()["auto_passenger"] is False
         assert settings.load_trade_inputs()["passenger_options"] == {
             "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
+            "recruitment_city_ids": None,
         }
     finally:
         widget.close()
@@ -153,7 +213,10 @@ def test_preview_keeps_attachment_inputs_independent_of_normal_freight(tmp_path)
 
 def test_workflow_keeps_attached_passenger_on_freight_without_budget_reallocation(window, monkeypatch):
     panel = window.trade_page.passenger_panel
-    expected = {"max_flyers": 100, "min_trip_revenue": 25000, "seat_level": 3, "furniture_bonus_bps": 125}
+    expected = {
+        "max_flyers": 100, "min_trip_revenue": 25000, "seat_level": 3, "furniture_bonus_bps": 125,
+        "recruitment_city_ids": ["11"],
+    }
     panel.set_options(True, expected)
     window.trade_page.fatigue_budget.setValue(701)
     for key, check in window.workflow_page._task_checks.items():

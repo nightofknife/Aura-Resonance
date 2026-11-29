@@ -12,7 +12,8 @@
     "max_flyers": 100,
     "min_trip_revenue": 20000,
     "seat_level": 5,
-    "furniture_bonus_bps": 0
+    "furniture_bonus_bps": 0,
+    "recruitment_city_ids": ["11"]
   }
 }
 ```
@@ -20,6 +21,8 @@
 `max_flyers` 是整趟货运累计使用的传单上限，填 0 时本趟使用 0 张。
 `min_trip_revenue` 是单批乘客到站结算的预计总收益下限，等于下限可以采用。
 硬座等级默认 5 级，家具收益加成默认 0%。两项均可手动填写，界面使用百分比，内部使用万分比（100 为 1%）。
+`recruitment_city_ids` 限定可揽客的起点站。省略或填 `null` 使用所有支持揽客的站点，`[]` 跳过揽客。
+旧配置中的站点选择会随其他客运设置恢复。
 离线试算显示货运路线，附加客运估算在读取实时数据后生成。
 
 ## 启动识别

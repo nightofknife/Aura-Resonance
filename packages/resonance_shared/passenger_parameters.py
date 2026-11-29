@@ -30,6 +30,7 @@ DEFAULT_PASSENGER_SETTINGS = {
     "min_trip_revenue": 0,
     "seat_level": DEFAULT_PASSENGER_OPTIONS["seat_level"],
     "furniture_bonus_bps": DEFAULT_PASSENGER_OPTIONS["furniture_bonus_bps"],
+    "recruitment_city_ids": None,
 }
 
 
@@ -40,7 +41,15 @@ def _integer(value: Any, name: str, minimum: int, maximum: int | None = None) ->
     return value
 
 
-def normalize_passenger_settings(options: Any, *, migrate_legacy: bool = False) -> dict[str, int]:
+def _recruitment_cities(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(not isinstance(city, str) or not city.strip() for city in value):
+        raise ValueError("passenger recruitment_city_ids must be a list of nonempty city IDs")
+    return list(dict.fromkeys(city.strip() for city in value))
+
+
+def normalize_passenger_settings(options: Any, *, migrate_legacy: bool = False) -> dict[str, Any]:
     """Read the user-managed freight passenger settings and migrate saved input when requested."""
     if options is None:
         options = {}
@@ -67,6 +76,7 @@ def normalize_passenger_settings(options: Any, *, migrate_legacy: bool = False) 
             options.get("furniture_bonus_bps", DEFAULT_PASSENGER_SETTINGS["furniture_bonus_bps"]),
             "furniture_bonus_bps", 0,
         ),
+        "recruitment_city_ids": _recruitment_cities(options.get("recruitment_city_ids")),
     }
 
 
@@ -88,13 +98,7 @@ def normalize_passenger_options(options: Any, *, enabled: bool = True) -> dict[s
     else:
         _integer(capacity, "seat_capacity", 1)
     _integer(result["flyer_target"], "flyer_target", 0)
-    cities = result["recruitment_city_ids"]
-    if cities is not None:
-        if not isinstance(cities, list) or any(
-            not isinstance(city, str) or not city.strip() for city in cities
-        ):
-            raise ValueError("passenger recruitment_city_ids must be a list of nonempty city IDs")
-        result["recruitment_city_ids"] = list(dict.fromkeys(city.strip() for city in cities))
+    result["recruitment_city_ids"] = _recruitment_cities(result["recruitment_city_ids"])
     _integer(result["transport_level"], "transport_level", 1, 100)
     _integer(result["seat_level"], "seat_level", 1, 5)
     _integer(result["furniture_bonus_bps"], "furniture_bonus_bps", 0)
