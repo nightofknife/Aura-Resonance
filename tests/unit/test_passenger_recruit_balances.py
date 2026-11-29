@@ -359,3 +359,134 @@ def test_settlement_closed_and_main_confirmed_does_not_read_income_or_city_label
     assert result['revenue_reading_enabled'] is False
     assert result['ticket_revenue'] is result['extra_revenue'] is result['total_revenue'] is None
     assert result['ocr_items'] == []
+
+
+@pytest.fixture
+def quote_rig(recruit_rig, monkeypatch):
+    rig = recruit_rig
+    now, captures, markers = 0.0, [], []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def capture(*, rect):
+        captures.append(rect)
+        return NS(success=True, image=np.zeros((rect[3], rect[2], 3), dtype=np.uint8))
+
+    def match(app, vision, template, region, *, frame=None):
+        if frame is not None:
+            markers.append(template)
+            assert frame["region"] == tuple(region)
+            assert frame["image"].shape == (region[3], region[2], 3)
+        return {"found": True, "center": [700, 500]}
+
+    def recognize(image, *, recognition_only, use_textline_orientation):
+        assert image.shape == (66, 244, 3)
+        assert recognition_only is True and use_textline_orientation is False
+        text = rig.quote_reads[min(rig.quote_index, len(rig.quote_reads) - 1)]
+        rig.quote_index += 1
+        return NS(text=text, confidence=.99, found=bool(text), debug_info={})
+
+    monkeypatch.setattr(p, "time", NS(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(p, "_match_template", match)
+    rig.quote_reads = ["200/205", "200/205"]
+    rig.quote_index = 0
+    rig.quote_markers = markers
+    rig.quote_captures = captures
+    app = NS(capture=capture, click=lambda *, x, y: rig.clicks.append(("confirm", x, y)))
+    ocr = NS(recognize_text=recognize)
+    rig.run = lambda **kwargs: p._recruit_passengers_by_flyer(
+        "C", app=app, ocr=ocr, vision=object(), known_flyers_before=205,
+        read_passenger_count=False, **kwargs,
+    )
+    return rig
+
+
+def test_confirm_waits_for_two_matching_maximum_reads_and_records_net_debit(quote_rig):
+    quote_rig.quote_reads = ["190/205", "200/205", "190/205", "200/205", "200/205"]
+    checks = []
+
+    def quote_guard(maximum):
+        assert quote_rig.clicks[-1] == p._AMOUNT_MAX_TEMPLATE
+        assert maximum == 200
+        checks.append("guard")
+        return True
+
+    def before_submit():
+        assert quote_rig.clicks[-1] == p._AMOUNT_MAX_TEMPLATE
+        checks.append("submit")
+
+    result = quote_rig.run(max_flyers=200, quote_guard=quote_guard,
+                           submission_observer=before_submit)
+
+    assert checks == ["guard", "submit"]
+    assert quote_rig.clicks[-2:] == [p._AMOUNT_MAX_TEMPLATE, ("confirm", 700, 500)]
+    assert quote_rig.clicks.count(p._AMOUNT_MAX_TEMPLATE) == 1
+    assert quote_rig.quote_index == len(quote_rig.quote_captures) == 5
+    assert quote_rig.quote_markers == [p._AMOUNT_MAX_TEMPLATE, p._AMOUNT_CONFIRM_TEMPLATE] * 5
+    assert result["quoted_max_flyers"] == 200 and result["quoted_flyer_stock"] == 205
+    assert (result["flyers_before"], result["flyers_remaining"], result["flyers_used"]) == (205, 70, 135)
+
+
+@pytest.mark.parametrize(("label", "cap", "revenue_ok", "code", "guard_calls"), [
+    ("200/205", 199, True, "passenger_max_flyers_exceeded", []),
+    ("200/205", 200, False, "passenger_revenue_below_minimum", [200]),
+    ("190/195", 200, True, "passenger_max_flyers_unreadable", []),
+    ("190/205", 200, True, "passenger_max_flyers_unreadable", []),
+])
+def test_rejected_maximum_preserves_unsubmitted_amount_prompt(
+        quote_rig, label, cap, revenue_ok, code, guard_calls):
+    quote_rig.quote_reads = [label]
+    checked = []
+
+    def quote_guard(maximum):
+        checked.append(maximum)
+        return revenue_ok
+
+    with pytest.raises(p.PassengerPcError) as caught:
+        quote_rig.run(max_flyers=cap, quote_guard=quote_guard,
+                      submission_observer=lambda: pytest.fail("rejected maximum submitted"))
+
+    assert caught.value.code == code
+    receipt = caught.value.detail["recruitment"]
+    assert receipt["submission_state"] == "not_submitted"
+    assert receipt["page_state"] == "amount_prompt" and receipt["flyers_used"] is None
+    assert checked == guard_calls
+    assert quote_rig.clicks[-1] == p._AMOUNT_MAX_TEMPLATE
+    assert quote_rig.captures == 0
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_amount_cancel_must_be_observed_closed_before_checking_main(monkeypatch, closed):
+    sequence = []
+
+    def click_cancel(app, vision, template, region, **kwargs):
+        sequence.append(template)
+        return {"found": True}
+
+    def wait_closed(app, vision, template, region, **kwargs):
+        assert template == p._AMOUNT_MAX_TEMPLATE
+        sequence.append("closure")
+        return {"absent": closed}
+
+    def main(*args, **kwargs):
+        sequence.append("main")
+        return {"confirmed": True}
+
+    monkeypatch.setattr(p, "_wait_template", lambda *args, **kwargs: {"found": True})
+    monkeypatch.setattr(p, "_match_template", lambda *args, **kwargs: {"found": True})
+    monkeypatch.setattr(p, "_click_template_required", click_cancel)
+    monkeypatch.setattr(p, "_wait_template_absent", wait_closed)
+    monkeypatch.setattr(p, "_wait_main_stable", main)
+    app = NS(click=lambda **kwargs: pytest.fail("unexpected direct click"))
+
+    if closed:
+        result = p._return_recruitment_pages_to_main(app, object(), amount_prompt_open=True)
+        assert result["page_state"] == "city_main"
+        assert [entry["source"] for entry in result["attempts"]] == ["amount_prompt"]
+        assert sequence == [p._AMOUNT_CANCEL_TEMPLATE, "closure", "main"]
+    else:
+        with pytest.raises(p.PassengerPcError, match="passenger_amount_cancel_unconfirmed"):
+            p._return_recruitment_pages_to_main(app, object(), amount_prompt_open=True)
+        assert sequence == [p._AMOUNT_CANCEL_TEMPLATE, "closure"]

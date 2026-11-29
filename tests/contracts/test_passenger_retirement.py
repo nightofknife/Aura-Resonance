@@ -23,8 +23,15 @@ def test_retired_passenger_tasks_and_actions_are_not_discoverable():
 def test_freight_keeps_attached_passenger_inputs_and_shared_assets():
     for name in ("auto_cycle_trade_pc", "preview_trade_plan_pc"):
         task = yaml.safe_load((ROOT / "tasks" / f"{name}.yaml").read_text(encoding="utf-8"))[name]
-        inputs = {row["name"] for row in task["meta"]["inputs"]}
-        assert {"auto_passenger", "passenger_options"} <= inputs
+        inputs = {row["name"]: row for row in task["meta"]["inputs"]}
+        assert inputs["auto_passenger"]["default"] is False
+        options = inputs["passenger_options"]["properties"]
+        assert {key: schema["default"] for key, schema in options.items()} == {
+            "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
+        }
+        assert options["seat_level"]["min"] == 1
+        assert options["seat_level"]["max"] == 5
+        assert options["furniture_bonus_bps"]["min"] == 0
     for path in ("data/meta/passenger_commerce_model.json",
                  "data/meta/passenger_destination_templates.json",
                  "templates/passenger/settlement/revenue.png"):

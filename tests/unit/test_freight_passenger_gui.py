@@ -1,6 +1,7 @@
 """Attached passenger UI persists drafts and leaves freight dispatch independent."""
 from __future__ import annotations
 
+import json
 import os
 from copy import deepcopy
 
@@ -8,9 +9,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QFormLayout
 
-from packages.resonance_gui.config_repository import ResonanceConfigRepository
+from packages.resonance_gui.config_repository import (
+    TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY, ResonanceConfigRepository,
+)
 from packages.resonance_gui.logic import (
     PC_GAME_NAME, TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA, normalize_trade_task_inputs,
     reduce_trade_progress, reduce_workflow_freight_progress,
@@ -18,7 +21,6 @@ from packages.resonance_gui.logic import (
     extract_freight_passenger_cleanup_evidence,
 )
 from packages.resonance_gui.widgets.trade_page import TradePage
-from packages.resonance_gui.widgets.freight_city_dialog import FreightCityDialog
 from tests.unit.test_workflow_recovery_refresh import window
 
 
@@ -40,32 +42,42 @@ def event(sequence, stage, state="completed", **kwargs):
     }}
 
 
-def test_seat_is_required_only_when_enabled_and_draft_survives(page):
+def test_only_four_passenger_inputs_and_draft_round_trip(page):
+    panel = page.passenger_panel
     assert not page.auto_passenger.isChecked()
-    assert page.passenger_panel.seat_capacity.value() == 0
     assert page.collect_task_inputs()["auto_passenger"] is False
     page.auto_passenger.setChecked(True)
-    assert "座位" in page._form_error()
-    with pytest.raises(ValueError, match="座位"):
-        page.collect_task_inputs()
+    assert not page._form_error()
+    assert panel.collect_options() == {
+        "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
+    }
+    form = panel.fields.layout()
+    assert [form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
+            for row in range(form.rowCount())] == [
+        "本次传单用量上限", "单次客运收益下限", "硬座等级", "家具收益加成",
+    ]
+
+    panel.max_flyers.setValue(91)
+    panel.min_trip_revenue.setValue(21000)
+    panel.seat_level.setValue(3)
+    panel.furniture_bonus_bps.setValue(5.25)
+    expected = {"max_flyers": 91, "min_trip_revenue": 21000, "seat_level": 3, "furniture_bonus_bps": 525}
+    assert page.collect_task_inputs()["passenger_options"] == expected
     page.save_ui_state()
     draft = page._settings.load_trade_inputs()
     assert draft["auto_passenger"] is True
-    assert draft["passenger_options"]["seat_capacity"] is None
-    page.passenger_panel.seat_capacity.setValue(64)
-    page.passenger_panel.flyer_target.setValue(91)
-    page.passenger_panel.furniture_bonus_bps.setValue(5.0)
-    snapshot = page.collect_task_inputs()
-    assert snapshot["passenger_options"]["seat_capacity"] == 64
-    assert snapshot["passenger_options"]["flyer_target"] == 91
-    assert snapshot["passenger_options"]["furniture_bonus_bps"] == 500
-    page.save_ui_state()
-    page.set_inputs(page._settings.load_trade_inputs())
-    assert page.collect_task_inputs()["passenger_options"] == snapshot["passenger_options"]
+    assert draft["passenger_options"] == expected
+    panel.seat_level.setValue(1)
+    panel.furniture_bonus_bps.setValue(0)
+    page.set_inputs(draft)
+    assert panel.seat_level.value() == 3
+    assert panel.furniture_bonus_bps.value() == pytest.approx(5.25)
+    assert page.collect_task_inputs()["passenger_options"] == expected
 
 
 def test_fixed_mode_disables_attached_without_erasing_free_draft(page):
-    page.passenger_panel.seat_capacity.setValue(128)
+    page.passenger_panel.max_flyers.setValue(128)
+    page.passenger_panel.seat_level.setValue(4)
     page.auto_passenger.setChecked(True)
     page.mode_buttons["fixed"].setChecked(True)
     page.add_route_city("1")
@@ -79,72 +91,70 @@ def test_fixed_mode_disables_attached_without_erasing_free_draft(page):
     page.mode_buttons["free"].setChecked(True)
     assert page.auto_passenger.isEnabled()
     assert page.collect_task_inputs()["auto_passenger"] is True
-    assert page.passenger_panel.seat_capacity.value() == 128
+    assert page.passenger_panel.max_flyers.value() == 128
+    assert page.passenger_panel.seat_level.value() == 4
     with pytest.raises(ValueError, match="固定线路"):
         normalize_trade_task_inputs({"trade_mode": "fixed", "auto_passenger": True,
-                                    "passenger_options": {"seat_capacity": 64}})
+                                    "passenger_options": {"max_flyers": 128}})
 
 
-def test_recruitment_city_dialog_defaults_to_native_stations_and_persists_subset(page, monkeypatch):
-    panel = page.passenger_panel
-    page.auto_passenger.setChecked(True)
-    panel.seat_capacity.setValue(64)
-    assert panel.collect_options()["recruitment_city_ids"] is None
-    freight_cities = page.selected_city_ids()
+@pytest.mark.parametrize("old_limit", [0, 91])
+def test_legacy_settings_migrate_limits_and_keep_manual_estimates(tmp_path, old_limit):
+    store = QSettings(str(tmp_path / "legacy.ini"), QSettings.IniFormat)
+    settings = ResonanceConfigRepository(store)
+    legacy = {
+        "auto_passenger": True,
+        "passenger_options": {
+            "flyer_target": old_limit,
+            "seat_capacity": 64,
+            "recruitment_city_ids": ["11"],
+            "transport_level": 29,
+            "scores": {"comfort": 5943},
+            "seat_level": 2,
+            "furniture_bonus_bps": 275,
+        },
+    }
+    for key in (TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY):
+        store.setValue(key, json.dumps(legacy))
 
-    def choose_cape_city(dialog):
-        assert dialog.selected_city_ids() == dialog.city_buttons.keys()
-        assert "17" not in dialog.city_buttons
-        assert "7" in dialog.city_buttons
-        dialog._set_all(False)
-        dialog.city_buttons["11"].setChecked(True)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(FreightCityDialog, "exec", choose_cape_city)
-    panel.recruitment_cities_button.click()
-    page.save_ui_state()
-    page.set_inputs(page._settings.load_trade_inputs())
-    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == ["11"]
-    assert page.selected_city_ids() == freight_cities
-
-    def clear_cities(dialog):
-        assert dialog.selected_city_ids() == {"11"}
-        dialog._set_all(False)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(FreightCityDialog, "exec", clear_cities)
-    panel.recruitment_cities_button.click()
-    page.save_ui_state()
-    page.set_inputs(page._settings.load_trade_inputs())
-    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == []
+    expected = {"max_flyers": old_limit, "min_trip_revenue": 0, "seat_level": 2, "furniture_bonus_bps": 275}
+    for inputs in (settings.load_trade_inputs(), settings.load_trade_preview_inputs()):
+        assert inputs["auto_passenger"] is True
+        assert inputs["passenger_options"] == expected
+    settings.save_trade_inputs(settings.load_trade_inputs())
+    settings.save_trade_preview_inputs(settings.load_trade_preview_inputs())
+    for key in (TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY):
+        assert json.loads(store.value(key))["passenger_options"] == expected
 
 
-def test_preview_contains_attachment_and_old_settings_default_off(tmp_path):
+def test_preview_keeps_attachment_inputs_independent_of_normal_freight(tmp_path):
     app = QApplication.instance() or QApplication([])
     settings = ResonanceConfigRepository(QSettings(str(tmp_path / "preview.ini"), QSettings.IniFormat))
     assert settings.load_trade_inputs()["auto_passenger"] is False
     widget = TradePage(settings, preview_mode=True)
     try:
-        widget.passenger_panel.seat_capacity.setValue(64)
-        widget.auto_passenger.setChecked(True)
-        widget.passenger_panel.set_options(True, {"seat_capacity": 64, "recruitment_city_ids": ["1"]})
+        expected = {"max_flyers": 100, "min_trip_revenue": 25000, "seat_level": 3, "furniture_bonus_bps": 125}
+        widget.passenger_panel.set_options(True, expected)
         widget.start_city.setCurrentIndex(widget.start_city.findData("1"))
         snapshot = widget.collect_task_inputs(preview=True)
         assert snapshot["auto_passenger"] is True
-        assert snapshot["passenger_options"]["seat_capacity"] == 64
-        assert snapshot["passenger_options"]["recruitment_city_ids"] == ["1"]
+        assert snapshot["passenger_options"] == expected
         assert "auto_trailer" not in snapshot
         widget.save_ui_state()
-        assert settings.load_trade_preview_inputs()["passenger_options"]["seat_capacity"] == 64
-        assert settings.load_trade_preview_inputs()["passenger_options"]["recruitment_city_ids"] == ["1"]
+        assert settings.load_trade_preview_inputs()["passenger_options"] == expected
+        assert settings.load_trade_inputs()["auto_passenger"] is False
+        assert settings.load_trade_inputs()["passenger_options"] == {
+            "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
+        }
     finally:
         widget.close()
         app.processEvents()
 
 
 def test_workflow_keeps_attached_passenger_on_freight_without_budget_reallocation(window, monkeypatch):
-    window.trade_page.passenger_panel.seat_capacity.setValue(64)
-    window.trade_page.auto_passenger.setChecked(True)
+    panel = window.trade_page.passenger_panel
+    expected = {"max_flyers": 100, "min_trip_revenue": 25000, "seat_level": 3, "furniture_bonus_bps": 125}
+    panel.set_options(True, expected)
     window.trade_page.fatigue_budget.setValue(701)
     for key, check in window.workflow_page._task_checks.items():
         check.setChecked(key == "trade")
@@ -153,10 +163,32 @@ def test_workflow_keeps_attached_passenger_on_freight_without_budget_reallocatio
     assert [row["dispatch"] for row in window._workflow_pending] == ["trade"]
     inputs = window._workflow_pending[0]["inputs"]
     assert inputs["fatigue_budget"] == 701 and inputs["auto_passenger"] is True
-    assert inputs["passenger_options"]["seat_capacity"] == 64
+    assert inputs["passenger_options"] == expected
     assert "passenger" not in window.workflow_page._task_checks
-    window.trade_page.passenger_panel.seat_capacity.setValue(128)
-    assert inputs["passenger_options"]["seat_capacity"] == 64
+    panel.seat_level.setValue(5)
+    panel.furniture_bonus_bps.setValue(0)
+    assert inputs["passenger_options"] == expected
+
+
+def test_passenger_startup_skip_and_preview_explain_current_status():
+    occupied = {
+        "enabled": True, "status": "skipped", "stop_reason": "cabin_occupied",
+        "startup": {"occupied_seats": 14, "seat_capacity": 64, "flyers_remaining": 455},
+    }
+    state = reduce_workflow_freight_progress(
+        None, event(1, "passenger_startup", "skipped", data={"passenger": occupied}),
+        expected_cid="attached",
+    )
+    assert state.state == "running"
+    assert state.summary["passenger"] == occupied
+    assert "本趟跳过附加客运" in state.preparation_detail
+    assert "14 / 64" in freight_passenger_summary_text(occupied)
+
+    preview = {"enabled": True, "status": "skipped", "stop_reason": "live_data_required",
+               "max_flyers": 100, "min_trip_revenue": 25000}
+    text = freight_passenger_summary_text(preview)
+    assert "正式运行时读取客舱和传单库存" in text
+    assert "本趟传单上限 100 张" in text and "单次收益下限 25,000" in text
 
 
 def test_progress_updates_attachment_without_replacing_freight_route_or_revision():
@@ -197,7 +229,7 @@ def test_summary_keeps_unknown_revenue_and_freight_profit_separate(page):
     summary = trade_result_summary({"status": "completed", "expected_profit": 1000, "passenger": passenger})
     assert summary["passenger"] == passenger
     text = freight_passenger_summary_text(passenger)
-    assert "未知" in text and "不补跑" in text
+    assert "未知" in text and "货运行程已结束" in text
     page._render_result(summary)
     assert page.result_values["expected_profit"].text() == "1,000"
     assert "500" in page.passenger_summary_label.text()

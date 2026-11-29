@@ -254,3 +254,59 @@ def test_native_catalog_is_self_contained_and_produces_a_bounded_plan():
     assert result["expected_revenue"] > 0
     assert all(t["expected_passengers"] <= 64 for t in result["trips"])
     assert source == before
+
+
+@pytest.mark.parametrize(("cap", "accepted"), [(449, False), (450, True)])
+def test_hard_cap_gates_gross_maximum_before_expected_refunds(simple_model, cap, accepted):
+    plan = planner.build_passenger_plan(
+        route("A", "B"), {"seat_capacity": 16}, inventory=455, max_flyers=cap,
+    )
+
+    if accepted:
+        assert len(plan["trips"]) == 1
+        assert plan["trips"][0]["maximum_flyers"] == 450
+        assert plan["expected_flyers_used"] == 10
+    else:
+        assert plan["trips"] == []
+        assert plan["expected_flyers_used"] == 0
+        assert plan["stop_reason"] == "passenger_max_flyers_exceeded"
+
+
+def test_revenue_floor_is_per_trip_and_accepts_an_exact_match(simple_model):
+    simple_model["raw_distances"]["A"]["C"] = 0
+    simple_model["raw_distances"]["B"]["C"] = 10000
+    source = route("A", "B", "C")
+    options = {"seat_capacity": 16, "seat_level": 5, "furniture_bonus_bps": 0}
+
+    at_floor = planner.build_passenger_plan(
+        source, options, inventory=20, max_flyers=20, min_trip_revenue=9600,
+    )
+    assert [(trip["from_city_id"], trip["to_city_id"]) for trip in at_floor["trips"]] == [("B", "C")]
+    assert at_floor["trips"][0]["expected_revenue"] == 9600
+
+    above_floor = planner.build_passenger_plan(
+        source, options, inventory=20, max_flyers=20, min_trip_revenue=9601,
+    )
+    assert above_floor["trips"] == []
+    assert above_floor["stop_reason"] == "passenger_revenue_below_minimum"
+
+
+def test_quote_reprices_with_selected_seats_and_furniture_bonus(simple_model):
+    simple_model["passengers"]["1"]["demand"] = {
+        "comfort": [{"common": 0, "most": 100, "out": -1, "pay": 100}],
+    }
+    options = normalize_passenger_options({
+        "seat_capacity": 32, "seat_level": 2, "furniture_bonus_bps": 2500,
+    })
+    plan = planner.build_passenger_plan(
+        route("A", "B"), options, inventory=50, max_flyers=50,
+    )
+    trip, = plan["trips"]
+    assert trip["expected_revenue"] == 8800
+
+    quote = planner.price_passenger_quote(trip, options, 10)
+    assert quote["maximum_flyers"] == 10
+    assert quote["expected_passengers"] == 16
+    assert quote["expected_ticket_revenue"] == 2400
+    assert quote["expected_extra_revenue"] == 2000
+    assert quote["expected_revenue"] == 4400

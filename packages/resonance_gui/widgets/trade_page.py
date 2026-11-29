@@ -1883,7 +1883,7 @@ class TradePage(QWidget):
         if not _draft and mode != "fixed" and required_end_city_ids == []:
             raise ValueError("请至少指定一个终点，或选择自动终点")
         passenger_enabled = self.auto_passenger.isChecked() and (mode == "free" or _draft)
-        passenger_options = self.passenger_panel.collect_options(validate=passenger_enabled and not _draft)
+        passenger_options = self.passenger_panel.collect_options()
         inputs = {
             "auto_passenger": passenger_enabled,
             "passenger_options": passenger_options,
@@ -2499,11 +2499,6 @@ class TradePage(QWidget):
         })
         if currency_error:
             return currency_error
-        if self.trade_mode() == "free" and self.auto_passenger.isChecked():
-            try:
-                self.passenger_panel.collect_options()
-            except ValueError as exc:
-                return str(exc)
         if not self.preview_mode and self.auto_trailer.isChecked():
             try:
                 self._trailer_count()

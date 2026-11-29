@@ -8,24 +8,40 @@ from typing import Any
 
 from packages.aura_core.observability.runtime_trace import tracked_to_thread
 from packages.resonance_shared.passenger_parameters import normalize_passenger_options, resolve_flyer_target
-from ._freight_passenger_planner import build_passenger_plan, can_recruit_from
+from ._freight_passenger_planner import build_passenger_plan, can_recruit_from, price_passenger_quote
 from .passenger_pc_actions import (
     PassengerPcError, _LOCAL_CANCEL_CHECK, _check_cancelled,
     _return_recruitment_pages_to_main, _read_flyer_inventory, _recruit_passengers_by_flyer,
     resonance_pc_enter_city_and_settle_passengers,
 )
 
+_RECRUITMENT_SKIP_CODES = frozenset({
+    "destination_not_found", "dispatch_location_not_found", "flyers_exhausted",
+    "passenger_max_flyers_exceeded", "passenger_max_flyers_unreadable",
+    "passenger_revenue_below_minimum",
+})
+
 
 class FreightPassengerSession:
-    def __init__(self, route, options, city_prestige=None, inventory=None, emit=None):
+    def __init__(self, route, options, city_prestige=None, inventory=None, emit=None, *,
+                 max_flyers: int | None = None, min_trip_revenue: int = 0):
         self.route = deepcopy(route)
         self.options = normalize_passenger_options(options)
-        self.target = resolve_flyer_target(self.options)
-        # A weekday boundary must never change the target during this run.
-        self.options["flyer_target"] = self.target
+        if max_flyers is not None and (type(max_flyers) is not int or max_flyers < 0):
+            raise ValueError("max_flyers must be a nonnegative integer")
+        if type(min_trip_revenue) is not int or min_trip_revenue < 0:
+            raise ValueError("min_trip_revenue must be a nonnegative integer")
+        self.max_flyers = max_flyers
+        self.min_trip_revenue = min_trip_revenue
+        self.target = resolve_flyer_target(self.options) if max_flyers is None else max_flyers
+        if max_flyers is None:
+            # A weekday boundary must never change a legacy target during this run.
+            self.options["flyer_target"] = self.target
         self.city_prestige = deepcopy(city_prestige)
         if inventory is not None and (type(inventory) is not int or inventory < 0):
             raise ValueError("passenger inventory must be a nonnegative observed integer")
+        if max_flyers is not None and inventory is None:
+            raise ValueError("a flyer cap requires an observed passenger inventory")
         self.inventory = inventory
         self.initial_inventory = inventory
         self.emit = emit
@@ -42,12 +58,18 @@ class FreightPassengerSession:
 
     def _plan(self, start_index, *, structural=False):
         inventory = (max(10, self.target) if structural and self.inventory is None else self.inventory)
+        remaining = max(self.target - self.flyers_used, 0)
         plan = build_passenger_plan(
             self.route, self.options, city_prestige=self.city_prestige, inventory=inventory,
-            target_remaining=max(self.target - self.flyers_used, 0), start_index=start_index,
+            target_remaining=remaining, start_index=start_index,
+            max_flyers=remaining if self.max_flyers is not None else None,
+            min_trip_revenue=self.min_trip_revenue,
         )
         self.plans.append(deepcopy(plan))
         return plan
+
+    def _allowance_reached_reason(self):
+        return "max_flyers_reached" if self.max_flyers is not None else "target_met"
 
     async def _emit(self, stage, state, city_index, **fields):
         if self.emit is not None:
@@ -101,10 +123,14 @@ class FreightPassengerSession:
     async def initialize(self, *, page_state, app, ocr, vision, ensure_main, index=0):
         if self.initialized:
             return {"page_state": page_state, "initialized": True}
-        if self.target <= 0 or not self.route or not self._plan(index, structural=True).get("trips"):
+        if (self.target == 0 or not self.route
+                or (self.max_flyers is None and not self._plan(index, structural=True).get("trips"))):
             self.initialized = True
-            self.stop_reason = ("target_met" if self.target <= 0 else "flyers_exhausted"
-                                if self.inventory is not None and self.inventory < 10 else "route_exhausted")
+            if self.target == 0:
+                self.stop_reason = self._allowance_reached_reason()
+            else:
+                self.stop_reason = ("flyers_exhausted" if self.inventory is not None and self.inventory < 10
+                                    else "route_exhausted")
             return {"page_state": page_state, "initialized": True}
         if self.inventory is None:
             city_id = str(self.route[index]["from_city_id"])
@@ -145,7 +171,7 @@ class FreightPassengerSession:
             if not initialized["initialized"]:
                 return await self._skip("passenger_recruit", index, page_state, "not_selected")
         if self.flyers_used >= self.target:
-            self.stop_reason = "target_met"
+            self.stop_reason = self._allowance_reached_reason()
             return await self._skip("passenger_recruit", index, page_state, self.stop_reason)
         if self.inventory is not None and self.inventory < 10:
             self.stop_reason = "flyers_exhausted"
@@ -154,7 +180,10 @@ class FreightPassengerSession:
         await self._emit("passenger_planning", "completed", index, plan=deepcopy(plan))
         trip = next((trip for trip in plan.get("trips", []) if trip["from_index"] == index), None)
         if trip is None:
-            return await self._skip("passenger_recruit", index, page_state, "not_selected")
+            reason = plan.get("stop_reason")
+            if reason not in _RECRUITMENT_SKIP_CODES or plan["trips"]:
+                reason = "not_selected"
+            return await self._skip("passenger_recruit", index, page_state, reason)
         page_state = await self._ensure_main(page_state, app, vision, ensure_main)
         batch = {"trip": deepcopy(trip), "status": "recruiting", "submission_state": "not_submitted",
                  "recruitment": None, "settlement": None, "flyers_used": None}
@@ -162,6 +191,13 @@ class FreightPassengerSession:
         await self._emit("passenger_recruit", "started", index, trip=deepcopy(trip))
         loop = asyncio.get_running_loop()
         submission_events = []
+        remaining_allowance = self.max_flyers - self.flyers_used if self.max_flyers is not None else None
+        quoted_trip = None
+
+        def quote_guard(quoted_flyers: int) -> bool:
+            nonlocal quoted_trip
+            quoted_trip = price_passenger_quote(trip, self.options, quoted_flyers)
+            return quoted_trip["expected_revenue"] >= self.min_trip_revenue
 
         async def flush_submission_events():
             if submission_events:
@@ -183,6 +219,8 @@ class FreightPassengerSession:
                 _recruit_passengers_by_flyer, trip["to_city"], app=app, ocr=ocr, vision=vision,
                 read_passenger_count=False, submission_observer=submitted,
                 known_flyers_before=self.inventory,
+                **({"max_flyers": remaining_allowance, "quote_guard": quote_guard}
+                   if remaining_allowance is not None else {}),
             )
             batch["recruitment"] = deepcopy(recruitment)
             before, after, used = (recruitment.get(key) for key in
@@ -193,17 +231,25 @@ class FreightPassengerSession:
                     or before - after != used or used <= 0):
                 raise PassengerPcError("passenger_recruitment_unconfirmed", "Recruitment consumption was not confirmed",
                                        {"recruitment": recruitment})
-            # Max dispatch is deliberate: the last batch may exceed the remaining target.
             self.inventory = after
             self.flyers_used += used
             batch.update(status="onboard", submission_state="result_confirmed", flyers_used=used)
+            if quoted_trip is not None:
+                batch["trip"] = quoted_trip
             self.loaded_destination = {"city_index": trip["to_index"], "city_id": trip.get("to_city_id"),
                                        "city_name": trip["to_city"], "state": "onboard"}
+            if quoted_trip is not None and used > quoted_trip["maximum_flyers"]:
+                raise PassengerPcError("passenger_flyer_limit_inconsistent",
+                                       "Confirmed consumption exceeded the selected maximum before submission",
+                                       {"flyers_used": used, "maximum_flyers": quoted_trip["maximum_flyers"],
+                                        "recruitment": recruitment})
             await flush_submission_events()
             await self._emit("passenger_recruit", "completed", index, recruitment=deepcopy(recruitment))
             return {"page_state": "city_main", "triggered": True, "recruitment": recruitment}
         except BaseException as exc:
             batch["error"] = self._error(exc)
+            if quoted_trip is not None:
+                batch["quoted_expected_revenue"] = quoted_trip["expected_revenue"]
             detail = getattr(exc, "detail", {}) or {}
             receipt = detail.get("recruitment") or detail.get("cancelled_operation_result")
             if isinstance(receipt, dict):
@@ -223,23 +269,29 @@ class FreightPassengerSession:
             submitted_unknown = batch["submission_state"] != "not_submitted"
             if submitted_unknown:
                 self.mark_failure(exc, city_index=index)
-            elif (isinstance(exc, PassengerPcError)
-                  and exc.code in {"destination_not_found", "dispatch_location_not_found", "flyers_exhausted"}):
+            elif isinstance(exc, PassengerPcError) and exc.code in _RECRUITMENT_SKIP_CODES:
                 # No consumption was submitted. Only resume after proving main again.
                 try:
-                    cleaned = await self._worker(_return_recruitment_pages_to_main, app, vision)
-                    if cleaned.get("success") is not True:
+                    amount_open = isinstance(receipt, dict) and receipt.get("page_state") == "amount_prompt"
+                    cleaned = await self._worker(
+                        _return_recruitment_pages_to_main, app, vision,
+                        **({"amount_prompt_open": True} if amount_open else {}),
+                    )
+                    if cleaned.get("success") is not True or cleaned.get("page_state") != "city_main":
                         raise PassengerPcError("passenger_main_not_restored", "Safe recruitment cleanup failed", cleaned)
                     page_state = "city_main"
                 except BaseException as cleanup_error:
                     self.mark_failure(cleanup_error, city_index=index)
                     raise
+                observed_before = receipt.get("flyers_before") if isinstance(receipt, dict) else None
+                if type(observed_before) is int and observed_before >= 0:
+                    self.inventory = observed_before
                 if exc.code == "flyers_exhausted":
-                    observed_before = receipt.get("flyers_before") if isinstance(receipt, dict) else None
-                    if type(observed_before) is int and observed_before >= 0:
-                        self.inventory = observed_before
                     self.stop_reason = "flyers_exhausted"
                 batch.update(status="skipped", reason=exc.code)
+                if self.max_flyers is not None:
+                    later_plan = self._plan(index + 1)
+                    await self._emit("passenger_planning", "completed", index, plan=deepcopy(later_plan))
                 return await self._skip("passenger_recruit", index, page_state, exc.code)
             else:
                 self.mark_failure(exc, city_index=index)
@@ -268,7 +320,7 @@ class FreightPassengerSession:
             # The action confirms closure and stable main internally; do not click before it.
             self._accept_settlement(batch, settled)
             if self.flyers_used >= self.target:
-                self.stop_reason = "target_met"
+                self.stop_reason = self._allowance_reached_reason()
             elif self.inventory is not None and self.inventory < 10:
                 self.stop_reason = "flyers_exhausted"
             await self._emit("passenger_settlement", "completed", city_index, settlement=deepcopy(settled))
@@ -317,22 +369,33 @@ class FreightPassengerSession:
         expected_revenue = sum(batch["trip"].get("expected_revenue", 0) for batch in committed)
         expected_revenue += sum(trip.get("expected_revenue", 0) for trip in plan.get("trips", [])
                                 if trip["from_index"] > last_start)
-        return deepcopy({"enabled": True, "target": self.target, "target_flyers": self.target, "flyers_used": self.flyers_used,
-                         "remaining_target": max(self.target - self.flyers_used, 0),
-                         "initial_inventory": self.initial_inventory, "inventory": self.inventory,
-                         "loaded_destination": self.loaded_destination,
-                         "requires_manual_completion": self.requires_manual_completion,
-                         "completed_batches": sum(b["status"] == "settled" for b in self.batches),
-                         "batches": self.batches, "plans": self.plans, "plan": plan,
-                         "planned_trips": plan.get("trips", []), "expected_revenue": expected_revenue,
-                         "expected_remaining_revenue": plan.get("expected_revenue"),
-                         "stop_reason": self.stop_reason, "failure": self.failure,
-                         "revenue_reading_enabled": False, **self.revenues})
+        result = {
+            "enabled": True, "target": self.target, "target_flyers": self.target, "flyers_used": self.flyers_used,
+            "remaining_target": max(self.target - self.flyers_used, 0),
+            "initial_inventory": self.initial_inventory, "inventory": self.inventory,
+            "loaded_destination": self.loaded_destination,
+            "requires_manual_completion": self.requires_manual_completion,
+            "completed_batches": sum(b["status"] == "settled" for b in self.batches),
+            "batches": self.batches, "plans": self.plans, "plan": plan,
+            "planned_trips": plan.get("trips", []), "expected_revenue": expected_revenue,
+            "expected_remaining_revenue": plan.get("expected_revenue"),
+            "stop_reason": self.stop_reason, "failure": self.failure,
+            "revenue_reading_enabled": False, **self.revenues,
+        }
+        if self.max_flyers is not None:
+            result.update(max_flyers=self.max_flyers,
+                          remaining_max_flyers=max(self.max_flyers - self.flyers_used, 0),
+                          min_trip_revenue=self.min_trip_revenue)
+        return deepcopy(result)
 
     def finish(self):
         if self.loaded_destination is not None:
             self.requires_manual_completion = True
             self.stop_reason = self.stop_reason or "unsettled_batch"
         elif self.stop_reason is None:
-            self.stop_reason = "target_met" if self.flyers_used >= self.target else "route_exhausted"
+            self.stop_reason = self._allowance_reached_reason() if self.flyers_used >= self.target else "route_exhausted"
+            if self.max_flyers is not None and self.stop_reason == "route_exhausted" and self.plans:
+                last_plan = self.plans[-1]
+                if not last_plan["trips"]:
+                    self.stop_reason = last_plan["stop_reason"]
         return self.snapshot()

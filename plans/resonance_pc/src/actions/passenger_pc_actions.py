@@ -19,7 +19,7 @@ from packages.aura_core.scheduler.cancellation import is_current_task_cancel_req
 from packages.aura_core.utils.task_errors import recognition_failure
 from ._bounded_observation import ObservationBudget, wait_for_observation
 from ._recognition_failure import with_template_failure
-from ._template_observation import observe_template
+from ._template_observation import capture_template_frame, observe_template
 from ._navigation_templates import GLOBAL_BACK
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
 from . import _passenger_destination_vision as destination_vision
@@ -56,6 +56,7 @@ _DISPATCH_LOCK_TEMPLATE = "templates/passenger/dispatch/lock.png"
 _DISPATCH_CONFIRM_TEMPLATE = "templates/passenger/dispatch/confirm.png"
 _AMOUNT_MAX_TEMPLATE = "templates/passenger/amount/maximum.png"
 _AMOUNT_CONFIRM_TEMPLATE = "templates/passenger/amount/confirm.png"
+_AMOUNT_CANCEL_TEMPLATE = "templates/passenger/amount/cancel.png"
 _RECRUIT_SUCCESS_TEMPLATE = "templates/passenger/recruitment/success.png"
 _SETTLEMENT_TEMPLATE = "templates/passenger/settlement/revenue.png"
 
@@ -70,6 +71,10 @@ _DISPATCH_CARD_REGION = [15, 115, 1250, 500]
 _DISPATCH_CONFIRM_REGION = [490, 585, 320, 110]
 _AMOUNT_MAX_REGION = [900, 310, 130, 110]
 _AMOUNT_CONFIRM_REGION = [620, 445, 660, 140]
+_AMOUNT_CANCEL_REGION = [244, 470, 158, 74]
+# Flier/Group_SendNum/Group_chooseNum/Group_Slider/Txt_Select [658, 348, 102, 20].
+_AMOUNT_QUOTE_REGION = [648, 340, 122, 33]
+_FLYER_BATCH_SIZE = 10
 _RECRUIT_SUCCESS_REGION = [100, 505, 520, 180]
 _FLYER_RESULT_BALANCE_REGION = [256, 134, 56, 34]
 _FLYER_HUB_BALANCE_REGION = [930, 10, 155, 60]
@@ -217,11 +222,13 @@ def _match_template(
     template: str,
     region: Sequence[int],
     threshold: float = _TEMPLATE_THRESHOLD,
+    *,
+    frame: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     rect = _coerce_region(region)
     result = observe_template(
         app=app, vision=vision, template=_template_path(template), region=rect,
-        threshold=threshold, check_cancelled=_check_cancelled, require_center=True,
+        threshold=threshold, check_cancelled=_check_cancelled, require_center=True, frame=frame,
     )
     result["template"] = template
     if not result["valid"]:
@@ -471,9 +478,87 @@ def _read_flyer_inventory(app: Any, ocr: Any, vision: Any) -> Dict[str, Any]:
             "flyer_capacity": balance["total"], "cleanup": cleanup}
 
 
-def _return_recruitment_pages_to_main(app: Any, vision: Any) -> Dict[str, Any]:
-    """The persistent recruitment hub needs Back, unlike the result overlay."""
+def _read_maximum_flyer_quote(app: Any, ocr: Any, vision: Any, budget: ObservationBudget) -> Dict[str, Any]:
+    """Read the dispatched quantity and live stock from the native slider label."""
+    regions = (_AMOUNT_QUOTE_REGION, _AMOUNT_MAX_REGION, _AMOUNT_CONFIRM_REGION)
+    left, top = min(r[0] for r in regions), min(r[1] for r in regions)
+    right, bottom = max(r[0] + r[2] for r in regions), max(r[1] + r[3] for r in regions)
+    region = (left, top, right - left, bottom - top)
+    previous = None
+
+    def observe():
+        frame = capture_template_frame(app=app, region=region, check_cancelled=_check_cancelled)
+        if not frame["valid"]:
+            return {"reason": frame["reason"]}
+
+        def crop(box):
+            x, y, w, h = box
+            return frame["image"][y - top:y - top + h, x - left:x - left + w]
+
+        try:
+            for template, box in ((_AMOUNT_MAX_TEMPLATE, _AMOUNT_MAX_REGION),
+                                  (_AMOUNT_CONFIRM_TEMPLATE, _AMOUNT_CONFIRM_REGION)):
+                match = _match_template(
+                    app, vision, template, box,
+                    frame={"valid": True, "image": crop(box), "region": tuple(box)},
+                )
+                if not match["found"]:
+                    return {"reason": "amount_prompt_unconfirmed", "match": match}
+            quote_image = cv2.resize(crop(_AMOUNT_QUOTE_REGION), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            result = ocr.recognize_text(quote_image, recognition_only=True, use_textline_orientation=False)
+            raw = str(result.text or "").strip()
+            confidence = float(result.confidence)
+        except Exception as exc:
+            _check_cancelled()
+            return {"reason": "amount_observation_failed", "error": str(exc)}
+
+        ratio = re.fullmatch(r"([0-9]{1,6})\s*[/／]\s*([0-9]{1,6})", raw)
+        if (not result.found or (result.debug_info or {}).get("error")
+                or not 0.70 <= confidence <= 1.0 or ratio is None):
+            return {"reason": "amount_ratio_unreadable", "text": raw}
+        selected, stock = map(int, ratio.groups())
+        # The client sets the slider to floor(stock / sendBasic). This label
+        # displays actual flyers, and Confirm submits the left-hand value.
+        if selected < _FLYER_BATCH_SIZE or selected != stock - stock % _FLYER_BATCH_SIZE:
+            return {"reason": "amount_not_at_maximum", "selected": selected, "stock": stock}
+        return {"selected": selected, "stock": stock, "confirm": match}
+
+    def accept(value):
+        nonlocal previous
+        pair = (value["selected"], value["stock"]) if "confirm" in value else None
+        stable = pair is not None and pair == previous
+        previous = pair
+        return stable
+
+    result = wait_for_observation(observe=observe, accept=accept, budget=budget,
+                                  poll_seconds=_POLL_INTERVAL, sleep=time.sleep)
+    if result.matched:
+        return result.value
+    _raise("passenger_max_flyers_unreadable", "The maximum flyer amount was not confirmed",
+           {"last_observation": result.value, "region": _AMOUNT_QUOTE_REGION,
+            **recognition_failure("核对最大传单用量", "最大数量与库存", "text", "unconfirmed")})
+    return {}
+
+
+def _return_recruitment_pages_to_main(
+    app: Any, vision: Any, *, amount_prompt_open: bool = False,
+) -> Dict[str, Any]:
+    """Close any dispatch amount prompt, then navigate back through recruitment."""
     attempts = []
+    if amount_prompt_open:
+        maximum = _wait_template(app, vision, _AMOUNT_MAX_TEMPLATE, _AMOUNT_MAX_REGION, timeout_sec=3.0)
+        confirm = _match_template(app, vision, _AMOUNT_CONFIRM_TEMPLATE, _AMOUNT_CONFIRM_REGION)
+        if not (maximum.get("found") and confirm.get("found")):
+            _raise("passenger_amount_cancel_unconfirmed", "The known amount prompt could not be confirmed",
+                   {"maximum": maximum, "confirm": confirm})
+        cancelled = _click_template_required(
+            app, vision, _AMOUNT_CANCEL_TEMPLATE, _AMOUNT_CANCEL_REGION,
+            error_code="passenger_amount_cancel_unconfirmed", timeout_sec=3.0,
+        )
+        closed = _wait_template_absent(app, vision, _AMOUNT_MAX_TEMPLATE, _AMOUNT_MAX_REGION, timeout_sec=3.0)
+        if not closed["absent"]:
+            _raise("passenger_amount_cancel_unconfirmed", "The amount prompt did not close", closed)
+        attempts.append({"source": "amount_prompt", "cancel": cancelled})
     for _ in range(4):
         _check_cancelled()
         main = _wait_main_stable(app, vision, timeout_sec=0.7)
@@ -876,11 +961,17 @@ def _recruit_passengers_by_flyer(
     read_passenger_count: bool = True,
     submission_observer: Optional[Callable[[], None]] = None,
     known_flyers_before: Optional[int] = None,
+    max_flyers: Optional[int] = None,
+    quote_guard: Optional[Callable[[int], bool]] = None,
 ) -> Dict[str, Any]:
     if type(read_passenger_count) is not bool:
         raise ValueError("read_passenger_count must be a boolean")
     if known_flyers_before is not None and (type(known_flyers_before) is not int or known_flyers_before < 0):
         raise ValueError("known_flyers_before must be a nonnegative confirmed balance")
+    if max_flyers is not None and (type(max_flyers) is not int or max_flyers < 0):
+        raise ValueError("max_flyers must be a nonnegative integer")
+    if quote_guard is not None and not callable(quote_guard):
+        raise ValueError("quote_guard must be callable")
     receipt: Dict[str, Any] = {"submission_state": "not_submitted", "flyers_before": None,
                                "flyers_remaining": None, "flyers_used": None,
                                "success_marker_confirmed": False, "page_state": "unknown"}
@@ -894,7 +985,7 @@ def _recruit_passengers_by_flyer(
         return _recruit_passengers_by_flyer_impl(
             to_city_name, max_search_steps=max_search_steps, app=app, ocr=ocr, vision=vision,
             read_passenger_count=read_passenger_count, receipt=receipt, submitted=submitted,
-            known_flyers_before=known_flyers_before,
+            known_flyers_before=known_flyers_before, max_flyers=max_flyers, quote_guard=quote_guard,
         )
     except BaseException as exc:
         # Cancellation must retain the same durable consumption boundary as UI failures.
@@ -908,6 +999,8 @@ def _recruit_passengers_by_flyer_impl(
     to_city_name: str, *, max_search_steps: int, app: Any, ocr: Any, vision: Any,
     read_passenger_count: bool, receipt: Dict[str, Any], submitted: Callable[[], None],
     known_flyers_before: Optional[int] = None,
+    max_flyers: Optional[int] = None,
+    quote_guard: Optional[Callable[[int], bool]] = None,
 ) -> Dict[str, Any]:
     if app is None or ocr is None or vision is None:
         raise RuntimeError("app/ocr/vision services are required")
@@ -921,7 +1014,7 @@ def _recruit_passengers_by_flyer_impl(
     else:
         initial_flyers = balance_limit = known_flyers_before
     receipt["flyers_before"] = initial_flyers
-    if initial_flyers < 10:
+    if initial_flyers < _FLYER_BATCH_SIZE:
         _raise("flyers_exhausted", "fewer than one dispatch batch of flyers remains",
                {"flyers_before": initial_flyers})
     _click_template_required(
@@ -958,14 +1051,38 @@ def _recruit_passengers_by_flyer_impl(
         _AMOUNT_MAX_REGION,
         error_code="passenger_amount_max_not_found",
     )
-    _click_template_required(
-        app,
-        vision,
-        _AMOUNT_CONFIRM_TEMPLATE,
-        _AMOUNT_CONFIRM_REGION,
-        error_code="flyer_amount_confirm_failed",
-        before_click=submitted,
-    )
+    if max_flyers is not None or quote_guard is not None:
+        receipt["page_state"] = "amount_prompt"
+        budget = ObservationBudget(5.0, monotonic=time.monotonic, check_cancelled=_check_cancelled)
+        quote = _read_maximum_flyer_quote(app, ocr, vision, budget)
+        selected, observed_stock = quote["selected"], quote["stock"]
+        receipt.update(quoted_max_flyers=selected, quoted_flyer_stock=observed_stock)
+        if observed_stock != initial_flyers:
+            _raise("passenger_max_flyers_unreadable", "The amount prompt and confirmed flyer stock disagree",
+                   {"flyers_before": initial_flyers, "quoted_flyer_stock": observed_stock,
+                    "quoted_max_flyers": selected})
+        if max_flyers is not None and selected > max_flyers:
+            _raise("passenger_max_flyers_exceeded", "The selected maximum exceeds the remaining flyer allowance",
+                   {"quoted_max_flyers": selected, "max_flyers": max_flyers})
+        if quote_guard is not None and not quote_guard(selected):
+            _raise("passenger_revenue_below_minimum", "The selected maximum does not meet the expected revenue floor",
+                   {"quoted_max_flyers": selected})
+        if not budget.active():
+            _raise("passenger_max_flyers_unreadable", "The observed maximum expired before confirmation",
+                   {"quoted_max_flyers": selected})
+        x, y = quote["confirm"]["center"]
+        submitted()
+        _check_cancelled()
+        app.click(x=x, y=y)
+    else:
+        _click_template_required(
+            app,
+            vision,
+            _AMOUNT_CONFIRM_TEMPLATE,
+            _AMOUNT_CONFIRM_REGION,
+            error_code="flyer_amount_confirm_failed",
+            before_click=submitted,
+        )
     success_marker = _wait_template(
         app,
         vision,
@@ -1004,6 +1121,10 @@ def _recruit_passengers_by_flyer_impl(
     receipt.update(flyers_remaining=remaining_flyer_count,
                    flyers_used=initial_flyers - remaining_flyer_count,
                    submission_state="result_confirmed")
+    if (receipt.get("quoted_max_flyers") is not None
+            and receipt["flyers_used"] > receipt["quoted_max_flyers"]):
+        _raise("passenger_flyer_debit_exceeds_quote", "The observed debit exceeds the confirmed maximum",
+               {"quoted_max_flyers": receipt["quoted_max_flyers"], "flyers_used": receipt["flyers_used"]})
     if read_passenger_count and recruited is None:
         _raise("recruitment_result_unreadable", "unable to read recruited passenger count",
                {"ocr_items": result_items, **recognition_failure(
@@ -1030,6 +1151,7 @@ def _recruit_passengers_by_flyer_impl(
         "flyers_remaining": remaining_flyer_count,
         "flyers_used": initial_flyers - remaining_flyer_count,
         "flyer_balance_evidence": remaining_flyers,
+        **{key: receipt[key] for key in ("quoted_max_flyers", "quoted_flyer_stock") if key in receipt},
         "destination": destination,
         "dispatch": dispatch,
         "cleanup": cleanup,

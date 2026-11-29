@@ -19,7 +19,7 @@ ROUTE = [
 
 @pytest.fixture
 def runtime(monkeypatch):
-    r = NS(operations=[], plans=[], events=[], known_balances=[], recruit_error=None, settlement_error=None,
+    r = NS(operations=[], plans=[], events=[], known_balances=[], cleanup_options=[], recruit_error=None, settlement_error=None,
            before=200, after=70, remaining=None, planned=True, inventory=200)
     async def worker(fn, *a, **k):
         return fn(*a, **k)
@@ -37,7 +37,7 @@ def runtime(monkeypatch):
                 end = 2 if start < 2 else 3
                 trips = [{"from_index": start, "to_index": end, "from_city": "ABC"[start],
                           "to_city": "ABCD"[end], "from_city_id": str(start), "to_city_id": str(end)}]
-        return {"trips": trips, "target": kw["target_remaining"]}
+        return {"trips": trips, "target": kw["target_remaining"], "stop_reason": "route_exhausted"}
     def inventory(*a):
         r.operations.append(("inventory",))
         return {"success": True, "page_state": "city_main", "flyers_remaining": r.inventory}
@@ -66,7 +66,8 @@ def runtime(monkeypatch):
                 "extra_revenue": None, "total_revenue": None}
     def cleanup(*a, **k):
         r.operations.append(("cleanup",))
-        return {"success": True}
+        r.cleanup_options.append(k)
+        return {"success": True, "page_state": "city_main"}
     monkeypatch.setattr(m, "tracked_to_thread", worker)
     monkeypatch.setattr(m, "build_passenger_plan", planner)
     monkeypatch.setattr(m, "_read_flyer_inventory", inventory)
@@ -359,3 +360,81 @@ def test_cancel_at_completed_worker_return_preserves_observed_receipt(runtime, m
             assert s.loaded_destination is None and s.snapshot()["ticket_revenue"] == 120
             assert s.snapshot()["completed_batches"] == 1
     asyncio.run(scenario())
+
+
+def test_runtime_uses_remaining_hard_cap_and_only_charges_confirmed_debit(runtime, monkeypatch):
+    caps, selected = [], []
+
+    def reprice(trip, options, maximum):
+        selected.append(maximum)
+        return {**trip, "maximum_flyers": maximum, "expected_revenue": 12000}
+
+    def recruit(destination, *, max_flyers, quote_guard, known_flyers_before, submission_observer, **kwargs):
+        caps.append(max_flyers)
+        assert quote_guard(known_flyers_before)
+        submission_observer()
+        remaining = {200: 70, 70: 60}[known_flyers_before]
+        return {"success": True, "page_state": "city_main", "success_marker_confirmed": True,
+                "flyers_before": known_flyers_before, "flyers_remaining": remaining,
+                "flyers_used": known_flyers_before - remaining}
+
+    monkeypatch.setattr(m, "price_passenger_quote", reprice)
+    monkeypatch.setattr(m, "_recruit_passengers_by_flyer", recruit)
+    session = runtime.session(inventory=200, max_flyers=200, min_trip_revenue=12000)
+    runtime.call(session.before_departure, 0)
+    runtime.call(session.after_arrival, 2)
+    runtime.call(session.before_departure, 2)
+
+    assert caps == selected == [200, 70]
+    assert ("inventory",) not in runtime.operations
+    assert runtime.plans[-1]["max_flyers"] == 70
+    assert runtime.plans[-1]["min_trip_revenue"] == 12000
+    snapshot = session.snapshot()
+    assert snapshot["flyers_used"] == 140 and snapshot["remaining_max_flyers"] == 60
+    assert [batch["trip"]["maximum_flyers"] for batch in snapshot["batches"]] == [200, 70]
+
+
+@pytest.mark.parametrize("code", [
+    "passenger_max_flyers_exceeded", "passenger_max_flyers_unreadable", "passenger_revenue_below_minimum",
+])
+def test_rejected_maximum_closes_amount_prompt_and_replans_at_next_stop(runtime, monkeypatch, code):
+    def reopen_quote(destination, *, quote_guard, **kwargs):
+        if code == "passenger_revenue_below_minimum":
+            assert not quote_guard(200)
+        raise PassengerPcError(code, "rejected quote", {
+            "recruitment": {"page_state": "amount_prompt", "flyers_before": 200},
+        })
+
+    monkeypatch.setattr(m, "price_passenger_quote",
+                        lambda trip, options, maximum: {**trip, "maximum_flyers": maximum, "expected_revenue": 999})
+    monkeypatch.setattr(m, "_recruit_passengers_by_flyer", reopen_quote)
+    session = runtime.session(inventory=200, max_flyers=200, min_trip_revenue=1000)
+
+    assert runtime.call(session.before_departure, 0) == {
+        "page_state": "city_main", "triggered": False, "reason": code,
+    }
+    assert runtime.cleanup_options == [{"amount_prompt_open": True}]
+    assert runtime.plans[-1]["start_index"] == 1
+    assert runtime.plans[-1]["inventory"] == runtime.plans[-1]["max_flyers"] == 200
+    assert session.flyers_used == 0 and session.loaded_destination is None
+    assert session.snapshot()["batches"][0]["status"] == "skipped"
+    assert not any(state == "submitted" for _, state, _ in runtime.events)
+
+
+def test_rejected_maximum_requires_confirmed_main_before_resuming_freight(runtime, monkeypatch):
+    def reject_quote(*args, **kwargs):
+        raise PassengerPcError("passenger_max_flyers_exceeded", "rejected quote", {
+            "recruitment": {"page_state": "amount_prompt", "flyers_before": 200},
+        })
+
+    monkeypatch.setattr(m, "_recruit_passengers_by_flyer", reject_quote)
+    monkeypatch.setattr(m, "_return_recruitment_pages_to_main",
+                        lambda *args, **kwargs: {"success": True, "page_state": "amount_prompt"})
+    session = runtime.session(inventory=200, max_flyers=200)
+
+    with pytest.raises(PassengerPcError, match="passenger_main_not_restored"):
+        runtime.call(session.before_departure, 0)
+
+    assert session.flyers_used == 0 and session.loaded_destination is None
+    assert session.snapshot()["stop_reason"] == "failed"
+    assert all(plan["start_index"] == 0 for plan in runtime.plans)

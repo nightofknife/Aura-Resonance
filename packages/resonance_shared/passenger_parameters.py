@@ -25,11 +25,49 @@ DEFAULT_PASSENGER_OPTIONS: dict[str, Any] = {
 }
 
 
+DEFAULT_PASSENGER_SETTINGS = {
+    "max_flyers": 0,
+    "min_trip_revenue": 0,
+    "seat_level": DEFAULT_PASSENGER_OPTIONS["seat_level"],
+    "furniture_bonus_bps": DEFAULT_PASSENGER_OPTIONS["furniture_bonus_bps"],
+}
+
+
 def _integer(value: Any, name: str, minimum: int, maximum: int | None = None) -> int:
     if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
         bound = f"{minimum}..{maximum}" if maximum is not None else f">= {minimum}"
         raise ValueError(f"passenger {name} must be an integer {bound}")
     return value
+
+
+def normalize_passenger_settings(options: Any, *, migrate_legacy: bool = False) -> dict[str, int]:
+    """Read the user-managed freight passenger settings and migrate saved input when requested."""
+    if options is None:
+        options = {}
+    if not isinstance(options, Mapping):
+        raise ValueError("passenger_options must be an object")
+    unknown = set(options) - DEFAULT_PASSENGER_SETTINGS.keys()
+    if migrate_legacy:
+        unknown -= DEFAULT_PASSENGER_OPTIONS.keys()
+    if unknown:
+        raise ValueError(f"unknown passenger options: {', '.join(sorted(map(str, unknown)))}")
+
+    flyer_default = DEFAULT_PASSENGER_SETTINGS["max_flyers"]
+    if migrate_legacy and "max_flyers" not in options:
+        flyer_default = options.get("flyer_target", flyer_default)
+    return {
+        "max_flyers": _integer(options.get("max_flyers", flyer_default), "max_flyers", 0),
+        "min_trip_revenue": _integer(
+            options.get("min_trip_revenue", DEFAULT_PASSENGER_SETTINGS["min_trip_revenue"]), "min_trip_revenue", 0,
+        ),
+        "seat_level": _integer(
+            options.get("seat_level", DEFAULT_PASSENGER_SETTINGS["seat_level"]), "seat_level", 1, 5,
+        ),
+        "furniture_bonus_bps": _integer(
+            options.get("furniture_bonus_bps", DEFAULT_PASSENGER_SETTINGS["furniture_bonus_bps"]),
+            "furniture_bonus_bps", 0,
+        ),
+    }
 
 
 def normalize_passenger_options(options: Any, *, enabled: bool = True) -> dict[str, Any]:

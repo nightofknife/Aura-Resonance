@@ -99,9 +99,15 @@ def test_retired_passenger_settings_remain_inert_and_do_not_replace_freight_opti
     repository = ResonanceConfigRepository(base_path=tmp_path)
     legacy = '{"passenger_city_a_id":"11","trip_count":7}'
     repository.set_value("passenger/inputs_json", legacy)
-    repository.save_trade_inputs({"auto_passenger": True, "passenger_options": {"seat_capacity": 64}})
+    repository.save_trade_inputs({
+        "auto_passenger": True,
+        "passenger_options": {"max_flyers": 100, "seat_level": 4, "furniture_bonus_bps": 250},
+    })
     reopened = ResonanceConfigRepository(base_path=tmp_path)
+    freight_inputs = reopened.load_trade_inputs()
     assert reopened.value("passenger/inputs_json") == legacy
-    assert reopened.load_trade_inputs()["auto_passenger"] is True
-    assert reopened.load_trade_inputs()["passenger_options"]["seat_capacity"] == 64
+    assert freight_inputs["auto_passenger"] is True
+    assert freight_inputs["passenger_options"] == {
+        "max_flyers": 100, "min_trip_revenue": 0, "seat_level": 4, "furniture_bonus_bps": 250,
+    }
     assert not hasattr(reopened, "load_passenger_inputs")
