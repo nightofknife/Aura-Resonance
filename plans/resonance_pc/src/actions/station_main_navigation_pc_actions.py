@@ -113,7 +113,8 @@ def resonance_pc_open_from_station_main(target: str, app=None, interaction=None)
 
 
 def open_station_page(target, *, app, interaction=None, vision=None, check_start=False,
-                      already_ready=(), cancel_check=None, entry_timeout=ENTRY_TIMEOUT):
+                      already_ready=(), cancel_check=None, entry_timeout=ENTRY_TIMEOUT,
+                      destination_override: _Destination | None = None):
     """Run the shared transition for a task or a legacy Python caller."""
     target = str(target or "").strip()
     destinations = _destinations()
@@ -121,6 +122,8 @@ def open_station_page(target, *, app, interaction=None, vision=None, check_start
     if destination is None:
         raise StationMainNavigationError("station_main_target_unknown", "未知的站场主界面入口",
                                          {"target": target, "available_targets": list(destinations)})
+    if destination_override is not None:
+        destination = destination_override
 
     policy = TransitionPolicy(max_clicks=MAX_CLICKS, allow_retry=True)
     state = TransitionState(policy)

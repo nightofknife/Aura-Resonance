@@ -62,6 +62,7 @@ class AffixRefreshPanel(QWidget):
         self.read_button.clicked.connect(self._request_read)
         layout.addWidget(self.read_button)
         form = QFormLayout()
+        self.refresh_form = form
         self.target_combo = QComboBox(self)
         self.target_combo.setEditable(True)
         self.target_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -91,6 +92,7 @@ class AffixRefreshPanel(QWidget):
         layout.addLayout(form)
         scope_note = QLabel("目录包含全部词缀，请选择该装备可获得的词缀。轮数上限为 0 时仅检查已有候选。自动替换暂未开放。", self)
         scope_note.setWordWrap(True)
+        self.scope_note = scope_note
         layout.addWidget(scope_note)
         self.config_summary_label = QLabel("", self)
         self.status_label = QLabel("设好目标和刷新轮数后即可开始，任务会先读取当前候选。", self)
@@ -156,6 +158,12 @@ class AffixRefreshPanel(QWidget):
             self.target_combo.addItem(label, row["id"])
         self.target_combo.setCurrentIndex(max(0, self.target_combo.findData(self._saved.get("target_affix_id"))))
         self.target_combo.blockSignals(False)
+
+    def show_read_options(self, *, read_only: bool) -> None:
+        for row in range(self.refresh_form.rowCount()):
+            self.refresh_form.setRowVisible(row, not read_only)
+        self.scope_note.setVisible(not read_only)
+        self.config_summary_label.setVisible(not read_only)
 
     def _configuration_changed(self, *_args: Any) -> None:
         target = self._target()

@@ -1091,8 +1091,13 @@ class TradePage(QWidget):
         self.require_rubbish_recycling.setEnabled(state["free"] and not self._busy)
         self.ignore_unmet_arrivals.setVisible(bool(self._required_arrivals))
         self.ignore_unmet_arrivals.setEnabled(not self._busy and state["free"] and bool(self._required_arrivals))
-        self.arrivals_note.setText("、".join(f"{name} ≥ {self._required_arrivals[city]} 次"
-                                            for city, name in PC_TRADE_CITY_OPTIONS if city in self._required_arrivals) or "不限")
+        arrival_summary = "、".join(f"{name} ≥ {self._required_arrivals[city]} 次"
+                                   for city, name in PC_TRADE_CITY_OPTIONS if city in self._required_arrivals)
+        conflicts = self._arrival_conflict_names()
+        if conflicts:
+            suffix = "将按普通跑商回退" if self.ignore_unmet_arrivals.isChecked() else "请编辑到达次数"
+            arrival_summary += f"　{'、'.join(conflicts)}未参与规划，{suffix}"
+        self.arrivals_note.setText(arrival_summary.strip() or "不限")
         self.target_profit_fields.setVisible(state["target"])
         self.book_fields.setVisible(state["book_rules"])
         self.book_fields.set_field_visible(self.book_budget, state["book_count"])
@@ -1514,10 +1519,7 @@ class TradePage(QWidget):
         self.debug_toggle.setArrowType(Qt.ArrowType.DownArrow if visible else Qt.ArrowType.RightArrow)
 
     def _edit_available_cities(self) -> None:
-        dialog = FreightCityDialog(self.parameter_panel, self._available_city_ids)
-        if dialog.exec() == QDialog.DialogCode.Accepted and not self._busy:
-            self._set_available_cities(dialog.selected_city_ids())
-        dialog.deleteLater()
+        self._edit_required_arrivals()
 
     def _edit_end_cities(self) -> None:
         dialog = FreightCityDialog(
@@ -1553,38 +1555,120 @@ class TradePage(QWidget):
 
     def _edit_required_arrivals(self) -> None:
         dialog = QDialog(self.parameter_panel)
-        dialog.setWindowTitle("指定到达次数")
+        dialog.setWindowTitle("参与城市与最低到达次数")
+        dialog.resize(560, 530)
         layout = QVBoxLayout(dialog)
-        note = QLabel("填写最低到达次数，0 表示不限。出发所在城市不计作一次到达。", dialog)
+        note = QLabel("勾选参与规划的城市。到达次数填 0 表示不限，出发所在城市不计。", dialog)
         note.setWordWrap(True)
         layout.addWidget(note)
-        grid = QGridLayout()
+
+        scroll = QScrollArea(dialog)
+        scroll.setWidgetResizable(True)
+        content = QWidget(scroll)
+        grid = QGridLayout(content)
+        grid.addWidget(QLabel("参与规划", content), 0, 0)
+        grid.addWidget(QLabel("最低到达次数", content), 0, 1)
+        known_cities = dict(PC_TRADE_CITY_OPTIONS)
+        options = known_cities.copy()
+        # An older draft may reference a city that is no longer available.
+        for city in self._required_arrivals:
+            options.setdefault(city, f"城市 {city}（已移除）")
         fields = {}
-        selected = set(self.selected_city_ids())
-        rows = (len(PC_TRADE_CITY_OPTIONS) + 1) // 2
-        for index, (city, name) in enumerate(PC_TRADE_CITY_OPTIONS):
-            column, row = divmod(index, rows)
-            label = QLabel(name, dialog)
-            field = QSpinBox(dialog)
+        for row, (city, name) in enumerate(options.items(), 1):
+            selected = QCheckBox(name, content)
+            selected.setChecked(city in self._available_city_ids)
+            selected.setEnabled(city in known_cities)
+            selected.setAccessibleName(f"{name}参与规划")
+            field = QSpinBox(content)
             field.setRange(0, 2147483647)
             field.setSpecialValueText("不限")
             field.setValue(self._required_arrivals.get(city, 0))
             field.setAccessibleName(f"{name}最低到达次数")
-            if city not in selected:
-                label.setText(f"{name}（未选）")
-                field.setToolTip("未加入候选城市。指定次数后，规划时会报告无法满足。")
-            fields[city] = field
-            grid.addWidget(label, row, column * 2)
-            grid.addWidget(field, row, column * 2 + 1)
-        layout.addLayout(grid)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            join = QPushButton("加入规划", content)
+            clear = QPushButton("清除次数", content)
+            join.setAutoDefault(False)
+            clear.setAutoDefault(False)
+            join.setAccessibleName(f"将{name}加入规划")
+            clear.setAccessibleName(f"清除{name}的到达次数")
+            join.clicked.connect(lambda _checked=False, switch=selected: switch.setChecked(True))
+            clear.clicked.connect(lambda _checked=False, spin=field: spin.setValue(0))
+            fields[city] = (selected, field, join, clear)
+            for column, widget in enumerate((selected, field, join, clear)):
+                grid.addWidget(widget, row, column)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+
+        def select_all(checked: bool) -> None:
+            for city in known_cities:
+                fields[city][0].setChecked(checked)
+
+        actions = QHBoxLayout()
+        for text, checked in (("全选城市", True), ("清空城市", False)):
+            button = QPushButton(text, dialog)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _clicked=False, value=checked: select_all(value))
+            actions.addWidget(button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        fallback = QCheckBox("无法满足到达次数时，按普通跑商规划", dialog)
+        fallback.setChecked(self.ignore_unmet_arrivals.isChecked())
+        layout.addWidget(fallback)
+        summary = QLabel(dialog)
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        apply_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        apply_button.setText("应用")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
+
+        def refresh(*_args):
+            conflicts = []
+            count = 0
+            for city, (selected, field, join, clear) in fields.items():
+                count += int(selected.isChecked())
+                conflict = not selected.isChecked() and field.value() > 0
+                join.setVisible(conflict and city in known_cities)
+                clear.setVisible(conflict)
+                if conflict:
+                    conflicts.append(options[city])
+            message = f"已选 {count} 城。"
+            if conflicts:
+                message += "、".join(conflicts) + "有到达要求，但未参与规划。"
+                message += "无法满足时将忽略全部到达次数。" if fallback.isChecked() else "请加入规划、清除次数或启用回退。"
+            elif count < 2:
+                message += "运行前至少需要两个参与城市。"
+            summary.setText(message)
+            apply_button.setEnabled(not conflicts or fallback.isChecked())
+
+        for selected, field, _join, _clear in fields.values():
+            selected.toggled.connect(refresh)
+            field.valueChanged.connect(refresh)
+        fallback.toggled.connect(refresh)
+        refresh()
         if dialog.exec() == QDialog.DialogCode.Accepted and not self._busy:
-            self._required_arrivals = {city: field.value() for city, field in fields.items() if field.value()}
+            self._available_city_ids = {city for city, (selected, _, _, _) in fields.items() if selected.isChecked()}
+            self._required_arrivals = {city: field.value() for city, (_, field, _, _) in fields.items() if field.value()}
+            with QSignalBlocker(self.ignore_unmet_arrivals):
+                self.ignore_unmet_arrivals.setChecked(fallback.isChecked())
+            self._sync_city_controls()
             self._arrival_inputs_changed()
         dialog.deleteLater()
+
+    def _arrival_conflict_names(self) -> list[str]:
+        names = dict(PC_TRADE_CITY_OPTIONS)
+        return [names.get(city, str(city)) for city, count in self._required_arrivals.items()
+                if count > 0 and city not in self._available_city_ids]
+
+    def _arrival_constraint_error(self) -> str:
+        if self.ignore_unmet_arrivals.isChecked():
+            return ""
+        conflicts = self._arrival_conflict_names()
+        if conflicts:
+            return f"{'、'.join(conflicts)}有最低到达次数要求，但未参与规划。请在「设置次数」中修正或启用普通跑商回退。"
+        return ""
 
     def _arrival_inputs_changed(self, *_args: object) -> None:
         if not self._form_ready or self._restoring:
@@ -1871,6 +1955,10 @@ class TradePage(QWidget):
         mode = self.trade_mode()
         if not _draft and mode != "fixed" and len(selected_city_ids) < 2:
             raise ValueError("参与规划城市至少需要选择两个")
+        if not _draft and mode == "free":
+            arrival_error = self._arrival_constraint_error()
+            if arrival_error:
+                raise ValueError(arrival_error)
         start_city_id = str(self.start_city.currentData() or "") if self.start_city is not None else ""
         if not _draft and (self.preview_mode or require_start_city):
             if not start_city_id:
@@ -1883,7 +1971,7 @@ class TradePage(QWidget):
         if not _draft and mode != "fixed" and required_end_city_ids == []:
             raise ValueError("请至少指定一个终点，或选择自动终点")
         passenger_enabled = self.auto_passenger.isChecked() and (mode == "free" or _draft)
-        passenger_options = self.passenger_panel.collect_options(validate=passenger_enabled and not _draft)
+        passenger_options = self.passenger_panel.collect_options()
         inputs = {
             "auto_passenger": passenger_enabled,
             "passenger_options": passenger_options,
@@ -2499,11 +2587,6 @@ class TradePage(QWidget):
         })
         if currency_error:
             return currency_error
-        if self.trade_mode() == "free" and self.auto_passenger.isChecked():
-            try:
-                self.passenger_panel.collect_options()
-            except ValueError as exc:
-                return str(exc)
         if not self.preview_mode and self.auto_trailer.isChecked():
             try:
                 self._trailer_count()
@@ -2531,6 +2614,9 @@ class TradePage(QWidget):
             selected = self.selected_city_ids()
             if len(selected) < 2:
                 return "参与规划城市至少需要两个。"
+            arrival_error = self._arrival_constraint_error()
+            if arrival_error:
+                return arrival_error
             ends = self._required_end_cities()
             if ends is not None:
                 if any(city not in selected for city in ends):

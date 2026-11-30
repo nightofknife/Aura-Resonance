@@ -30,7 +30,7 @@ from packages.aura_game.executable_locator import (
     validate_executable_path,
 )
 
-from ..config_repository import ResonanceConfigRepository
+from ..config_repository import ResonanceConfigRepository, TRADE_INPUTS_KEY
 from ..hotkeys import validate_hotkeys
 from .hotkey_edit import HotkeyEdit
 from .toggle_button import ToggleButton as QCheckBox
@@ -62,6 +62,14 @@ class SettingsHubPage(QWidget):
         self._build_ui()
         self.stack.currentChanged.connect(self._refresh_input_bridge)
         self.load_values()
+        for signal in (
+            self.executable_path.textChanged, self.launch_if_needed.toggled,
+            self.window_timeout.valueChanged, self.settle_rounds.valueChanged,
+            self.close_mode.currentIndexChanged, self.close_timeout.valueChanged,
+            self.close_on_failure.toggled, self.trade_arrival_timeout.valueChanged,
+            self.start_hotkey.shortcutChanged, self.stop_hotkey.shortcutChanged,
+        ):
+            signal.connect(self._show_draft_status)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -96,12 +104,12 @@ class SettingsHubPage(QWidget):
         self.save_button = QPushButton("保存设置", self)
         self.save_button.setObjectName("primaryButton")
         self.save_button.clicked.connect(self.save_values)
-        cancel = QPushButton("取消", self)
+        cancel = QPushButton("放弃未保存更改", self)
         cancel.clicked.connect(self._cancel)
         actions.addWidget(self.save_button)
         actions.addWidget(cancel)
         actions.addStretch(1)
-        note = QLabel("设置仅保存在本机", self)
+        note = QLabel("点击保存后在本机生效", self)
         note.setProperty("caption", True)
         actions.addWidget(note)
         root.addLayout(actions)
@@ -186,7 +194,7 @@ class SettingsHubPage(QWidget):
         self.detect_result = QLabel("未检测", program)
         self.detect_result.setProperty("caption", True)
         self.detect_result.setWordWrap(True)
-        self.executable_path.setToolTip("浏览选择或检测成功后自动保存；手动输入后请点击检测或保存设置")
+        self.executable_path.setToolTip("可以手动填写、浏览或检测游戏路径，点击保存设置后生效。")
         program_layout.addWidget(self.detect_result)
         layout.addWidget(program)
 
@@ -365,6 +373,9 @@ class SettingsHubPage(QWidget):
             comparison = "（与本包一致）" if loaded == bundled else "（与本包不同）"
         self.bridge_loaded_version.setText(f"{loaded[:12]}{comparison}" if loaded else "—")
         self.bridge_loaded_version.setToolTip(loaded)
+        self.bridge_loaded_version.setProperty("status", "warning" if loaded and bundled and loaded != bundled else "")
+        self.bridge_loaded_version.style().unpolish(self.bridge_loaded_version)
+        self.bridge_loaded_version.style().polish(self.bridge_loaded_version)
         self.bridge_bundled_version.setText(bundled[:12] if bundled else "无法读取")
         self.bridge_bundled_version.setToolTip(bundled or str(payload.get("bundle_error") or ""))
 
@@ -412,7 +423,7 @@ class SettingsHubPage(QWidget):
         except OSError as exc:
             self._settings.set_value("game/use_input_bridge", previous)
             self.use_input_bridge.setChecked(previous)
-            self._show_bridge_feedback(f"输入设置保存失败。{exc}", error=True)
+            self._show_bridge_feedback(f"输入桥接设置保存失败：{exc}", error=True)
             return
         self.inputBridgeEnabledChanged.emit(checked)
 
@@ -429,28 +440,21 @@ class SettingsHubPage(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "选择游戏程序", start, "程序 (*.exe);;所有文件 (*)")
         if path:
             self.executable_path.setText(path)
-            self._save_game_path(path)
+            self._check_game_path(path)
 
-    def _save_game_path(self, value: str, *, message: str = "游戏路径已保存") -> bool:
+    def _check_game_path(self, value: str, *, message: str = "路径有效，点击保存后生效") -> bool:
         path = validate_executable_path(value, executable_name=GAME_EXECUTABLE_NAME)
         if path is None:
-            self._set_detection_status("路径不存在或不是雷索纳斯.exe，未保存", "warning")
+            self._set_detection_status("请选择有效的雷索纳斯.exe", "warning")
             return False
         self.executable_path.setText(str(path))
-        try:
-            self._settings.set_value("game/executable_path", str(path))
-            self._settings.sync_checked()
-        except OSError as exc:
-            self._set_detection_status(f"游戏路径保存失败：{exc}", "warning")
-            return False
         self._set_detection_status(message, "success")
-        self.gamePathSaved.emit(str(path))
         return True
 
     def _detect_executable(self) -> None:
         entered = self.executable_path.text().strip()
         if entered:
-            self._save_game_path(entered, message="用户路径验证通过，已保存")
+            self._check_game_path(entered)
             return
 
         matches = find_registry_executables(
@@ -461,7 +465,7 @@ class SettingsHubPage(QWidget):
             self._set_detection_status("注册表中未找到游戏，请使用“浏览…”选择", "warning")
             return
         suffix = "" if len(matches) == 1 else f"（找到 {len(matches)} 个安装记录，已使用第一个）"
-        self._save_game_path(str(matches[0]), message=f"已从注册表检测到游戏并保存{suffix}")
+        self._check_game_path(str(matches[0]), message=f"已检测到游戏{suffix}，点击保存后生效")
 
     def _reset_detection_status(self) -> None:
         self._set_detection_status("未检测", "")
@@ -497,6 +501,19 @@ class SettingsHubPage(QWidget):
         self.trade_arrival_timeout.setValue(
             max(int(trade_inputs.get("arrival_timeout_seconds", 3600)) // 60, 1)
         )
+        self._saved_values = self._form_values()
+        self.save_result.clear()
+
+    def _form_values(self) -> tuple[object, ...]:
+        return (self.executable_path.text().strip(), self.launch_if_needed.isChecked(),
+                self.window_timeout.value(), self.settle_rounds.value(),
+                self.close_mode.currentData(), self.close_timeout.value(),
+                self.close_on_failure.isChecked(), self.trade_arrival_timeout.value(),
+                self.start_hotkey.shortcut(), self.stop_hotkey.shortcut())
+
+    def _show_draft_status(self, *_args: object) -> None:
+        pending = sum(current != saved for current, saved in zip(self._form_values(), self._saved_values))
+        self.save_result.setText(f"{pending} 项更改待保存，离开设置将放弃这些更改。" if pending else "")
 
     def save_values(self) -> None:
         if self.start_hotkey.recording or self.stop_hotkey.recording:
@@ -508,45 +525,59 @@ class SettingsHubPage(QWidget):
             self.save_result.setText(f"快捷键无效：{exc}")
             return
         path = self.executable_path.text().strip()
-        if path and not self._save_game_path(path):
-            self.save_result.setText("设置未全部保存，请检查游戏路径及保存提示。")
+        if path and not self._check_game_path(path):
+            self.save_result.setText("请检查游戏路径后再保存。")
             return
+        path = self.executable_path.text().strip()
+        updates = {
+            "game/executable_path": path,
+            "game/launch_if_not_running": self.launch_if_needed.isChecked(),
+            "game/window_timeout_sec": self.window_timeout.value(),
+            "game/max_settle_rounds": self.settle_rounds.value(),
+            "game/force_after_timeout": bool(self.close_mode.currentData()),
+            "game/graceful_timeout_sec": self.close_timeout.value(),
+            "workflow/close_on_failure": self.close_on_failure.isChecked(),
+        }
+        storage = self._settings.settings
+        prior_values = {key: storage.value(key) for key in (
+            *updates, TRADE_INPUTS_KEY, "trade/city_defaults_version", "execution/hotkeys_json",
+        )}
+        undo_hotkeys: Callable[[], None] | None = None
+        if self._hotkey_binder is not None:
+            try:
+                undo_hotkeys = self._hotkey_binder(start, stop)
+            except ValueError as exc:
+                self.show_hotkey_status(f"快捷键未保存：{exc}", error=True)
+                self.save_result.setText(f"请修改快捷键后再保存：{exc}")
+                return
         try:
-            if not path:
-                self._settings.set_value("game/executable_path", "")
-            self._settings.set_value("game/launch_if_not_running", self.launch_if_needed.isChecked())
-            self._settings.set_value("game/window_timeout_sec", self.window_timeout.value())
-            self._settings.set_value("game/max_settle_rounds", self.settle_rounds.value())
-            self._settings.set_value("game/force_after_timeout", bool(self.close_mode.currentData()))
-            self._settings.set_value("game/graceful_timeout_sec", self.close_timeout.value())
-            self._settings.set_value("workflow/close_on_failure", self.close_on_failure.isChecked())
             trade_inputs = self._settings.load_trade_inputs()
             trade_inputs["arrival_timeout_seconds"] = self.trade_arrival_timeout.value() * 60
+            for key, value in updates.items():
+                storage.setValue(key, value)
             self._settings.save_trade_inputs(trade_inputs)
-            self._settings.sync_checked()
-        except OSError as exc:
-            self.save_result.setText(f"设置保存失败：{exc}")
-            return
-        if not path:
-            self.gamePathSaved.emit("")
-        undo_hotkeys: Callable[[], None] | None = None
-        try:
-            if self._hotkey_binder is not None:
-                undo_hotkeys = self._hotkey_binder(start, stop)
             self._settings.save_hotkeys(start, stop)
         except (ValueError, OSError) as exc:
+            for key, previous in prior_values.items():
+                if previous is None:
+                    storage.remove(key)
+                else:
+                    storage.setValue(key, previous)
+            storage.sync()
             rollback = ""
             if undo_hotkeys is not None:
                 try:
                     undo_hotkeys()
                 except ValueError as restore_error:
                     rollback = f"；原快捷键恢复失败：{restore_error}"
-            self.show_hotkey_status(f"快捷键未保存：{exc}{rollback}", error=True)
-            self.save_result.setText(f"快捷键保存失败：{exc}{rollback}")
+            self.save_result.setText(f"设置保存失败：{exc}{rollback}")
             return
         self.start_hotkey.set_shortcut(start)
         self.stop_hotkey.set_shortcut(stop)
+        self._saved_values = self._form_values()
         self.save_result.setText("设置已保存")
+        self._set_detection_status("路径已保存" if path else "未设置游戏路径", "")
+        self.gamePathSaved.emit(path)
         self.settingsSaved.emit()
 
     def startup_inputs(self) -> dict[str, object]:
@@ -565,14 +596,18 @@ class SettingsHubPage(QWidget):
         }
 
     def close_on_failure_enabled(self) -> bool:
-        return self.close_on_failure.isChecked()
+        return self._bool_value("workflow/close_on_failure", False)
 
     def trade_arrival_timeout_seconds(self) -> int:
         return self.trade_arrival_timeout.value() * 60
 
-    def _cancel(self) -> None:
+    def discard_draft(self) -> None:
         self.load_values()
+        self._reset_detection_status()
         self.save_result.clear()
+
+    def _cancel(self) -> None:
+        self.discard_draft()
         self.backRequested.emit()
 
     def _bool_value(self, key: str, default: bool) -> bool:

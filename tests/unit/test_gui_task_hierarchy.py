@@ -62,6 +62,7 @@ def test_only_real_pages_and_visible_history_navigation(window):
 
 
 def test_developer_tools_require_available_catalog_and_build_once(window):
+    window._settings.set_value("game/use_input_bridge", True)
     page = window.small_tasks_page
     user = page.consciousness_deep_dive_panel
     assert page.deep_dive_developer_panel is None
@@ -104,6 +105,7 @@ def test_developer_tools_require_available_catalog_and_build_once(window):
     ("success", False, "error"),
 ])
 def test_first_planned_run_without_developer_page(window, runner_status, terminal, expected):
+    window._settings.set_value("game/use_input_bridge", True)
     page = window.small_tasks_page
     panel = page.consciousness_deep_dive_panel
     calls, cancels = [], []

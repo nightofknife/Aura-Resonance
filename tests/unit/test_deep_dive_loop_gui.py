@@ -73,11 +73,15 @@ def test_panel_loop_inputs_progress_and_cancel_controls():
 def test_window_dispatches_loop_without_gui_timeout():
     sent=[];begun=[]
     fake=SimpleNamespace(_busy=False,_workflow_active=False,_commerce_active=False,_small_task_active_ref='',
-        small_tasks_page=SimpleNamespace(consciousness_deep_dive_panel=SimpleNamespace(begin_loop=lambda:begun.append(True))),
+        _require_deep_dive_bridge=lambda:True,
+        small_tasks_page=SimpleNamespace(
+            consciousness_deep_dive_panel=SimpleNamespace(),
+            begin_deep_dive_loop=begun.append,
+        ),
         requestRunPcTask=SimpleNamespace(emit=lambda *args:sent.append(args)))
     inputs = {"loop_count": 0, "dive_depth": 2, "opening_strategy": "revival"}
     ResonanceMainWindow._run_deep_dive_loop(fake, inputs)
-    assert begun==[True]
+    assert begun == [inputs]
     assert sent[0][0]==PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF
     assert sent[0][1] == inputs and sent[0][3] == 0.0
 

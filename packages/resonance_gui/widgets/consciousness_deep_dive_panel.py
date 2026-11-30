@@ -89,6 +89,11 @@ class ConsciousnessDeepDivePanel(QWidget):
         layout.addWidget(title)
         layout.addWidget(note)
 
+        bridge_note = QLabel("运行前须在「设置 → 游戏与启动」中开启「使用桥接输入器」。", self)
+        bridge_note.setWordWrap(True)
+        bridge_note.setProperty("caption", True)
+        layout.addWidget(bridge_note)
+
         self.status_label = QLabel("尚未运行", self)
         self.status_label.setObjectName("deepDiveStatus")
         self.status_label.setWordWrap(True)
@@ -106,6 +111,8 @@ class ConsciousnessDeepDivePanel(QWidget):
             layout.addWidget(loop_note)
 
             loop_form = QFormLayout()
+            self.loop_options_form = loop_form
+            self.loop_description = loop_note
             self.dive_depth_combo = QComboBox(self)
             for depth, label in _DIVE_DEPTH_LABELS.items():
                 self.dive_depth_combo.addItem(label, depth)
@@ -155,10 +162,12 @@ class ConsciousnessDeepDivePanel(QWidget):
             planned_run_note.setProperty("caption", True)
             layout.addWidget(planned_run_note)
             planned_run_options = QHBoxLayout()
+            self.planned_description = planned_run_note
             safety_label = QLabel("自动运行回合安全上限", self)
             safety_note = ("本次关卡内自动运行跨位面累计完成的棋盘回合数。达到上限后停在关卡内。"
                            "完整循环的每局使用默认上限 100 回合。")
             safety_label.setToolTip(safety_note)
+            self.safety_label = safety_label
             planned_run_options.addWidget(safety_label)
             self.planned_run_safety_limit_spin = QSpinBox(self)
             self.planned_run_safety_limit_spin.setRange(1, 100)
@@ -262,6 +271,14 @@ class ConsciousnessDeepDivePanel(QWidget):
             self.loop_button.clicked.connect(self._request_loop)
             entry_actions.addWidget(self.loop_button)
         root.addWidget(action_band)
+
+    def show_run_options(self, *, planned: bool) -> None:
+        self.loop_description.setVisible(not planned)
+        for row in range(3):
+            self.loop_options_form.setRowVisible(row, not planned)
+        self.planned_description.setVisible(planned)
+        self.safety_label.setVisible(planned)
+        self.planned_run_safety_limit_spin.setVisible(planned)
 
     def begin_scan(self) -> None:
         self._mode = "scan"

@@ -25,11 +25,60 @@ DEFAULT_PASSENGER_OPTIONS: dict[str, Any] = {
 }
 
 
+DEFAULT_PASSENGER_SETTINGS = {
+    "max_flyers": 0,
+    "min_trip_revenue": 0,
+    "seat_level": DEFAULT_PASSENGER_OPTIONS["seat_level"],
+    "furniture_bonus_bps": DEFAULT_PASSENGER_OPTIONS["furniture_bonus_bps"],
+    "recruitment_city_ids": None,
+}
+
+
 def _integer(value: Any, name: str, minimum: int, maximum: int | None = None) -> int:
     if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
         bound = f"{minimum}..{maximum}" if maximum is not None else f">= {minimum}"
         raise ValueError(f"passenger {name} must be an integer {bound}")
     return value
+
+
+def _recruitment_cities(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(not isinstance(city, str) or not city.strip() for city in value):
+        raise ValueError("passenger recruitment_city_ids must be a list of nonempty city IDs")
+    return list(dict.fromkeys(city.strip() for city in value))
+
+
+def normalize_passenger_settings(options: Any, *, migrate_legacy: bool = False) -> dict[str, Any]:
+    """Read the user-managed freight passenger settings and migrate saved input when requested."""
+    if options is None:
+        options = {}
+    if not isinstance(options, Mapping):
+        raise ValueError("passenger_options must be an object")
+    unknown = set(options) - DEFAULT_PASSENGER_SETTINGS.keys()
+    if migrate_legacy:
+        unknown -= DEFAULT_PASSENGER_OPTIONS.keys()
+    if unknown:
+        raise ValueError(f"unknown passenger options: {', '.join(sorted(map(str, unknown)))}")
+
+    max_flyers = options.get("max_flyers", DEFAULT_PASSENGER_SETTINGS["max_flyers"])
+    if migrate_legacy and "max_flyers" not in options and "flyer_target" in options:
+        legacy_target = _integer(options["flyer_target"], "flyer_target", 0)
+        max_flyers = legacy_target or None
+    return {
+        "max_flyers": None if max_flyers is None else _integer(max_flyers, "max_flyers", 0),
+        "min_trip_revenue": _integer(
+            options.get("min_trip_revenue", DEFAULT_PASSENGER_SETTINGS["min_trip_revenue"]), "min_trip_revenue", 0,
+        ),
+        "seat_level": _integer(
+            options.get("seat_level", DEFAULT_PASSENGER_SETTINGS["seat_level"]), "seat_level", 1, 5,
+        ),
+        "furniture_bonus_bps": _integer(
+            options.get("furniture_bonus_bps", DEFAULT_PASSENGER_SETTINGS["furniture_bonus_bps"]),
+            "furniture_bonus_bps", 0,
+        ),
+        "recruitment_city_ids": _recruitment_cities(options.get("recruitment_city_ids")),
+    }
 
 
 def normalize_passenger_options(options: Any, *, enabled: bool = True) -> dict[str, Any]:
@@ -50,13 +99,7 @@ def normalize_passenger_options(options: Any, *, enabled: bool = True) -> dict[s
     else:
         _integer(capacity, "seat_capacity", 1)
     _integer(result["flyer_target"], "flyer_target", 0)
-    cities = result["recruitment_city_ids"]
-    if cities is not None:
-        if not isinstance(cities, list) or any(
-            not isinstance(city, str) or not city.strip() for city in cities
-        ):
-            raise ValueError("passenger recruitment_city_ids must be a list of nonempty city IDs")
-        result["recruitment_city_ids"] = list(dict.fromkeys(city.strip() for city in cities))
+    result["recruitment_city_ids"] = _recruitment_cities(result["recruitment_city_ids"])
     _integer(result["transport_level"], "transport_level", 1, 100)
     _integer(result["seat_level"], "seat_level", 1, 5)
     _integer(result["furniture_bonus_bps"], "furniture_bonus_bps", 0)

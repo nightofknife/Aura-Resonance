@@ -4,10 +4,12 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPoint, QSettings, Qt, QCoreApplication, QEvent, QTimer
-from PySide6.QtWidgets import QApplication, QSpinBox
+from PySide6.QtCore import QPoint, QSettings, Qt, QCoreApplication, QEvent
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QDialogButtonBox, QSpinBox
 
-from packages.resonance_gui.config_repository import ResonanceConfigRepository, TRADE_PREVIEW_REQUEST_KEYS
+from packages.resonance_gui.config_repository import (
+    PC_TRADE_CITY_OPTIONS, ResonanceConfigRepository, TRADE_PREVIEW_REQUEST_KEYS,
+)
 from packages.resonance_gui.logic import normalize_trade_task_inputs, trade_result_summary
 from packages.resonance_gui.widgets.trade_page import TradePage, ProductUnlockDialog
 from packages.resonance_gui.widgets.toggle_button import ToggleButton
@@ -26,6 +28,25 @@ def page(tmp_path):
     app.processEvents()
 
 
+def _edit_city_dialog(button, monkeypatch, edit, result):
+    errors = []
+
+    def edit_without_modal_loop(dialog):
+        try:
+            assert dialog.windowTitle() == "参与城市与最低到达次数"
+            edit(dialog)
+        except Exception as error:
+            errors.append(error)
+            return QDialog.DialogCode.Rejected
+        return result
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(QDialog, "exec", edit_without_modal_loop)
+        button.click()
+    if errors:
+        raise errors[0]
+
+
 def test_default_contract(page):
     inputs = page.collect_task_inputs()
     assert inputs["trade_mode"] == "free"
@@ -41,17 +62,21 @@ def test_default_contract(page):
     assert not {"start_city_id", "auto_book", "trade_level", "active_events"} & inputs.keys()
 
 
-def test_arrival_dialog_persists_minimum_counts_and_only_dispatches_for_free(page):
+def test_arrival_dialog_persists_minimum_counts_and_only_dispatches_for_free(page, monkeypatch):
     page._set_available_cities(set(page.selected_city_ids()) - {"9"})
-    def set_counts():
-        dialog = QApplication.activeModalWidget()
+
+    def set_counts(dialog):
         fields = {field.accessibleName(): field for field in dialog.findChildren(QSpinBox)}
         fields["岚心城最低到达次数"].setValue(2)
         fields["淘金乐园最低到达次数"].setValue(1)
-        dialog.accept()
-    QTimer.singleShot(0, set_counts)
-    page.arrivals_button.click()
-    page.ignore_unmet_arrivals.setChecked(True)
+        apply_button = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save)
+        assert not apply_button.isEnabled()
+        fallback = next(button for button in dialog.findChildren(QAbstractButton)
+                        if button.text() == "无法满足到达次数时，按普通跑商规划")
+        fallback.setChecked(True)
+        assert apply_button.isEnabled()
+
+    _edit_city_dialog(page.arrivals_button, monkeypatch, set_counts, QDialog.DialogCode.Accepted)
     task = page.collect_task_inputs()
     assert task["required_arrivals"] == {"15": 2, "9": 1}
     assert "9" not in task["available_city_ids"] and task["ignore_unmet_arrivals"] is True
@@ -71,7 +96,7 @@ def test_all_freight_toggle_buttons_have_hover_explanations(page):
 
 
 @pytest.mark.parametrize("preview", [False, True])
-def test_route_summary_and_city_dialog_commit_only_on_apply(page, preview):
+def test_route_summary_and_city_dialog_commit_only_on_apply(page, preview, monkeypatch):
     widget = TradePage(page._settings, preview_mode=True) if preview else page
     widget.resize(1440, 1000)
     widget.show()
@@ -86,20 +111,16 @@ def test_route_summary_and_city_dialog_commit_only_on_apply(page, preview):
     before = widget.selected_city_ids()
     observed_drafts = []
 
-    def edit_cities(accept):
-        dialog = QApplication.activeModalWidget()
-        dialog.city_buttons["1"].click()
+    def edit_cities(dialog):
+        city_name = dict(PC_TRADE_CITY_OPTIONS)["1"]
+        checkbox = next(button for button in dialog.findChildren(QAbstractButton)
+                        if button.accessibleName() == f"{city_name}参与规划")
+        checkbox.click()
         observed_drafts.append(widget.selected_city_ids())
-        if accept:
-            dialog.accept()
-        else:
-            dialog.reject()
 
-    QTimer.singleShot(0, lambda: edit_cities(False))
-    widget.cities_button.click()
+    _edit_city_dialog(widget.cities_button, monkeypatch, edit_cities, QDialog.DialogCode.Rejected)
     assert widget.selected_city_ids() == before
-    QTimer.singleShot(0, lambda: edit_cities(True))
-    widget.cities_button.click()
+    _edit_city_dialog(widget.cities_button, monkeypatch, edit_cities, QDialog.DialogCode.Accepted)
     assert observed_drafts == [before, before]
     assert "19 / 21" in widget.cities_note.text()
     assert widget.selected_city_ids() == [city for city in before if city != "1"]

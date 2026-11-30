@@ -254,3 +254,95 @@ def test_native_catalog_is_self_contained_and_produces_a_bounded_plan():
     assert result["expected_revenue"] > 0
     assert all(t["expected_passengers"] <= 64 for t in result["trips"])
     assert source == before
+
+
+@pytest.mark.parametrize(("cap", "accepted"), [(39, False), (40, True), (129, True)])
+def test_allowance_compares_expected_net_debit_after_refunds(simple_model, cap, accepted):
+    plan = planner.build_passenger_plan(
+        route("A", "B"), {"seat_capacity": 64}, inventory=455, max_flyers=cap,
+    )
+
+    if accepted:
+        trip, = plan["trips"]
+        assert trip["maximum_flyers"] == 450
+        assert trip["expected_flyers_used"] == plan["expected_flyers_used"] == 40
+        assert trip["expected_passengers"] == 64
+    else:
+        assert plan["trips"] == []
+        assert plan["expected_flyers_used"] == 0
+        assert plan["stop_reason"] == "passenger_max_flyers_exceeded"
+
+
+def test_allowance_covers_cumulative_net_debits_without_trimming_maximum(simple_model):
+    distances = simple_model["raw_distances"]
+    distances["A"].update({"C": 0, "D": 0})
+    distances["B"]["D"] = 0
+    source = route("A", "B", "C", "D")
+    options = {"seat_capacity": 64}
+
+    below_two_trips = planner.build_passenger_plan(source, options, inventory=455, max_flyers=79)
+    assert below_two_trips["expected_flyers_used"] == 40
+    assert len(below_two_trips["trips"]) == 1
+
+    two_trips = planner.build_passenger_plan(source, options, inventory=455, max_flyers=80)
+    assert two_trips["expected_flyers_used"] == 80
+    assert [trip["maximum_flyers"] for trip in two_trips["trips"]] == [450, 410]
+    assert [trip["expected_flyers_used"] for trip in two_trips["trips"]] == [40, 40]
+
+
+def test_later_trip_can_fit_allowance_when_earlier_trip_does_not(simple_model):
+    simple_model["raw_distances"]["A"]["C"] = 0
+    simple_model["raw_distances"]["B"]["C"] = 10_000
+    simple_model["distance_buckets"][0].update(adPassageMin=8, adPassageMax=8)
+    simple_model["distance_buckets"].append({
+        "distance": 10_000, "adPassageMin": 16, "adPassageMax": 16, "earning": 1,
+    })
+
+    plan = planner.build_passenger_plan(
+        route("A", "B", "C"), {"seat_capacity": 64}, inventory=455, max_flyers=70,
+    )
+
+    trip, = plan["trips"]
+    assert (trip["from_city_id"], trip["to_city_id"]) == ("B", "C")
+    assert trip["maximum_flyers"] == 450
+    assert trip["expected_flyers_used"] == 40
+
+
+def test_revenue_floor_is_per_trip_and_accepts_an_exact_match(simple_model):
+    simple_model["raw_distances"]["A"]["C"] = 0
+    simple_model["raw_distances"]["B"]["C"] = 10000
+    source = route("A", "B", "C")
+    options = {"seat_capacity": 16, "seat_level": 5, "furniture_bonus_bps": 0}
+
+    at_floor = planner.build_passenger_plan(
+        source, options, inventory=20, max_flyers=20, min_trip_revenue=9600,
+    )
+    assert [(trip["from_city_id"], trip["to_city_id"]) for trip in at_floor["trips"]] == [("B", "C")]
+    assert at_floor["trips"][0]["expected_revenue"] == 9600
+
+    above_floor = planner.build_passenger_plan(
+        source, options, inventory=20, max_flyers=20, min_trip_revenue=9601,
+    )
+    assert above_floor["trips"] == []
+    assert above_floor["stop_reason"] == "passenger_revenue_below_minimum"
+
+
+def test_quote_reprices_with_selected_seats_and_furniture_bonus(simple_model):
+    simple_model["passengers"]["1"]["demand"] = {
+        "comfort": [{"common": 0, "most": 100, "out": -1, "pay": 100}],
+    }
+    options = normalize_passenger_options({
+        "seat_capacity": 32, "seat_level": 2, "furniture_bonus_bps": 2500,
+    })
+    plan = planner.build_passenger_plan(
+        route("A", "B"), options, inventory=50, max_flyers=50,
+    )
+    trip, = plan["trips"]
+    assert trip["expected_revenue"] == 8800
+
+    quote = planner.price_passenger_quote(trip, options, 10)
+    assert quote["maximum_flyers"] == 10
+    assert quote["expected_passengers"] == 16
+    assert quote["expected_ticket_revenue"] == 2400
+    assert quote["expected_extra_revenue"] == 2000
+    assert quote["expected_revenue"] == 4400

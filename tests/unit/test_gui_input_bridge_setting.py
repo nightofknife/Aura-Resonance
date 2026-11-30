@@ -33,62 +33,63 @@ def test_checkbox_defaults_warning_and_persistence(repository, monkeypatch):
     warning = Mock()
     monkeypatch.setattr(QMessageBox, "warning", warning)
     page = SettingsHubPage(repository)
+    changes = []
+    page.inputBridgeEnabledChanged.connect(changes.append)
     assert not page.use_input_bridge.isChecked()
     assert page.use_input_bridge.text() == "使用桥接输入器"
-    assert page.input_bridge_status.text() == "未启用"
     page.use_input_bridge.click()
     warning.assert_called_once_with(
         page,
         "风险提示",
         "有违规风险，自行使用。\n\n"
-        "保存设置后，下一次桥接任务会自动加载输入器。"
+        "切换后立即保存，下一次桥接任务会自动加载输入器。"
         "如果游戏中仍加载着不支持热更新的旧版桥接器，需要重启游戏一次。",
     )
-    assert not repository.value("game/use_input_bridge", False)
-    assert page.input_bridge_status.text() == "未启用（待保存）"
-    page.save_values()
-    assert page.input_bridge_status.text() == "已启用"
+    assert repository.value("game/use_input_bridge", False) is True
+    assert changes == [True]
     restored = SettingsHubPage(repository)
     assert restored.use_input_bridge.isChecked()
-    assert restored.input_bridge_status.text() == "已启用"
-    assert warning.call_count == 1
-    restored.use_input_bridge.click()
-    assert restored.input_bridge_status.text() == "已启用（待保存）"
-    restored._cancel()
-    assert restored.use_input_bridge.isChecked()
-    assert restored.input_bridge_status.text() == "已启用"
-    restored.use_input_bridge.click()
-    restored.save_values()
-    assert not repository.value("game/use_input_bridge", False)
-    assert restored.input_bridge_status.text() == "未启用"
+
+    page.use_input_bridge.click()
+    page.discard_draft()
+    assert repository.value("game/use_input_bridge", True) is False
+    assert changes == [True, False]
+    assert not page.use_input_bridge.isChecked()
     assert warning.call_count == 1
 
 
-def test_bridge_status_keeps_saved_value_when_save_fails(repository, monkeypatch):
+def test_bridge_toggle_keeps_saved_value_when_immediate_save_fails(repository, monkeypatch):
     page = SettingsHubPage(repository)
-    page.use_input_bridge.setChecked(True)
+    changes = []
+    page.inputBridgeEnabledChanged.connect(changes.append)
+    monkeypatch.setattr(QMessageBox, "warning", Mock())
     monkeypatch.setattr(repository, "sync_checked", Mock(side_effect=OSError("不可写")))
 
-    page.save_values()
+    page.use_input_bridge.click()
 
-    assert page.input_bridge_status.text() == "未启用（待保存）"
-    assert "设置保存失败" in page.save_result.text()
+    assert not page.use_input_bridge.isChecked()
+    assert repository.value("game/use_input_bridge", True) is False
+    assert changes == []
+    assert "输入桥接设置保存失败" in page.bridge_feedback.text()
 
 
 def test_status_box_displays_game_version_and_compares_the_bundle(repository):
-    repository.set_value("game/use_input_bridge", True)
     page = SettingsHubPage(repository)
     host, bundle = "A" * 64, "B" * 64
-    page.set_input_bridge_version({"state": "loaded", "host_hash": host, "bundled_hash": bundle})
-    assert page.input_bridge_status.text() == "已启用 · 游戏内版本 AAAAAAAAAA（与随包不同）"
-    assert page.input_bridge_status.property("status") == "warning"
-    assert host in page.input_bridge_status.toolTip() and bundle in page.input_bridge_status.toolTip()
-    page.set_input_bridge_version({"state": "loaded", "host_hash": bundle, "bundled_hash": bundle})
-    assert page.input_bridge_status.text() == "已启用 · 游戏内版本 BBBBBBBBBB（与随包一致）"
-    page.set_input_bridge_version({"state": "legacy"})
-    assert page.input_bridge_status.text() == "已启用 · 旧版桥接器 · 版本未知"
-    page.set_input_bridge_version({"state": "unloaded"})
-    assert page.input_bridge_status.text() == "已启用 · 桥接器未加载"
+    page.show_input_bridge_status({"state": "ready", "host_hash": host, "bundled_hash": bundle})
+    assert page.bridge_status.text() == "桥接器已加载，可用"
+    assert page.bridge_loaded_version.text() == "AAAAAAAAAAAA（与本包不同）"
+    assert page.bridge_loaded_version.property("status") == "warning"
+    assert page.bridge_loaded_version.toolTip() == host
+    assert page.bridge_bundled_version.toolTip() == bundle
+
+    page.show_input_bridge_status({"state": "ready", "host_hash": bundle, "bundled_hash": bundle})
+    assert page.bridge_loaded_version.text() == "BBBBBBBBBBBB（与本包一致）"
+    assert page.bridge_loaded_version.property("status") != "warning"
+
+    page.show_input_bridge_status({"state": "restart_required"})
+    assert "请重启游戏" in page.bridge_status.text()
+    assert page.bridge_loaded_version.text() == "—"
 
 
 @pytest.mark.parametrize("reply,expected", [
@@ -121,32 +122,68 @@ def test_version_probe_only_queries_existing_host(monkeypatch, tmp_path, reply, 
         assert result["bundled_hash"] == hashlib.sha256(dll).hexdigest().upper()
 
 
-def test_target_status_relays_bridge_version_to_settings_page(repository, monkeypatch):
+def test_target_status_and_input_bridge_status_use_separate_services(monkeypatch):
     target = {"pid": 42}
-    version = {"state": "loaded", "host_hash": "A" * 64, "bundled_hash": "B" * 64}
-    probe = Mock(return_value=version)
-    runtime = SimpleNamespace(target_summary=lambda: target, self_check=lambda: {},
-                              input_bridge_status=probe)
+    version = {"state": "ready", "host_hash": "A" * 64, "bundled_hash": "B" * 64}
+    runtime = SimpleNamespace(target_summary=lambda: target, self_check=lambda: {})
+    bridge = SimpleNamespace(installation_status=Mock(return_value=version))
+    lookup = Mock(side_effect={
+        "target_runtime": runtime,
+        "plans/resonance_pc/resonance_pc_input_bridge": bridge,
+    }.__getitem__)
     runner = EmbeddedGameRunner()
     monkeypatch.setattr(runner, "_ensure_running_runtime", Mock())
-    monkeypatch.setattr(game_runner.service_registry, "get_service_instance", Mock(return_value=runtime))
-    payload = runner.target_status(game_name="resonance_pc")
-    probe.assert_called_once_with(target)
+    monkeypatch.setattr(game_runner.service_registry, "get_service_instance", lookup)
 
-    window = ResonanceMainWindow(settings=repository, initialize_on_startup=False, update_checker=lambda: "")
+    payload = runner.target_status(game_name="resonance_pc")
+    assert payload["target"] == target
+    assert "input_bridge" not in payload
+    lookup.assert_called_once_with("target_runtime")
+    bridge.installation_status.assert_not_called()
+
+    assert runner.input_bridge_status() == version
+    lookup.assert_called_with("plans/resonance_pc/resonance_pc_input_bridge")
+    bridge.installation_status.assert_called_once_with()
+
+
+def test_settings_polls_bridge_while_visible_and_reports_reinstall(repository):
+    version = {"state": "ready", "host_hash": "A" * 64, "bundled_hash": "A" * 64}
+    runner = SimpleNamespace(
+        input_bridge_status=Mock(return_value=version),
+        reinstall_input_bridge=Mock(return_value=version),
+        target_status=Mock(),
+    )
+    worker = RunnerBridge(runner_factory=lambda: runner)
+    page = SettingsHubPage(repository)
+    page.inputBridgeStatusRequested.connect(worker.refresh_input_bridge)
+    page.inputBridgeReinstallRequested.connect(worker.reinstall_input_bridge)
+    worker.inputBridgeStatusChanged.connect(page.show_input_bridge_status)
+    worker.inputBridgeReinstallFinished.connect(page.finish_input_bridge_reinstall)
     try:
-        window.requestRefreshTarget.disconnect()
-        requested = Mock()
-        window.requestRefreshTarget.connect(requested)
-        window._switch_page("settings")
-        requested.assert_called_once()
-        window._set_global_target_status(payload)
-        assert "游戏内版本 AAAAAAAAAA（与随包不同）" in window.settings_page.input_bridge_status.text()
-        assert window._bridge_status_timer.isActive()
-        window._switch_page("workflow")
-        assert not window._bridge_status_timer.isActive()
+        page.show()
+        QApplication.processEvents()
+        runner.input_bridge_status.assert_called_once_with()
+        assert page._bridge_refresh_timer.isActive()
+        assert page.bridge_loaded_version.text() == "AAAAAAAAAAAA（与本包一致）"
+
+        worker._busy = True
+        page.bridge_reinstall_button.click()
+        runner.reinstall_input_bridge.assert_not_called()
+        assert "请先停止" in page.bridge_feedback.text()
+
+        worker._busy = False
+        page.bridge_reinstall_button.click()
+        runner.reinstall_input_bridge.assert_called_once_with()
+        assert "已加载本包" in page.bridge_feedback.text()
+        assert page.bridge_refresh_button.isEnabled()
+        runner.target_status.assert_not_called()
+
+        page.hide()
+        assert not page._bridge_refresh_timer.isActive()
+        page._refresh_input_bridge()
+        runner.input_bridge_status.assert_called_once_with()
     finally:
-        window.close()
+        page.close()
 
 
 def test_main_window_sync_locks_during_work(repository):

@@ -71,6 +71,10 @@ from .widgets import BattlePage, TradePage, SettingsHubPage, SmallTasksPage, Wor
 from .widgets.run_detail import RunDetailView
 from .widgets.failure_details import FailureDetailsButton
 from .widgets.tutorial_page import TutorialHelpButton
+from .widgets.small_tasks_page import (
+    AFFIX_REFRESH_TASK_ID, CALCULATION_RECORDING_TASK_ID, CONSCIOUSNESS_DEEP_DIVE_TASK_ID,
+    ETERNAL_SCUFFLE_TASK_ID, TRADE_PREVIEW_TASK_ID,
+)
 
 
 class ResonanceMainWindow(QMainWindow):
@@ -367,7 +371,7 @@ class ResonanceMainWindow(QMainWindow):
         self.settings_page.gamePathSaved.connect(
             lambda path: self.workflow_page.startup_path_label.setText(f"游戏路径：{path or '未设置'}")
         )
-        self.settings_page.inputBridgeEnabledChanged.connect(self.requestInputBridgeEnabled.emit)
+        self.settings_page.inputBridgeEnabledChanged.connect(self._sync_input_bridge_setting)
         self.settings_page.inputBridgeStatusRequested.connect(self.requestInputBridgeStatus.emit)
         self.settings_page.inputBridgeReinstallRequested.connect(self._reinstall_input_bridge)
         self.trade_page.auto_sparkling_water.toggled.connect(self._save_auto_sparkling_water)
@@ -407,6 +411,11 @@ class ResonanceMainWindow(QMainWindow):
             self._switch_page(destination)
 
     def _switch_page(self, name: str) -> None:
+        was_settings = not self.page_stack.isHidden() and self.page_stack.currentWidget() is self.settings_page
+        if was_settings and name != "settings":
+            self.settings_page.discard_draft()
+        elif name == "settings" and not was_settings:
+            self.settings_page.load_values()
         showing_tutorial = name == "tutorial"
         if not showing_tutorial:
             self.page_stack.setCurrentWidget(self._pages[name])
@@ -497,11 +506,10 @@ class ResonanceMainWindow(QMainWindow):
         self._bridge.taskDispatched.connect(self._on_task_dispatched)
         self._bridge.runUpdated.connect(self._on_run_updated)
         self._bridge.tradeProgress.connect(self._on_trade_progress)
-        self._bridge.calculationRecordingProgress.connect(self.small_tasks_page.calculation_recording_panel.apply_progress)
-        self._bridge.eternalScuffleProgress.connect(self.small_tasks_page.eternal_scuffle_panel.apply_progress)
-        self._bridge.affixRefreshProgress.connect(self.small_tasks_page.affix_refresh_panel.apply_progress)
-        self._bridge.deepDiveLoopProgress.connect(self.small_tasks_page.consciousness_deep_dive_panel.apply_loop_progress)
-        self._bridge.deepDivePlannedRunProgress.connect(self.small_tasks_page.consciousness_deep_dive_panel.apply_planned_run_progress)
+        for signal in (self._bridge.calculationRecordingProgress, self._bridge.eternalScuffleProgress,
+                       self._bridge.affixRefreshProgress, self._bridge.deepDiveLoopProgress,
+                       self._bridge.deepDivePlannedRunProgress):
+            signal.connect(self._on_independent_progress)
         self._bridge.tradeProgress.connect(self._on_workflow_trade_progress)
         self._bridge.targetStatusChanged.connect(self.trade_page.set_target_status)
         self._bridge.targetStatusChanged.connect(self.battle_page.set_target_status)
@@ -517,6 +525,19 @@ class ResonanceMainWindow(QMainWindow):
         self._bridge.busyChanged.connect(self._on_busy_changed)
         self._bridge.logMessage.connect(self._on_log_message)
         self._bridge_thread.start()
+
+    @Slot(dict)
+    def _on_independent_progress(self, event: dict[str, Any]) -> None:
+        task_id = {
+            PC_CALCULATION_RECORDING_TASK_REF: CALCULATION_RECORDING_TASK_ID,
+            PC_ETERNAL_SCUFFLE_TASK_REF: ETERNAL_SCUFFLE_TASK_ID,
+            PC_AFFIX_REFRESH_TASK_REF: AFFIX_REFRESH_TASK_ID,
+            PC_AFFIX_REFRESH_READ_TASK_REF: AFFIX_REFRESH_TASK_ID,
+            PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF: CONSCIOUSNESS_DEEP_DIVE_TASK_ID,
+            PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF: CONSCIOUSNESS_DEEP_DIVE_TASK_ID,
+        }.get(self._small_task_active_ref)
+        if task_id:
+            self.small_tasks_page.apply_task_progress(task_id, event)
 
     @Slot(dict)
     def _on_workflow_trade_progress(self, event: dict[str, Any]) -> None:
@@ -598,7 +619,8 @@ class ResonanceMainWindow(QMainWindow):
         self._begin_workflow(pending, ["trade"], trade)
 
     def _preview_pc_trade(self, inputs: object, _unused_timeout: float) -> None:
-        if self._busy or self._workflow_active or self._small_task_active_ref:
+        if (self._busy or self._workflow_active or self._small_task_active_ref
+                or self.small_tasks_page.progress_controller.active_task_id):
             return
         preview_inputs = dict(inputs) if isinstance(inputs, dict) else {}
         preview_inputs = {
@@ -608,6 +630,7 @@ class ResonanceMainWindow(QMainWindow):
             key: value for key, value in normalize_trade_task_inputs(preview_inputs).items()
             if key in TRADE_PREVIEW_REQUEST_KEYS
         }
+        self.small_tasks_page.progress_controller.begin(TRADE_PREVIEW_TASK_ID, preview_inputs)
         self.requestPreviewPcTrade.emit(
             preview_inputs, float(self._preferences.timeout_sec)
         )
@@ -621,11 +644,17 @@ class ResonanceMainWindow(QMainWindow):
 
     def _on_trade_progress(self, event: dict[str, Any]) -> None:
         page = self.trade_preview_page if self._active_kind == "trade_preview" else self.trade_page
+        previous_sequence = page._progress.sequence
         page.apply_progress(event)
+        if page is self.trade_preview_page and page._progress.sequence != previous_sequence:
+            self.small_tasks_page.progress_controller.progress(TRADE_PREVIEW_TASK_ID, event)
 
     def _on_trade_cancel_requested(self, payload: dict[str, Any]) -> None:
-        page = self.trade_preview_page if self._active_kind == "trade_preview" else self.trade_page
-        page.cancel_requested(payload)
+        self.small_tasks_page.mark_stop_requested()
+        if self._active_kind == "trade_preview":
+            self.trade_preview_page.cancel_requested(payload)
+        elif self._active_kind == "trade_run":
+            self.trade_page.cancel_requested(payload)
 
 
     def _open_trade_editor(self) -> None:
@@ -645,12 +674,14 @@ class ResonanceMainWindow(QMainWindow):
         self.settings_page.set_input_bridge_task_active(active)
         if active:
             return
+        self.requestInputBridgeEnabled.emit(self._input_bridge_enabled())
+
+    def _input_bridge_enabled(self) -> bool:
         value = self._settings.value("game/use_input_bridge", False)
-        enabled = (
+        return (
             value.strip().lower() in {"1", "true", "yes", "on"}
             if isinstance(value, str) else bool(value)
         )
-        self.requestInputBridgeEnabled.emit(enabled)
 
     def _sync_workflow_settings(self) -> None:
         path = str(self._settings.value("game/executable_path", "") or "")
@@ -682,20 +713,12 @@ class ResonanceMainWindow(QMainWindow):
             (quick.close_timeout, settings.close_timeout, "game/graceful_timeout_sec"),
         ):
             source.valueChanged.connect(lambda value, peer=target, setting=key: sync_value(peer, value, setting))
-            target.valueChanged.connect(lambda value, peer=source, setting=key: sync_value(peer, value, setting))
         quick.startup_launch.toggled.connect(lambda checked: sync_value(settings.launch_if_needed, checked, "game/launch_if_not_running", "setChecked"))
-        settings.launch_if_needed.toggled.connect(lambda checked: sync_value(quick.startup_launch, checked, "game/launch_if_not_running", "setChecked"))
         def set_close_mode(checked):
             with QSignalBlocker(settings.close_mode):
                 settings.close_mode.setCurrentIndex(0 if checked else 1)
             sync_value(quick.close_force, checked, "game/force_after_timeout", "setChecked")
         quick.close_force.toggled.connect(set_close_mode)
-        settings.close_mode.currentIndexChanged.connect(
-            lambda _index: sync_value(quick.close_force, bool(settings.close_mode.currentData()), "game/force_after_timeout", "setChecked")
-        )
-        settings.trade_arrival_timeout.valueChanged.connect(
-            lambda value: self.trade_page.arrival_timeout_minutes.setValue(value)
-        )
         def sync_arrival(value):
             with QSignalBlocker(settings.trade_arrival_timeout):
                 settings.trade_arrival_timeout.setValue(value)
@@ -868,7 +891,7 @@ class ResonanceMainWindow(QMainWindow):
             self.small_tasks_page.show_player_data_error("当前有任务正在运行，请稍后再试。")
             return
         self._small_task_active_ref = PC_PLAYER_DATA_REFRESH_TASK_REF
-        self.small_tasks_page.begin_player_data_run()
+        self.small_tasks_page.begin_player_data_run(inputs)
         self.requestRunPcTask.emit(
             PC_PLAYER_DATA_REFRESH_TASK_REF,
             inputs,
@@ -968,9 +991,21 @@ class ResonanceMainWindow(QMainWindow):
         )
 
 
+    def _require_deep_dive_bridge(self) -> bool:
+        if self._input_bridge_enabled():
+            return True
+        QMessageBox.warning(
+            self,
+            "识海深潜需要桥接",
+            "请先在「设置 → 游戏与启动」中开启「使用桥接输入器」，再启动识海深潜任务。",
+        )
+        return False
+
     def _run_deep_dive_scan(self) -> None:
         if self._busy or self._workflow_active or self._small_task_active_ref:
             self.statusBar().showMessage("当前有任务正在运行，请稍后再试。")
+            return
+        if not self._require_deep_dive_bridge():
             return
         self._small_task_active_ref = PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF
         self.small_tasks_page.begin_consciousness_deep_dive_scan()
@@ -984,8 +1019,10 @@ class ResonanceMainWindow(QMainWindow):
         if self._busy or self._workflow_active or self._small_task_active_ref:
             panel.show_loop_error('当前有任务正在运行，请稍后再试。')
             return
+        if not self._require_deep_dive_bridge():
+            return
         self._small_task_active_ref=PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF
-        panel.begin_loop()
+        self.small_tasks_page.begin_deep_dive_loop(inputs)
         # A sustained loop must not inherit the GUI's short per-task timeout.
         self.requestRunPcTask.emit(PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF,dict(inputs),'识海深潜循环',0.)
 
@@ -993,8 +1030,10 @@ class ResonanceMainWindow(QMainWindow):
         if self._busy or self._workflow_active or self._small_task_active_ref:
             self.statusBar().showMessage("当前有任务正在运行，请稍后再试。")
             return
+        if not self._require_deep_dive_bridge():
+            return
         self._small_task_active_ref = PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF
-        self.small_tasks_page.begin_consciousness_deep_dive_planned_run()
+        self.small_tasks_page.begin_consciousness_deep_dive_planned_run(inputs)
         # In-level execution owns its scan/planning budgets and the round safety limit.
         self.requestRunPcTask.emit(
             PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF,
@@ -1006,6 +1045,8 @@ class ResonanceMainWindow(QMainWindow):
     def _run_deep_dive_plan(self, inputs: dict[str, Any]) -> None:
         if self._busy or self._workflow_active or self._small_task_active_ref:
             self.statusBar().showMessage("当前有任务正在运行，请稍后再试。")
+            return
+        if not self._require_deep_dive_bridge():
             return
         self._small_task_active_ref = PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF
         self.small_tasks_page.begin_consciousness_deep_dive_plan()
@@ -1035,7 +1076,7 @@ class ResonanceMainWindow(QMainWindow):
             PC_AFFIX_REFRESH_TASK_REF: page.show_affix_refresh_error,
             PC_AFFIX_REFRESH_READ_TASK_REF: page.show_affix_refresh_error,
             PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF: page.show_consciousness_deep_dive_planned_run_error,
-            PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF: page.consciousness_deep_dive_panel.show_loop_error,
+            PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF: page.show_deep_dive_loop_error,
             PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF: page.show_consciousness_deep_dive_scan_error,
             PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF: page.show_consciousness_deep_dive_plan_error,
             PC_TEAM_RECOMMENDATION_TASK_REF: page.show_team_recommendation_error,
@@ -1259,7 +1300,7 @@ class ResonanceMainWindow(QMainWindow):
                 self._small_task_active_ref == PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF):
             planned_run = extract_deep_dive_planned_run_result(payload)
             if planned_run:
-                self.small_tasks_page.consciousness_deep_dive_panel.apply_planned_run_progress(planned_run)
+                self.small_tasks_page.apply_task_progress(CONSCIOUSNESS_DEEP_DIVE_TASK_ID, planned_run)
         if self._active_game_name == PC_GAME_NAME and self._active_kind == "trade_preview":
             self.trade_preview_page.update_run(payload)
         elif self._active_game_name == PC_GAME_NAME and self._active_kind.startswith("trade_"):
@@ -1284,6 +1325,7 @@ class ResonanceMainWindow(QMainWindow):
             player_data_result = extract_final_result(payload)
             player_data = player_data_result.get("player_data")
             small_task_owns_result = self._small_task_active_ref == task_ref
+            was_cancelled = extract_status(payload) == "cancelled"
             if isinstance(player_data, dict):
                 if task_ref == PC_PLAYER_DATA_REFRESH_TASK_REF:
                     if extract_status(payload) == "success" and player_data_result.get("success") is not False:
@@ -1293,7 +1335,7 @@ class ResonanceMainWindow(QMainWindow):
                         mark_complete=small_task_owns_result and failure is None,
                     )
                     if failure and small_task_owns_result:
-                        self._show_small_task_error(task_ref, failure_message)
+                        self.small_tasks_page.show_player_data_error(failure_message, cancelled=was_cancelled)
                 elif task_ref == PC_PLAYER_DATA_LATEST_TASK_REF:
                     self.small_tasks_page.set_snapshot(player_data)
             elif task_ref in {
@@ -1301,7 +1343,7 @@ class ResonanceMainWindow(QMainWindow):
                 PC_PLAYER_DATA_LATEST_TASK_REF,
             }:
                 if small_task_owns_result:
-                    self._show_small_task_error(task_ref, failure_message)
+                    self.small_tasks_page.show_player_data_error(failure_message, cancelled=was_cancelled)
             if small_task_owns_result:
                 self._small_task_active_ref = ""
             if task_ref in {PC_DAILY_MISSION_REWARDS_TASK_REF, PC_BATTLE_PASS_REWARDS_TASK_REF} and small_task_owns_result:
@@ -1353,11 +1395,12 @@ class ResonanceMainWindow(QMainWindow):
                         cancelled=status == "cancelled",
                     )
             team_result = player_data_result.get("team_recommendations")
-            if task_ref == PC_TEAM_RECOMMENDATION_TASK_REF:
-                if isinstance(team_result, dict):
+            if task_ref == PC_TEAM_RECOMMENDATION_TASK_REF and small_task_owns_result:
+                if isinstance(team_result, dict) and not was_cancelled and (
+                        not failure or team_result.get("status") == "blocked"):
                     self.small_tasks_page.apply_team_recommendation_result(team_result)
                 else:
-                    self.small_tasks_page.show_team_recommendation_error(failure_message)
+                    self.small_tasks_page.show_team_recommendation_error(failure_message, cancelled=was_cancelled)
                 self._small_task_active_ref = ""
             if task_ref == PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF and small_task_owns_result:
                 scan_result = extract_deep_dive_scan_result(payload)
@@ -1389,7 +1432,9 @@ class ResonanceMainWindow(QMainWindow):
                 if planned_run_result:
                     self.small_tasks_page.apply_consciousness_deep_dive_planned_run_result(planned_run_result)
                 else:
-                    self.small_tasks_page.show_consciousness_deep_dive_planned_run_error("任务未返回关卡内自动运行结果。")
+                    self.small_tasks_page.show_consciousness_deep_dive_planned_run_error(
+                        failure_message if failure else "任务未返回关卡内自动运行结果。", cancelled=was_cancelled,
+                    )
                 self._small_task_active_ref = ""
             if task_ref == PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF and small_task_owns_result:
                 plan_result = extract_deep_dive_plan_result(payload)
@@ -1411,16 +1456,24 @@ class ResonanceMainWindow(QMainWindow):
                 self._small_task_active_ref = ""
             if task_ref == PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF:
                 loop_result=player_data_result.get('deep_dive_loop')
-                panel=self.small_tasks_page.consciousness_deep_dive_panel
                 if isinstance(loop_result,dict):
                     if failure:
-                        loop_result = {**loop_result, "reason": failure_message}
-                    panel.apply_loop_result(loop_result)
+                        loop_result = {**loop_result, "success": False, "reason": failure_message}
+                    if extract_status(payload) == "cancelled":
+                        loop_result = {**loop_result, "success": False, "status": "cancelled"}
+                    self.small_tasks_page.apply_deep_dive_loop_result(loop_result)
                 else:
-                    panel.show_loop_error(failure_message)
+                    self.small_tasks_page.show_deep_dive_loop_error(
+                        failure_message, cancelled=extract_status(payload) == "cancelled",
+                    )
                 self._small_task_active_ref=''
             if kind == "trade_preview":
                 self.trade_preview_page.finish_preview(payload)
+                summary = trade_result_summary(payload)
+                state = "cancelled" if extract_status(payload) == "cancelled" else "failed" if failure else "success"
+                if failure:
+                    summary = {**summary, "reason": failure.text}
+                self.small_tasks_page.progress_controller.finish(TRADE_PREVIEW_TASK_ID, summary, state=state)
             elif kind == "trade_run":
                 self.trade_page.finish_run(payload)
                 freight_summary = trade_result_summary(payload)
@@ -1532,6 +1585,8 @@ class ResonanceMainWindow(QMainWindow):
         if not self._workflow_active:
             self.independent_failure_details.set_report(failure.text, payload)
         self._show_run_result(payload, failure)
+        if stage == "cancel_task" and self.small_tasks_page.progress_controller.active_task_id:
+            self.small_tasks_page.show_cancel_error(failure.text)
         if stage == "cancel_task" and self._small_task_active_ref == PC_CALCULATION_RECORDING_TASK_REF:
             self.small_tasks_page.calculation_recording_panel.cancel_failed(failure.text)
             return
@@ -1544,6 +1599,8 @@ class ResonanceMainWindow(QMainWindow):
             self.small_tasks_page.affix_refresh_panel.cancel_failed(failure.text)
         if stage in {"list_tasks", "list_runs", "cancel_task"}:
             return
+        if stage == "preview_pc_trade" or self._active_kind == "trade_preview":
+            self.small_tasks_page.progress_controller.finish(TRADE_PREVIEW_TASK_ID, {"reason": failure.text}, state="failed")
         failed_task_ref = str(payload.get("task_ref") or "")
         if failed_task_ref and failed_task_ref == self._small_task_active_ref:
             self._show_small_task_error(failed_task_ref, failure.text)
@@ -1595,8 +1652,7 @@ class ResonanceMainWindow(QMainWindow):
         if self._workflow_active:
             self.workflow_page._set_editing_enabled(False)
         self.small_tasks_page.set_runner_busy(busy)
-        if not self._workflow_active:
-            self.workflow_page.run_button.setEnabled(not busy)
+        self.workflow_page.set_runner_busy(busy)
         if self._workflow_active and not busy:
             if not self._workflow_stopping and self._workflow_current is not None:
                 current = self._workflow_current

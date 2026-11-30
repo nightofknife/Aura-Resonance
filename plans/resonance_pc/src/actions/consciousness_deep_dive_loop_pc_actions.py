@@ -65,6 +65,9 @@ async def save(state,store,bus):
             'completed_runs', 'run_index', 'stage', 'status', 'reason', 'reason_code', 'last_frame',
         )}
         payload['schema']=SCHEMA
+        payload['cycle_cid'] = state.get('cycle_cid', '')
+        if state.get('last_result') and (state['stage'] != 'single' or state['status'] != 'running'):
+            payload['last_result'] = state['last_result']
         try:await bus.publish(Event(name=PROGRESS,payload=payload))
         except Exception as exc:logger.warning('Deep Dive loop progress delivery failed: %s',exc)
 
@@ -106,7 +109,7 @@ async def initialize_loop(
     loop_count: int = 1, app=None, state_store=None, event_bus=None,
     dive_depth: int = 1, opening_strategy: str = 'source', interval_policy: dict | None = None,
     battle_retry_limit: int = 0, shop_policy: dict | None = None, event_option_policy: list | None = None,
-    count_failed_runs: bool = False,
+    count_failed_runs: bool = False, context=None,
 ):
     count = validate_count(loop_count)
     depth, strategy = validate_opening_options(dive_depth, opening_strategy)
@@ -116,8 +119,9 @@ async def initialize_loop(
         raise ValueError('战败重打次数必须是非负整数')
     cancel_check()
     key = 'deep_dive_loop:' + uuid4().hex
+    run_cid = context.data.get('cid') if context is not None else current_cid()
     s = {
-        'schema': SCHEMA, 'session_key': key, 'cid': str(current_cid() or ''), 'sequence': 0,
+        'schema': SCHEMA, 'session_key': key, 'cid': str(run_cid or ''), 'sequence': 0,
         'loop_count': count, 'count_failed_runs': count_failed_runs,
         'dive_depth': depth, 'opening_strategy': strategy,
         'completed_runs': 0, 'run_index': 0, 'stage': 'ready', 'status': 'running',
@@ -143,10 +147,11 @@ async def initialize_loop(
 @action_info(name='resonance_pc.deep_dive_loop_begin',public=True,read_only=False,
              description='Start bookkeeping for one cycle with a fresh child session.')
 @requires_services(state_store='core/state_store',event_bus='core/event_bus')
-async def begin_loop_run(session_key:str,state_store=None,event_bus=None):
+async def begin_loop_run(session_key:str,state_store=None,event_bus=None,context=None):
     cancel_check();s=await load(session_key,state_store)
     if s['status']!='running':return {'ok':False}
-    s.update(run_index=s['completed_runs']+1,stage='entry',last_result={})
+    cycle_cid = context.data.get('cid') if context is not None else current_cid()
+    s.update(run_index=s['completed_runs']+1, stage='entry', last_result={}, cycle_cid=str(cycle_cid or ''))
     await save(s,state_store,event_bus)
     return {
         'ok': True, 'run_index': s['run_index'],
@@ -163,6 +168,12 @@ async def checkpoint_loop(session_key:str,stage:str,child_result:dict,state_stor
     if stage not in phase_titles or s['status']!='running' or s['stage']!=stage:raise RuntimeError('循环阶段顺序不符')
     result=child_output(stage,child_result)
     result = result if isinstance(result, dict) else {}
+    if stage == 'single':
+        s['last_result'].update({key: result[key] for key in (
+            'outcome', 'game_success', 'turns_completed', 'reason', 'last_frame', 'final_frame', 'report_path',
+            'plane_index', 'rounds_remaining', 'observed_party', 'observed_formation',
+            'encounter_confirmed', 'encounter_level',
+        ) if key in result})
     restart_settled = (
         stage == 'single'
         and result.get('status') == 'restart_required'
@@ -182,9 +193,6 @@ async def checkpoint_loop(session_key:str,stage:str,child_result:dict,state_stor
             s['last_result'] = {key: result[key] for key in ('dive_depth', 'opening_strategy') if key in result}
         elif stage == 'single':
             s['stage'] = 'cleanup'
-            s['last_result'] = {**s['last_result'], **{key: result.get(key) for key in (
-                'outcome', 'game_success', 'turns_completed', 'reason', 'last_frame', 'final_frame', 'report_path',
-            )}}
         else:
             if _counts_towards_target(s['last_result'], s['count_failed_runs']):
                 s['completed_runs']+=1

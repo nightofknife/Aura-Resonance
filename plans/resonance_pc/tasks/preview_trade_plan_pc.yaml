@@ -290,117 +290,57 @@ preview_trade_plan_pc:
         type: boolean
         default: false
         required: false
-        description: 在自由货运既定路线上附加整批客运；不改变货运求解和拖车安排。
+        description: 正式运行时识别实时客运数据。试算只计算货运路线。
       - name: passenger_options
         type: dict
         required: false
         default: {}
         properties:
-          recruitment_city_ids:
-            name: recruitment_city_ids
-            type: list
+          max_flyers:
+            name: max_flyers
+            type: number
+            strict_integer: true
             nullable: true
+            min: 0
+            default: 0
             required: false
-            description: 允许揽客的站点 ID。省略或 null 使用全部支持揽客的站点，空列表跳过揽客。
-          flyer_target:
+            description: 整趟传单用量上限，派发前按预计净扣券量判断。null 按客运等级自动计算，0 跳过揽客。
+          min_trip_revenue:
+            name: min_trip_revenue
             type: number
             strict_integer: true
             min: 0
             default: 0
             required: false
-            name: flyer_target
-          transport_level:
-            type: number
-            strict_integer: true
-            min: 1
-            max: 100
-            default: 100
-            required: false
-            name: transport_level
-          seat_capacity:
-            type: number
-            strict_integer: true
-            nullable: true
-            min: 1
-            required: false
-            name: seat_capacity
+            description: 单批乘客的预计总收益下限。
           seat_level:
+            name: seat_level
             type: number
             strict_integer: true
             min: 1
             max: 5
             default: 5
             required: false
-            name: seat_level
-          scores:
-            type: dict
-            required: false
-            properties:
-              comfort:
-                type: number
-                strict_integer: true
-                min: 0
-                required: false
-                name: comfort
-              foodScores:
-                type: number
-                strict_integer: true
-                min: 0
-                required: false
-                name: foodScores
-              playScores:
-                type: number
-                strict_integer: true
-                min: 0
-                required: false
-                name: playScores
-              petScores:
-                type: number
-                strict_integer: true
-                min: 0
-                required: false
-                name: petScores
-              fishScores:
-                type: number
-                strict_integer: true
-                min: 0
-                required: false
-                name: fishScores
-              plantScores:
-                type: number
-                strict_integer: true
-                min: 0
-                required: false
-                name: plantScores
-              medicalScores:
-                type: number
-                strict_integer: true
-                min: 0
-                required: false
-                name: medicalScores
-            name: scores
+            description: 收益估算使用的硬座等级。
           furniture_bonus_bps:
+            name: furniture_bonus_bps
             type: number
             strict_integer: true
             min: 0
             default: 0
             required: false
-            name: furniture_bonus_bps
-          cleanliness_bps:
-            type: number
-            strict_integer: true
-            min: 0
-            max: 10000
-            default: 10000
+            description: 估算使用的家具收益加成，100 为 1%。
+          recruitment_city_ids:
+            name: recruitment_city_ids
+            type: list
+            nullable: true
+            default: null
             required: false
-            name: cleanliness_bps
-          news:
-            type: string
-            enum:
-            - none
-            default: none
-            required: false
-            name: news
+            description: 允许揽客的站点 ID。省略或 null 允许全部支持站点，空列表跳过揽客。
+            item:
+              name: city_id
+              type: string
+              required: true
   steps:
     run:
       action: resonance_pc.preview_trade_plan_flow

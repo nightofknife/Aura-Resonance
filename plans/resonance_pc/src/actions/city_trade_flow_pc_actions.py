@@ -83,9 +83,10 @@ from ._freight_contract import (
     fixed_start_stop, integer, normalize_planning_inputs, plan_view, planning_event_data, start_mismatch,
 )
 from ._freight_trailer_policy import FreightTrailerPlan, validate_trailer_options
-from packages.resonance_shared.passenger_parameters import normalize_passenger_options
-from ._freight_passenger_planner import build_passenger_plan
+from packages.resonance_shared.passenger_parameters import normalize_passenger_settings, resolve_flyer_target
 from ._freight_passenger_session import FreightPassengerSession
+from ._passenger_startup import read_passenger_startup
+from .passenger_pc_actions import PassengerPcError
 from .sparkling_water_pc_actions import (
     resonance_pc_drink_sparkling_water_from_city_panel, _water_counts,
     SparklingWaterSession, load_sparkling_water_layout, _drink_sparkling_water_from_rest_menu,
@@ -119,15 +120,23 @@ class CityTradeFlowError(RuntimeError):
         return {"code": self.code, "message": self.message, "detail": self.detail}
 
 
-def _attached_passenger_options(enabled: bool, options: Optional[Dict[str, Any]],
-                                trade_mode: str) -> Optional[Dict[str, Any]]:
+def _attached_passenger_settings(enabled: bool, options: Optional[Dict[str, Any]],
+                                 trade_mode: str) -> Optional[Dict[str, Any]]:
     if type(enabled) is not bool:
         raise ValueError("auto_passenger must be a boolean")
     if not enabled:
         return None
     if trade_mode != "free":
         raise ValueError("附加客运目前仅支持不定线路（free）货运")
-    return normalize_passenger_options(options)
+    return normalize_passenger_settings(options)
+
+
+def _passenger_settings_skip_reason(settings: dict) -> str | None:
+    if settings["max_flyers"] == 0:
+        return "max_flyers_zero"
+    if settings["recruitment_city_ids"] == []:
+        return "no_recruitment_cities"
+    return None
 
 
 async def _passenger_ensure_main(page_state: str, app: Any, vision: Any) -> str:
@@ -3263,7 +3272,7 @@ async def _preview_trade_plan_from_start_city(
     market_options: dict[str, Any] | None = None,
     require_rubbish_recycling: bool = False,
 ) -> Dict[str, Any]:
-    passenger_options = _attached_passenger_options(auto_passenger, passenger_options, trade_mode)
+    passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
     request = normalize_planning_inputs(locals())
     normalized_start_city_id = str(start_city_id or "").strip()
     if not normalized_start_city_id:
@@ -3343,12 +3352,16 @@ async def _preview_trade_plan_from_start_city(
             snapshot_id=market.get("snapshot_id"),
             resonance_pc_trade_planner=resonance_pc_trade_planner,
         )
-    plan = plan_view(plan, request, kind="preview", auto_passenger=auto_passenger)
+    plan = plan_view(plan, request, kind="preview")
     _log_freight_plan(plan, request, kind="preview")
     route = plan["route"]
-    if auto_passenger:
-        plan["passenger"] = await tracked_to_thread(
-            build_passenger_plan, route, passenger_options, city_prestige=request.get("city_prestige"))
+    if passenger_settings is not None:
+        plan["passenger"] = {
+            "enabled": True, "status": "skipped",
+            "stop_reason": _passenger_settings_skip_reason(passenger_settings) or "live_data_required",
+            **passenger_settings,
+        }
+        plan["passenger_options"] = passenger_settings
     if reporter is not None:
         await reporter.emit(
             "planning",
@@ -3359,8 +3372,6 @@ async def _preview_trade_plan_from_start_city(
             data=planning_event_data(plan),
         )
     plan["auto_passenger"] = auto_passenger
-    if auto_passenger:
-        plan["passenger_options"] = passenger_options
     result = dict(plan)
     result.update(
         {
@@ -3523,6 +3534,7 @@ def _market_fallback_blocked_result(
     state_store="core/state_store",
     event_bus="core/event_bus",
     persistent_data="core/persistent_data",
+    interaction="plans/aura_base/interaction",
 )
 @_with_trade_progress
 async def resonance_pc_auto_cycle_trade_flow(
@@ -3594,11 +3606,12 @@ async def resonance_pc_auto_cycle_trade_flow(
     market_proxy_port: int | None = None,
     market_source_mode: str = "automatic",
     require_rubbish_recycling: bool = False,
+    interaction: Any = None,
 ) -> Dict[str, Any]:
     del event_bus
     market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
-    passenger_options = _attached_passenger_options(auto_passenger, passenger_options, trade_mode)
+    passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
     request = normalize_planning_inputs(locals())
     validate_trailer_options(auto_trailer, trailer_daily_first_n, trailer_payment)
     auto_pickup_interval_sec = _normalize_pickup_interval(auto_pickup_interval_sec)
@@ -3692,6 +3705,48 @@ async def resonance_pc_auto_cycle_trade_flow(
     ):
         raise RuntimeError("auto_cycle_trade_flow requires app/ocr/vision/data/planner/state services")
 
+    passenger_startup = None
+    passenger_summary = None
+    passenger_active = False
+    if passenger_settings is not None:
+        passenger_summary = {"enabled": True, **passenger_settings}
+        skip_reason = _passenger_settings_skip_reason(passenger_settings)
+        if skip_reason is not None:
+            passenger_summary.update(status="skipped", stop_reason=skip_reason, flyers_used=0)
+        else:
+            if reporter is not None:
+                await reporter.emit("passenger_startup", "started")
+            try:
+                _check_trade_cancelled()
+                passenger_startup = await tracked_to_thread(
+                    read_passenger_startup, app, ocr, vision, interaction=interaction,
+                )
+                if passenger_startup.get("page_state") != "city_main":
+                    _raise_error("passenger_startup_main_not_restored",
+                                 "客运信息识别后未确认返回站场主界面", passenger_startup)
+            except (PassengerPcError, CityTradeFlowError) as exc:
+                logger.warning("[FreightPassenger] startup failed code=%s detail=%s", exc.code,
+                               json.dumps(exc.detail, ensure_ascii=False, default=str))
+                if reporter is not None:
+                    await reporter.emit("passenger_startup", "failed", data={"message": str(exc), "error": exc.to_dict()})
+                raise
+            passenger_summary["startup"] = passenger_startup
+            passenger_active = passenger_startup["occupied_seats"] == 0
+            if not passenger_active:
+                passenger_summary.update(status="skipped", stop_reason="cabin_occupied")
+            elif passenger_settings["max_flyers"] is None:
+                passenger_summary["max_flyers"] = resolve_flyer_target({
+                    "transport_level": passenger_startup["transport_level"],
+                })
+        if context is not None:
+            context.data["freight_passenger"] = passenger_summary
+        logger.info("[FreightPassenger] startup=%s", json.dumps(passenger_summary, ensure_ascii=False, default=str))
+        if reporter is not None:
+            await reporter.emit(
+                "passenger_startup", "completed" if passenger_active else "skipped",
+                data={"passenger": passenger_summary},
+            )
+
     # The only market refresh for this task happens after current-city recognition
     # and before the exact full-route plan is built.
     if reporter is not None:
@@ -3748,7 +3803,9 @@ async def resonance_pc_auto_cycle_trade_flow(
         logger.warning("%s reason=%s fetched_at=%s", market_message,
                        refresh.get("stale_reason"), refresh.get("fetched_at"))
         result = _market_fallback_blocked_result(request, refresh, current, market_message)
-        result.update(market_metadata)
+        result.update(market_metadata, auto_passenger=auto_passenger)
+        if passenger_summary is not None:
+            result["passenger"] = passenger_summary
         return result
     if stale:
         logger.warning("%s reason=%s fetched_at=%s", market_message,
@@ -3795,7 +3852,7 @@ async def resonance_pc_auto_cycle_trade_flow(
             )
     plan = plan_view(plan, request, kind="run", auto_bento=auto_bento,
                      investment=auto_cape_island_investment, rubbish=auto_rubbish_recycling,
-                     auto_passenger=auto_passenger)
+                     auto_passenger=passenger_active)
     _log_freight_plan(plan, request, kind="run")
     current.setdefault("city_id", plan.get("start_city_id"))
     route = plan["route"]
@@ -3840,7 +3897,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     plan = plan_view(plan, request, kind="run", auto_bento=auto_bento, water_plan=water_plan,
                      auto_medicine=use_fatigue_medicine,
                      investment=auto_cape_island_investment, rubbish=auto_rubbish_recycling,
-                     auto_passenger=auto_passenger)
+                     auto_passenger=passenger_active)
     plan["sparkling_water_plan"] = water_plan
     trailer_plan = FreightTrailerPlan(
         enabled=auto_trailer, daily_first_n=trailer_daily_first_n, payment=trailer_payment,
@@ -3848,21 +3905,39 @@ async def resonance_pc_auto_cycle_trade_flow(
     )
     plan["trailer_plan"] = trailer_plan.snapshot()
     passenger_session = None
-    if auto_passenger:
+    if passenger_summary is not None:
+        plan["passenger"] = passenger_summary
+        plan["passenger_options"] = passenger_settings
+    if passenger_active:
         async def passenger_emit(stage, state, **fields):
             data = dict(fields.get("data") or {})
             snapshot = data.get("passenger")
             if snapshot is not None:
+                snapshot = {**passenger_summary, **snapshot}
+                data["passenger"] = snapshot
+                fields["data"] = data
                 if context is not None and isinstance(getattr(context, "data", None), dict):
                     context.data["freight_passenger"] = snapshot
                 logger.info("[FreightPassenger] stage=%s state=%s snapshot=%s", stage, state,
                             json.dumps(snapshot, ensure_ascii=False, default=str))
             if reporter is not None:
                 await reporter.emit(stage, state, **fields)
+
+        observed_options = {
+            "seat_capacity": passenger_startup["seat_capacity"],
+            "recruitment_city_ids": passenger_settings["recruitment_city_ids"],
+            "seat_level": passenger_settings["seat_level"],
+            "furniture_bonus_bps": passenger_settings["furniture_bonus_bps"],
+            "transport_level": passenger_startup["transport_level"],
+            "scores": passenger_startup["scores"],
+            "cleanliness_bps": passenger_startup["cleanliness_bps"],
+        }
         passenger_session = FreightPassengerSession(
-            route, passenger_options, city_prestige=request.get("city_prestige"), emit=passenger_emit)
-        plan["passenger"] = passenger_session.snapshot()
-        plan["passenger_options"] = passenger_options
+            route, observed_options, city_prestige=request.get("city_prestige"),
+            inventory=passenger_startup["flyers_remaining"], emit=passenger_emit,
+            max_flyers=passenger_summary["max_flyers"], min_trip_revenue=passenger_settings["min_trip_revenue"],
+        )
+        plan["passenger"] = {**passenger_summary, **passenger_session.snapshot()}
     plan["auto_passenger"] = auto_passenger
     plan.update(market_metadata)
     plan["input_snapshot"]["allow_stale_market"] = allow_stale_market
@@ -4146,10 +4221,10 @@ async def resonance_pc_auto_cycle_trade_flow(
         }
     )
     if passenger_session is not None:
-        if execution.get("status") == "completed":
-            result["passenger"] = passenger_session.finish()
-        else:
-            result["passenger"] = passenger_session.snapshot()
+        snapshot = (passenger_session.finish() if execution.get("status") == "completed"
+                    else passenger_session.snapshot())
+        result["passenger"] = {**passenger_summary, **snapshot}
+    if passenger_summary is not None:
         execution["passenger"] = result["passenger"]
         result["requires_manual_completion"] = bool(result["passenger"].get("requires_manual_completion"))
         result["loaded_destination"] = result["passenger"].get("loaded_destination")

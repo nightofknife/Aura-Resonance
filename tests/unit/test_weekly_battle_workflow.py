@@ -125,5 +125,5 @@ def test_stopping_after_battle_rebuilds_editors_does_not_dispatch_freight(window
 
     assert freight_dispatches_at_handoff == []
     assert not window._workflow_active
-    assert page.run_button.text() == "运行流程"
+    assert page.run_button.text() == "运行流程（2 项）"
     assert window.battle_page.job_table.cellWidget(0, 4).isEnabled()

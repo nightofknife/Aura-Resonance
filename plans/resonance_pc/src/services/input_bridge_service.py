@@ -276,11 +276,13 @@ class ResonancePcInputBridgeService:
             return {**result, "state": "unreachable", "error": str(exc)}
 
         try:
-            status = BridgeClient(pid).request("status", timeout=0.5)["result"]
+            status = BridgeClient(pid).request("status", timeout=0.5).get("result")
         except TargetRuntimeError as exc:
             if self._missing_bridge_pipe(exc):
                 return {**result, "state": "not_detected"}
             return {**result, "state": "unreachable", "error": str(exc)}
+        if not isinstance(status, dict):
+            return {**result, "state": "unreachable", "error": "桥接器返回了无效的状态。"}
 
         result["host_hash"] = str(status.get("host_hash") or "").upper()
         if status.get("bootstrap_abi") != 1:
@@ -292,7 +294,9 @@ class ResonancePcInputBridgeService:
             if status.get("state") != "ready":
                 state = "starting"
             else:
-                state = "ready" if status.get("capabilities", {}).get("frame_stream") else "capture_unsupported"
+                capabilities = status.get("capabilities")
+                frame_stream = isinstance(capabilities, dict) and capabilities.get("frame_stream")
+                state = "ready" if frame_stream else "capture_unsupported"
         elif status.get("host_state") == "unloaded":
             state = "bootstrap_only"
         else:

@@ -21,7 +21,7 @@ from .logic import (
 from .black_moon_catalog import normalize_black_moon_settings
 from .affix_catalog import normalize_affix_inputs
 from .battle_plan import default_battle_editor_inputs, normalize_battle_editor_inputs
-from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_OPTIONS, normalize_passenger_options
+from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SETTINGS, normalize_passenger_settings
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     validate_book_limit_per_stop,
@@ -111,7 +111,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "city_tax_rates_bps": {},
     "product_unlocks": {"mode": "all", "product_ids": []},
     "auto_passenger": False,
-    "passenger_options": DEFAULT_PASSENGER_OPTIONS,
+    "passenger_options": DEFAULT_PASSENGER_SETTINGS,
     "auto_sparkling_water": False,
     "auto_bento": False,
     "prison_product_goods": [],
@@ -525,7 +525,7 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
             merged[key] = values[key]
     if type(merged["auto_passenger"]) is not bool:
         raise ValueError("附加客运开关必须为布尔值。")
-    merged["passenger_options"] = normalize_passenger_options(merged["passenger_options"], enabled=False)
+    merged["passenger_options"] = normalize_passenger_settings(merged["passenger_options"], migrate_legacy=True)
     merged["city_tax_rates_bps"] = validate_city_tax_rates_bps(merged["city_tax_rates_bps"])
     merged["allow_stale_market"] = validate_allow_stale_market(merged["allow_stale_market"])
     if merged["trade_mode"] not in ("free", "fixed"):
