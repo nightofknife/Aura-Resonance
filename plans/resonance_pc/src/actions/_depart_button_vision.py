@@ -155,7 +155,7 @@ def probe_depart_button(*, app, vision, check_cancelled, diagnose_oversized=Fals
     result = {"found": found, "confidence": score, "center": center,
               "region": list(region), "template": profile.template,
               "capture_ms": capture_ms, "match_ms": round((time.monotonic()-match_started)*1000, 1)}
-    logger.info("[DepartButton] phase=probe found=%s confidence=%.4f capture_ms=%s match_ms=%s",
+    logger.debug("[DepartButton] phase=probe found=%s confidence=%.4f capture_ms=%s match_ms=%s",
                 found, score, result["capture_ms"], result["match_ms"])
     if diagnose_oversized and not found:
         oversized, oversized_score, oversized_center = _match_departure_region(

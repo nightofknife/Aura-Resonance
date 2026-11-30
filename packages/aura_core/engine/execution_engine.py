@@ -143,9 +143,6 @@ class ExecutionEngine:
         Returns:
             执行完毕后，包含了所有节点结果的最终根执行上下文
         """
-        task_display_name = task_data.get('meta', {}).get('title', task_name)
-        logger.info(f"======= 开始执行任务: {task_display_name} =======")
-
         self.root_context = root_context
         steps = task_data.get('steps', {})
         if not isinstance(steps, dict) or not steps:
@@ -175,13 +172,6 @@ class ExecutionEngine:
                     )
                     self.root_context.add_node_result(node_id, {"run_state": run_state})
 
-        final_status = 'success'
-        for state in self.step_states.values():
-            if state == StepState.FAILED:
-                final_status = 'failed'
-                break
-
-        logger.info(f"======= 任务 '{task_display_name}' 执行结束 (最终状态: {final_status}) =======")
         return self.root_context
 
     # ========================================

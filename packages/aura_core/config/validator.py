@@ -76,7 +76,6 @@ def validate_task_definition(task_data: Dict[str, Any]) -> Tuple[bool, str]:
     try:
         schema_payload = _normalize_task_data_for_schema(task_data)
         validator(schema_payload)
-        logger.debug("任务定义 Schema 验证通过")
         return True, ""
     except fastjsonschema.JsonSchemaException as e:
         # 构建友好的错误消息

@@ -53,7 +53,7 @@ def test_bridge_waits_for_host_swap_before_hello(monkeypatch, tmp_path):
     monkeypatch.setattr(input_bridge_service.time, "sleep", lambda _: None)
     calls = []
     installed = False
-    client = SimpleNamespace(pid=222, uncertain=False, host_instance=None)
+    client = SimpleNamespace(pid=222, uncertain=False, host_instance=None, flush_request_log=lambda: None)
 
     def request(op, args=None, **_):
         nonlocal installed
@@ -85,8 +85,8 @@ def test_bridge_waits_for_host_swap_before_hello(monkeypatch, tmp_path):
     assert calls[-1] == "unload_host"
 
 
-def test_deep_dive_choice_collects_diagnostics_without_changing_choice(monkeypatch):
-    monkeypatch.delenv("AURA_DEEP_DIVE_EVENT_TRACE", raising=False)
+def test_deep_dive_choice_collects_requested_diagnostics_without_changing_choice(monkeypatch):
+    monkeypatch.setenv("AURA_DEEP_DIVE_EVENT_TRACE", "1")
     monkeypatch.delenv("AURA_GUI_INPUT_BRIDGE", raising=False)
     service = input_bridge_service.ResonancePcInputBridgeService(config={"resonance_pc.input.mode": "bridge"})
     monkeypatch.setattr(service, "_ready", lambda: None)
@@ -113,13 +113,41 @@ def test_deep_dive_choice_collects_diagnostics_without_changing_choice(monkeypat
     assert service.read_deep_dive_choice() == choice
     traces = [data for event, data in logs if event == "deep_dive.event_trace"]
     assert len(traces) == 2
+    assert all(data["detail"] is True for data in traces)
     assert traces[0]["records"] == protocols
     assert traces[1]["snapshot"]["choice_wait_reason"] == "client_transition"
     service.close()
     assert calls[-2:] == [("deep_dive_choice", {"command": "read", "event_trace": "stop"}),
                           ("close", None)]
-    monkeypatch.setenv("AURA_DEEP_DIVE_EVENT_TRACE", "0")
-    assert not input_bridge_service.ResonancePcInputBridgeService(config={})._deep_dive_trace
+
+
+def test_deep_dive_default_preserves_event_observation_without_logging_protocols(monkeypatch):
+    monkeypatch.delenv("AURA_DEEP_DIVE_EVENT_TRACE", raising=False)
+    monkeypatch.delenv("AURA_GUI_INPUT_BRIDGE", raising=False)
+    service = input_bridge_service.ResonancePcInputBridgeService(config={"resonance_pc.input.mode": "bridge"})
+    monkeypatch.setattr(service, "_ready", lambda: None)
+    service._capabilities = {"deep_dive_choices": True, "deep_dive_screen": True}
+    events = []
+    monkeypatch.setattr(input_bridge_service, "log_event", lambda event, **data: events.append((event, data)))
+    calls = []
+    trace = {"status": "active", "records": [{"protocol": "cube.move", "stage": "callback_returned"}]}
+
+    def request(op, args=None, **_):
+        calls.append((op, args))
+        choice = {"schema": "resonance_pc.deep_dive_choice.v1", "kind": "none", "status": "absent", "scene": "board"}
+        if args and args.get("event_trace") == "sample":
+            choice["event_trace"] = trace
+        return {"result": {"choice": choice}}
+
+    service._client = SimpleNamespace(request=request)
+    assert "event_trace" not in service.read_deep_dive_screen()
+    assert "event_trace" not in calls[-1][1]
+    assert service.read_deep_dive_screen(observe_event=True)["event_trace"] == trace
+    traces = [data for event, data in events if event == "deep_dive.event_trace"]
+    assert len(traces) == 1 and traces[0]["detail"] is True and traces[0]["records"] == trace["records"]
+    service.close()
+    assert calls[-2:] == [("deep_dive_choice", {"command": "read", "event_trace": "stop"}),
+                          ("close", None)]
 
 
 def test_old_host_instance_rejection_does_not_mark_input_uncertain():

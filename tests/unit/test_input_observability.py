@@ -268,7 +268,8 @@ def test_bridge_click_uses_unity_dimensions_across_window_states(monkeypatch):
                                "position": (640, 360), "capabilities": {"absolute_pointer": True}}}
         return {}
 
-    monkeypatch.setattr(bridges, "BridgeClient", lambda pid: SimpleNamespace(uncertain=False, request=request))
+    monkeypatch.setattr(bridges, "BridgeClient", lambda pid: SimpleNamespace(
+        uncertain=False, request=request, flush_request_log=lambda: None))
     service.click(150, 655, interval=0)
     assert calls[0] == ("hello", {"hwnd": 202}, {"width": 0, "height": 0, "generation": 1, "minimized": True})
     assert calls[1][0] == "click"

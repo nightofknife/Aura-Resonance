@@ -57,7 +57,14 @@ class _BattleProgress:
         summary = {key: value for key, value in snapshot.items() if key != "result"}
         summary.update(status=result["status"], counts=deepcopy(result["counts"]),
                        cleanup=deepcopy(result["cleanup"]), latest_result=deepcopy(result["results"][-1:]))
-        logger.info("[BattlePlanProgress] %s", json.dumps(summary, ensure_ascii=False, default=str))
+        latest = result["results"][-1] if result["results"] else {}
+        logger.info("[BattlePlanProgress] stage=%s status=%s route=%s outcome=%s counts=%s stop_reason=%s",
+                    stage, result["status"], latest.get("route_id"), latest.get("outcome"),
+                    result["counts"], result.get("stop_reason"))
+        if error is not None:
+            logger.error("[BattlePlanProgress] %s", json.dumps(summary, ensure_ascii=False, default=str))
+        elif logger.is_debug_enabled():
+            logger.debug("[BattlePlanProgress] %s", json.dumps(summary, ensure_ascii=False, default=str))
         if self.state_store is not None:
             try:
                 await self.state_store.set(self.key, deepcopy(snapshot))

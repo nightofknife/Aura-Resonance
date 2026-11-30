@@ -81,6 +81,7 @@ class NodeExecutor:
         node_result: Dict[str, Any] = {}
         error_details: Optional[Dict[str, Any]] = None
         execution_success = False
+        actual_retry_count = 0
         action_result = None
         loop_info: Dict[str, Any] = {}
         parent_scope = failure_scope.get()
@@ -92,6 +93,7 @@ class NodeExecutor:
                  "ancestor_may_retry": bool(parent_scope.get("ancestor_may_retry") or parent_scope.get("may_retry")),
                  "may_retry": False}
         scope_token = failure_scope.set(scope)
+        log_context = {"cid": scope["cid"]}
         node_name = self.engine.nodes.get(node_id, {}).get("name")
         try:
             loop_info = getattr(node_context, "data", {}).get("loop", {}) or {}
@@ -121,7 +123,7 @@ class NodeExecutor:
             node_data = self.engine.nodes[node_id]
             step_note, _ = await self._resolve_step_note(node_id, node_data, node_context)
             if step_note:
-                logger.info("Step note | node='%s' note=%s", node_id, step_note)
+                logger.info("Step note | node='%s' note=%s", node_id, step_note, extra=log_context)
             if self.engine.event_callback:
                 start_payload = _base_payload()
                 if step_note:
@@ -149,9 +151,6 @@ class NodeExecutor:
             delay_sec = retry_cfg["delay"]
             retry_on = retry_cfg["on_exception"]
             cond_expr = retry_cfg["condition"]
-
-            # ===== 记录重试次数 =====
-            actual_retry_count = 0
 
             attempt = 1
             while attempt <= max_attempts:
@@ -195,7 +194,7 @@ class NodeExecutor:
                                 actual_retry_count += 1
                                 logger.warning(
                                     f"节点 '{node_id}' 第{attempt}/{max_attempts - 1} 次重试：不满足 retry_condition，"
-                                    f"{delay_sec}s 后重试..."
+                                    f"{delay_sec}s 后重试...", extra=log_context,
                                 )
                                 if self.engine.event_callback:
                                     await self.engine.event_callback('node.retrying', {
@@ -217,7 +216,7 @@ class NodeExecutor:
                         actual_retry_count += 1
                         logger.warning(
                             f"节点 '{node_id}' 第{attempt}/{max_attempts - 1} 次重试：捕获到{type(e).__name__}: {e}，"
-                            f"{delay_sec}s 后重试..."
+                            f"{delay_sec}s 后重试...", extra=log_context,
                         )
                         if self.engine.event_callback:
                             await self.engine.event_callback('node.retrying', {
@@ -270,7 +269,7 @@ class NodeExecutor:
         # 统一异常处理
         except StopTaskException as e:
             execution_success = False
-            logger.error(f"节点'{node_id}'遇到控制流异常: {e}", exc_info=self.engine.debug_mode)
+            logger.error(f"节点'{node_id}'遇到控制流异常: {e}", exc_info=self.engine.debug_mode, extra=log_context)
             self.engine.step_states[node_id] = self.engine.StepState.FAILED
             error_details = task_error_details(
                 e, task=scope["task"], node=node_id, node_name=node_name,
@@ -296,7 +295,7 @@ class NodeExecutor:
 
         except Exception as e:
             execution_success = False
-            logger.error(f"节点'{node_id}'执行失败: {e}", exc_info=True)
+            logger.error(f"节点'{node_id}'执行失败: {e}", exc_info=True, extra=log_context)
             self.engine.step_states[node_id] = self.engine.StepState.FAILED
             error_details = task_error_details(
                 e, task=scope["task"], node=node_id, node_name=node_name,
@@ -356,6 +355,7 @@ class NodeExecutor:
                     **_base_payload(),
                     'end_time': end_ts,
                     'duration_ms': round((end_ts - start_time) * 1000, 3),
+                    'retry_count': actual_retry_count,
                     'status': status
                 })
 

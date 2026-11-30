@@ -66,7 +66,11 @@ def recovery_runtime(stream, monkeypatch):
     monkeypatch.setattr(frame_stream_module, "time", virtual_time)
     monkeypatch.setattr(stream, "_query_clock", lambda: int((clock.now - stream._clock_origin) * stream._frequency))
     events = []
-    monkeypatch.setattr(bridge_target_runtime_service, "log_event", lambda event, **data: events.append((event, data)))
+    def record(event, **data):
+        events.append((event, data))
+
+    monkeypatch.setattr(bridge_target_runtime_service, "log_event", record)
+    monkeypatch.setattr(frame_stream_module, "log_event", record)
     app = ResonancePcAppService(SimpleNamespace(target_runtime=runtime), SimpleNamespace(bridge=bridge))
     token = current_plan_name.set("resonance_pc")
     try:
@@ -107,6 +111,69 @@ def test_stale_opt_in_keeps_capture_identity_and_four_second_budget(stream, reco
     assert error.value.code == "bridge_capture_timeout"
     assert clock.now - start == pytest.approx(4)
     assert [event for event, _ in events] == ["capture.bridge_stale"] * 3 + ["capture.bridge_timeout"]
+    assert [data["rect"] for _, data in events[:-1]] == [frame.relative_rect for frame in returned]
+    assert {data["wait_started_at_monotonic"] for _, data in events} == {start}
+
+
+@pytest.mark.parametrize("end", ["timeout", "fresh", "cancel", "error", "invalidate", "stop", "close"])
+def test_identical_stale_returns_flush_on_every_end(stream, recovery_runtime, monkeypatch, end):
+    _, app, clock, events = recovery_runtime
+    publish(stream, 4, age=.1)
+    start = clock.now
+    frame = app.capture_latest()
+    app.capture_latest()
+    assert [event for event, _ in events] == ["capture.bridge_stale"]
+    if end == "timeout":
+        app.capture_latest()
+        with pytest.raises(TargetRuntimeError, match="within four seconds"):
+            app.capture_latest()
+    elif end == "fresh":
+        clock.delayed = (clock.now + .2, 5, 1)
+        assert app.capture_latest().frame_generation == 5
+    elif end == "cancel":
+        monkeypatch.setattr(bridge_target_runtime_service, "is_current_task_cancel_requested", lambda: True)
+        with pytest.raises(asyncio.CancelledError):
+            app.capture_latest()
+    elif end == "error":
+        publish(stream, 6, state=2)
+        with pytest.raises(TargetRuntimeError, match="size changed"):
+            app.capture_latest()
+    else:
+        {"invalidate": stream.invalidate_cache, "stop": stream.stop_reading, "close": stream.close}[end]()
+    terminal = {"timeout": "bridge_capture_timeout", "fresh": "recovered", "cancel": "CancelledError",
+                "error": "viewport_changed", "invalidate": "cache_invalidated", "stop": "stream_stopped",
+                "close": "stream_closed"}[end]
+    first, summary = events[0][1], events[1][1]
+    assert events[1][0] == "capture.bridge_stale_summary" and summary["end_reason"] == terminal
+    count = 3 if end == "timeout" else 2
+    assert summary["count"] == count
+    assert summary["returned_frame_id"] == first["returned_frame_id"] == frame.frame_id
+    assert summary["wait_started_at_monotonic"] == first["wait_started_at_monotonic"] == start
+    assert summary["first_wait_ms"] == first["wait_ms"]
+    assert summary["last_wait_ms"] == summary["subsequent_returns"][-1]["wait_ms"]
+    returns = [first, *summary["subsequent_returns"]]
+    assert summary["first_operation_id"] == first["operation_id"]
+    assert len({item["operation_id"] for item in returns}) == count
+    assert [item["wait_ms"] for item in returns] == pytest.approx([1000 * (i + 1) for i in range(count)], abs=20)
+    assert [item["last_frame_age_ms"] - item["wait_ms"] for item in returns] == pytest.approx([100] * count, abs=1)
+    assert stream._capture_wait is None
+    if end in {"fresh", "timeout"}:
+        assert events[2][0] == ("capture.bridge_recovered" if end == "fresh" else "capture.bridge_timeout")
+        assert events[2][1]["wait_started_at_monotonic"] == start
+
+
+def test_different_cached_generations_end_the_previous_repeat_group(stream, recovery_runtime):
+    _, app, _, events = recovery_runtime
+    publish(stream, 4, age=.1)
+    app.capture_latest()
+    app.capture_latest()
+    publish(stream, 7, age=.1)
+    assert app.capture_latest().frame_generation == 7
+    assert [event for event, _ in events] == [
+        "capture.bridge_stale", "capture.bridge_stale_summary", "capture.bridge_stale",
+    ]
+    assert events[1][1]["count"] == 2 and events[1][1]["end_reason"] == "changed"
+    assert events[0][1]["returned_generation"] == 4 and events[2][1]["returned_generation"] == 7
 
 
 def test_fresh_frame_replaces_stale_and_new_request_gets_its_own_budget(stream, recovery_runtime):
@@ -317,7 +384,8 @@ def test_resolution_preflight_preserves_the_restart_hint_for_an_old_bridge(monke
         assert op == 'status'
         return {'result': {'state': 'ready', 'capabilities': {'absolute_pointer': True}}}
 
-    monkeypatch.setattr(input_bridge_service, 'BridgeClient', lambda _: SimpleNamespace(uncertain=False, request=request))
+    monkeypatch.setattr(input_bridge_service, 'BridgeClient', lambda _: SimpleNamespace(
+        uncertain=False, request=request, flush_request_log=lambda: None))
     token = current_plan_name.set('resonance_pc')
     try:
         with pytest.raises(TargetRuntimeError, match='重启雷索纳斯') as rejected:

@@ -531,6 +531,7 @@ class WorkflowPage(QWidget):
         self._selected_task = "startup"
         self._tree_items: dict[str, QTreeWidgetItem] = {}
         self._freight_progress = WorkflowFreightProgressState()
+        self._last_freight_progress_log = None
         self._trade_investment_enabled = False
         self._trade_rubbish_recycling_enabled = False
         self._active_runtime_kind = ""
@@ -1360,6 +1361,7 @@ class WorkflowPage(QWidget):
         self.run_button.style().polish(self.run_button)
         self._set_editing_enabled(False)
         self.log_view.clear()
+        self._last_freight_progress_log = None
         self._log_count = 0
         self.log_toggle.setChecked(False)
         self._toggle_log(False)
@@ -1525,8 +1527,17 @@ class WorkflowPage(QWidget):
                 else "running"
             ),
         )
-        self.append_log(self._progress_log_line(payload, self._freight_progress.current_label))
-        return
+        progress = self._freight_progress
+        line = self._progress_log_line(payload, progress.current_label)
+        if str(payload.get("state") or "running").lower() in {"started", "running", "progress"}:
+            key = (progress.cid, progress.route_revision, stage, payload.get("city_index"),
+                   progress.current_operation_key, line)
+            if key == self._last_freight_progress_log:
+                return
+            self._last_freight_progress_log = key
+        else:
+            self._last_freight_progress_log = None
+        self.append_log(line)
 
     def update_freight_market_result(self, result: Mapping[str, Any]) -> None:
         """Update the runtime plan with terminal freight information."""

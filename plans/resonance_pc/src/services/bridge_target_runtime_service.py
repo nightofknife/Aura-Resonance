@@ -7,6 +7,7 @@ import win32gui
 
 from packages.aura_core.api import service_info
 from packages.aura_core.context.plan import current_plan_name
+from packages.aura_core.observability.logging.core_logger import current_cid
 from packages.aura_core.observability.runtime_trace import activity, current_root_cid, log_event
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from packages.aura_core.scheduler.operation_scope import current_operation_scope, target_operation_guard
@@ -45,7 +46,7 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
             return super().capture(rect=rect, backend=backend)
         if backend is not None:
             self.set_capture_backend(backend)
-        with target_operation_guard(self), activity("capture", "bridge.capture"):
+        with target_operation_guard(self), activity("capture", "bridge.capture") as operation_id:
             stream = self.bridge.open_frame_stream()
             if rect is not None:
                 rect = x, y, width, height = tuple(map(int, rect))
@@ -53,9 +54,9 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
                 if x < 0 or y < 0 or width <= 0 or height <= 0 or x + width > w or y + height > h:
                     raise TargetRuntimeError("capture_rect_invalid", "Capture rect is outside the current window client area.",
                                              {"rect": [x, y, width, height], "viewport": [0, 0, w, h]})
-            return self._capture_with_recovery(stream, rect, allow_stale=allow_stale)
+            return self._capture_with_recovery(stream, rect, allow_stale=allow_stale, operation_id=operation_id)
 
-    def _capture_with_recovery(self, stream, rect, *, allow_stale):
+    def _capture_with_recovery(self, stream, rect, *, allow_stale, operation_id):
         scope = current_operation_scope()
 
         def checkpoint():
@@ -68,7 +69,6 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
         wait = stream.begin_capture_wait(requested_at, stream.diagnostic_snapshot())
         deadline = wait.started_at + _CAPTURE_RECOVERY_SEC
         fallback_at = requested_at + _INITIAL_FRAME_WAIT_SEC
-        keep_wait = False
         try:
             generation = -1
             while True:
@@ -83,21 +83,34 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
                 if packet is not None:
                     generation = packet["generation"]
                     if packet["arrived_at_monotonic"] > requested_at:
+                        capture = self._crop_capture(packet["capture"], rect)
+                        used_stale_fallback = wait.stale_observation is not None
+                        stream.end_capture_wait(wait, "recovered")
                         if now - wait.started_at >= _INITIAL_FRAME_WAIT_SEC:
                             log_event("capture.bridge_recovered", **self._capture_diagnostics(stream, wait),
-                                      returned_frame_id=packet["capture"].frame_id,
-                                      used_stale_fallback=wait.stale_returned)
-                        return self._crop_capture(packet["capture"], rect)
+                                      returned_frame_id=capture.frame_id, returned_generation=capture.frame_generation,
+                                      used_stale_fallback=used_stale_fallback)
+                        return capture
                 if allow_stale and now >= fallback_at:
                     self.bridge.validate_frame_cache(stream)
                     cached = stream.capture_stream_frame(allow_stale=True)
                     checkpoint()
                     if cached is not None and time.monotonic() < deadline:
                         capture = self._crop_capture(cached["capture"], rect)
-                        log_event("capture.bridge_stale", **self._capture_diagnostics(stream, wait),
-                                  returned_frame_id=capture.frame_id)
-                        wait.stale_returned = True
-                        keep_wait = True
+                        observation = self._capture_diagnostics(stream, wait)
+                        # Only elapsed times and the calling activity may differ
+                        # inside a group. Keep those values for every return.
+                        sample = {key: observation.pop(key) for key in
+                                  ("wait_ms", "last_frame_age_ms", "native_capture_in_progress_ms")}
+                        sample.update(operation_id=operation_id,
+                                      requested_after_ms=round((requested_at - wait.started_at) * 1000, 1))
+                        observation.update(
+                            cid=current_cid(), root_cid=current_root_cid(), rect=capture.relative_rect,
+                            returned_frame_id=capture.frame_id, returned_generation=capture.frame_generation,
+                            returned_unity_frame=cached["unity_frame"], captured_at_monotonic=capture.captured_at_monotonic,
+                            capture_in_progress=sample["native_capture_in_progress_ms"] is not None,
+                        )
+                        stream.record_stale_return(wait, observation, sample)
                         return capture
                     # With no cached frame, the request keeps waiting for a fresh one.
                     fallback_at = deadline
@@ -105,12 +118,13 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
             self.bridge.validate_frame_cache(stream)
             checkpoint()
             details = self._capture_diagnostics(stream, wait)
+            stream.end_capture_wait(wait, "bridge_capture_timeout")
             log_event("capture.bridge_timeout", **details)
             raise TargetRuntimeError("bridge_capture_timeout", "Unity did not publish a fresh frame within four seconds",
                                      details)
-        finally:
-            if not keep_wait:
-                stream.end_capture_wait(wait)
+        except BaseException as exc:
+            stream.end_capture_wait(wait, getattr(exc, "code", type(exc).__name__))
+            raise
 
     @staticmethod
     def _crop_capture(capture, rect):
@@ -126,6 +140,7 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
         before, after = initial.get("generation"), latest.get("generation")
         return {
             "stream_id": stream.session_id,
+            "wait_started_at_monotonic": wait.started_at,
             "wait_ms": round((time.monotonic() - wait.started_at) * 1000, 1),
             "frame_generation_start": before,
             "frame_generation_end": after,

@@ -18,6 +18,7 @@ from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.runtime_trace import log_event, log_poll
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from packages.aura_core.utils.task_errors import recognition_failure
+from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._city_panel_vision import CityPanelVisionError, VISIT_REGION, VISIT_THRESHOLD, probe_visit_entry
 from ._depart_button_vision import DepartButtonError, wait_depart_button
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
@@ -952,12 +953,17 @@ def resonance_pc_select_intercity_destination(
                 record = {"step": total_drag_count, "phase": phase,
                           "correction_round": correction_round, "gesture": gesture}
                 attempts.append(record)
-                logger.info("[IntercityNativeDrag] target=%s record=%s", target, record)
+                logger.debug("[IntercityNativeDrag] target=%s record=%s", target, record)
                 _sleep_with_cancel(0.1)
         except MapNavigationError as exc:
             _raise_error(exc.code, exc.message, {**exc.detail, "attempt_trace": attempts})
         except ValueError as exc:
             _raise_error("map_drag_invalid", str(exc), {"attempt_trace": attempts})
+        except TargetRuntimeError as exc:
+            exc.detail.update(map_phase=phase, correction_round=correction_round, attempt_trace=attempts)
+            logger.warning("[IntercityNativeBatch] phase=%s target=%s completed_drags=%s code=%s",
+                           phase, target, total_drag_count, exc.code)
+            raise
 
     move_batch(coarse_drag(cities, source, target), "coarse", 0)
     _sleep_with_cancel(0.2)
@@ -982,10 +988,11 @@ def resonance_pc_select_intercity_destination(
                 if key in cities and key not in anchors:
                     anchors[key] = {"city_key": key, "center": list(item["center"]),
                                     "confidence": item["confidence"], "text": item["text"]}
-            logger.info(
-                "[IntercitySelectOCR] phase=post_batch round=%s observation=%s target=%s observed=%s",
-                correction_round, ocr_count, target, json.dumps(observed[:20], ensure_ascii=False),
-            )
+            if logger.is_debug_enabled():
+                logger.debug(
+                    "[IntercitySelectOCR] phase=post_batch round=%s observation=%s target=%s observed=%s",
+                    correction_round, ocr_count, target, json.dumps(observed[:20], ensure_ascii=False),
+                )
             if hit is not None or anchors or capture_attempt == 1:
                 break
             _sleep_with_cancel(0.25)
@@ -1002,8 +1009,8 @@ def resonance_pc_select_intercity_destination(
                 _raise_error(exc.code, exc.message, exc.detail)
             app.click(x=click_x, y=click_y)
             mode = "native_coarse" if correction_round == 0 else "native_corrected"
-            logger.info("[IntercitySelectHit] target=%s mode=%s hit=%s click=%s",
-                        target, mode, hit, [click_x, click_y])
+            logger.info("[IntercitySelectHit] target=%s mode=%s drags=%s observations=%s click=%s",
+                        target, mode, total_drag_count, ocr_count, [click_x, click_y])
             return {"success": True, "to_city_key": target, "to_city_name": cities[target]["name"],
                     "selected_point": {"x": click_x, "y": click_y}, "mode": mode,
                     "attempts_used": ocr_count, "ocr_count": ocr_count,

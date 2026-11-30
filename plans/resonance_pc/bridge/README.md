@@ -48,6 +48,26 @@ See `../docs/input-bridge-contract.md` for defaults and exact parameter semantic
 Long physical-style holds can invoke the game's own long-press handling; they are
 not guaranteed to become a short click when released.
 
+### Task bridge logs
+
+The application session log contains `[BridgeRPC]` records. Match a request by
+`connection` and `seq`. Each gesture, cancel and other command has a `send`
+record before dispatch and a `reply` with the outcome. Replies may arrive out of
+order when cancellation overlaps a gesture. A send with no reply has an unknown outcome.
+
+For queries, the first `read` stores the observed game data. Later reads may
+refer to `base_seq` and list the changed paths. A `repeat` refers to the same
+arguments and observation at `same_as`; each sequence in the range has its own
+start offset, duration, activity ID and frame counters in `samples`. Changes to
+options, hand cards, turn counters and board cells are retained. The application
+records these events during normal runs. Routine status probes from the settings
+page do not join a task session.
+
+Pending repeat samples are flushed on a different request, a failure, task
+bridge close, or in batches of 32 or five seconds of active polling. An abrupt
+process exit can lose the buffered tail. Raw pixels still travel in shared
+memory, and the wire session credential stays out of the log.
+
 ### Deep Dive board snapshot
 
 Call `resonance_pc.read_consciousness_deep_dive_board` from a PC Deep Dive task,
@@ -109,12 +129,12 @@ The `deep_dive_shop` capability reads shop rows, recommendation flags and
 purchase feedback. The runner confirms each purchase from the changed shop
 state before selecting another item.
 
-Deep Dive event polling records the stages of `cube.move` and `cube.event` by
-default. The runtime log includes request coordinates, response codes, success
-callbacks, event IDs, and changes to the turn, animation, reward and option
-panel state. Raw request and response bodies stay out of the log. Set
-`AURA_DEEP_DIVE_EVENT_TRACE=0` to disable it. The runner detaches the trace when
-the bridge closes.
+Deep Dive polls `cube.move` and `cube.event` when a task needs to identify the
+event at a destination. Set `AURA_DEEP_DIVE_EVENT_TRACE=1` to also sample and
+log protocol stages during ordinary choice reads. The diagnostic log includes
+request coordinates, response codes, callback stages, event IDs and changes
+to the turn, animation, reward and option panel state. The runner detaches
+the trace when the bridge closes.
 
 ### Deep Dive native screens
 

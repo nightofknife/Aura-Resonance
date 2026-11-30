@@ -60,6 +60,19 @@ def test_timeline_shows_book_phase_and_preserves_backend_order(page):
     assert page.internal_progress_bar.value() == 10
 
 
+def test_planning_heartbeats_update_progress_without_repeating_log(page, monkeypatch):
+    lines = []
+    monkeypatch.setattr(page, "append_log", lines.append)
+    for sequence in range(1, 4):
+        page.apply_progress_event("trade", event(sequence, "planning", "running",
+            data={"progress": {"completed_units": sequence, "total_units": 10}}))
+    label = page._freight_progress.current_label
+    assert lines.count(f"进行中 · {label}") == 1
+    assert page.internal_progress_bar.value() == 30
+    page.apply_progress_event("trade", event(4, "planning", "failed", data={"reason": "行情不可用"}))
+    assert "失败 · 行情不可用" in lines
+
+
 def test_reposition_remains_separate_from_trade_visits(page):
     page.apply_progress_event("trade", plan_event())
     page.apply_progress_event("trade", event(2, "reposition", "started", data={"reposition": {"required": True}, "reason": "前往线路起点"}))

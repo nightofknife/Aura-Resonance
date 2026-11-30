@@ -8,7 +8,9 @@ import time
 import uuid
 from contextlib import contextmanager
 
+from packages.aura_core.observability.logging.core_logger import logger
 from ....aura_base.src.platform.contracts import TargetRuntimeError
+from .request_log import BridgeRequestLog
 
 
 class NamedPipeTransport:
@@ -110,7 +112,7 @@ class NamedPipeTransport:
 
 
 class BridgeClient:
-    def __init__(self, pid: int, transport=None):
+    def __init__(self, pid: int, transport=None, *, record_requests=True):
         self.pid = int(pid)
         self.pipe = rf"\\.\pipe\resonance-input-bridge-{self.pid}"
         self.session = uuid.uuid4().hex
@@ -120,6 +122,21 @@ class BridgeClient:
         self.uncertain = False
         self.process_created = None
         self.host_instance = None
+        self._log = BridgeRequestLog(self.pid, NamedPipeTransport.MAX_MESSAGE) if record_requests else None
+
+    def _log_failure(self, exc):
+        self._log = None
+        try:
+            logger.warning("Bridge request logging failed: %s", exc)
+        except Exception:
+            pass  # An unavailable log sink must not replace the transport outcome.
+
+    def flush_request_log(self):
+        if self._log is not None:
+            try:
+                self._log.flush()
+            except Exception as exc:
+                self._log_failure(exc)
 
     def request(self, op: str, args=None, viewport=None, timeout=10.0, cancel_token=None):
         # Only sequence allocation is locked: cancel must run alongside active input RPC.
@@ -135,6 +152,13 @@ class BridgeClient:
             request["process_created"] = self.process_created
         if self.host_instance is not None:
             request["host_instance"] = self.host_instance
+        call = None
+        if self._log is not None:
+            try:
+                call = self._log.begin(request)
+            except Exception as exc:
+                self._log_failure(exc)
+        reply = failure = None
         try:
             reply = self.transport.exchange(self.pipe, request, timeout)
             if reply.get("version") != 1 or reply.get("sequence") != sequence or reply.get("session") != self.session:
@@ -155,7 +179,14 @@ class BridgeClient:
                     "input_result_unknown" if reply.get("status") == "unknown" else "input_bridge_rejected")
                 raise TargetRuntimeError(code, error.get("message") or reply.get("message") or code, reply)
             return reply
-        except TargetRuntimeError as exc:
-            if exc.code == "input_result_unknown":
+        except BaseException as exc:
+            failure = exc
+            if isinstance(exc, TargetRuntimeError) and exc.code == "input_result_unknown":
                 self.uncertain = True
             raise
+        finally:
+            if call is not None and self._log is not None:
+                try:
+                    self._log.finish(request, call, reply, error=failure)
+                except Exception as exc:
+                    self._log_failure(exc)

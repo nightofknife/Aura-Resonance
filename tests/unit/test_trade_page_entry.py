@@ -247,7 +247,7 @@ def test_logging_delay_cannot_authorize_a_late_click(rig, monkeypatch):
     def log(*args, **kwargs):
         if len(rig.probes) == 2:
             rig.now = 9.
-    monkeypatch.setattr(entry, 'logger', NS(info=log))
+    monkeypatch.setattr(entry.logger, 'debug', log)
     rig.behavior = lambda: observation('shop')
     with pytest.raises(entry.TradePageEntryError):
         rig.session.run()

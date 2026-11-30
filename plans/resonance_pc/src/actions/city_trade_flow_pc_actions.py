@@ -164,23 +164,31 @@ _TRADE_PROGRESS_SCHEMA = "resonance_pc.trade_progress.v1"
 
 
 def _log_freight_plan(plan: dict, request: dict, *, kind: str) -> None:
-    """Keep the effective inputs and every buy/skip decision in the session log."""
-    logger.info("[FreightPlan] phase=inputs kind=%s inputs=%s", kind,
-                json.dumps(request, ensure_ascii=False, sort_keys=True, default=str))
+    """Log the route outcome, with full solver inputs and legs for debugging."""
+    route = plan.get("route") or []
     summary = {key: plan.get(key) for key in (
-        "planning_status", "snapshot_id", "expected_profit_exact", "expected_fatigue_used_exact",
+        "planning_status", "snapshot_id", "expected_profit_exact", "expected_passenger_revenue",
+        "expected_combined_profit", "expected_fatigue_used_exact",
         "remaining_expected_fatigue_exact", "books_used", "remaining_books", "stop_reason",
         "book_limit_per_stop",
-        "assumptions", "diagnostics", "solver_stats", "arrival_requirements", "rubbish_recycling_plan",
     )}
+    summary["leg_count"] = len(route)
     logger.info("[FreightPlan] phase=completed kind=%s summary=%s", kind,
                 json.dumps(summary, ensure_ascii=False, sort_keys=True, default=str))
     arrivals = plan.get("arrival_requirements") or {}
     if arrivals.get("message"):
         logger.warning("[FreightPlan] kind=%s %s", kind, arrivals["message"])
-    for index, leg in enumerate(plan.get("route") or []):
-        logger.info("[FreightPlan] phase=leg kind=%s index=%s detail=%s", kind, index,
-                    json.dumps(leg, ensure_ascii=False, sort_keys=True, default=str))
+    if logger.is_debug_enabled():
+        logger.debug("[FreightPlan] phase=inputs kind=%s inputs=%s", kind,
+                     json.dumps(request, ensure_ascii=False, sort_keys=True, default=str))
+        details = {key: plan.get(key) for key in (
+            "assumptions", "diagnostics", "solver_stats", "arrival_requirements", "rubbish_recycling_plan",
+        )}
+        logger.debug("[FreightPlan] phase=solver kind=%s detail=%s", kind,
+                     json.dumps(details, ensure_ascii=False, sort_keys=True, default=str))
+        for index, leg in enumerate(route):
+            logger.debug("[FreightPlan] phase=leg kind=%s index=%s detail=%s", kind, index,
+                         json.dumps(leg, ensure_ascii=False, sort_keys=True, default=str))
 
 
 class _TradeProgressReporter:
@@ -1212,7 +1220,7 @@ def resonance_pc_buy_goods_on_buy_page(
         _report_worker("books", "completed", data={"result": book_result})
 
     def selection_trace(entry):
-        logger.info("[TradeBuy] %s context=%s", entry, dict(_WORKER_PROGRESS_CONTEXT.get()))
+        logger.debug("[TradeBuy] %s context=%s", entry, dict(_WORKER_PROGRESS_CONTEXT.get()))
 
     observe_operation("buy.selection", "选择并核实商品", "started", requested_products=requested_products)
     try:
@@ -3918,8 +3926,17 @@ async def resonance_pc_auto_cycle_trade_flow(
                 fields["data"] = data
                 if context is not None and isinstance(getattr(context, "data", None), dict):
                     context.data["freight_passenger"] = snapshot
-                logger.info("[FreightPassenger] stage=%s state=%s snapshot=%s", stage, state,
-                            json.dumps(snapshot, ensure_ascii=False, default=str))
+                if state in {"failed", "cancelled"}:
+                    logger.warning("[FreightPassenger] stage=%s state=%s snapshot=%s", stage, state,
+                                   json.dumps(snapshot, ensure_ascii=False, default=str))
+                else:
+                    logger.info("[FreightPassenger] stage=%s state=%s city_index=%s flyers_used=%s "
+                                "completed_batches=%s reason=%s", stage, state, fields.get("city_index"),
+                                snapshot.get("flyers_used"), snapshot.get("completed_batches"),
+                                data.get("reason") or snapshot.get("stop_reason"))
+                    if logger.is_debug_enabled():
+                        logger.debug("[FreightPassenger] stage=%s state=%s snapshot=%s", stage, state,
+                                     json.dumps(snapshot, ensure_ascii=False, default=str))
             if reporter is not None:
                 await reporter.emit(stage, state, **fields)
 

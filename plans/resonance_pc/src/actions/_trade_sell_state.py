@@ -100,7 +100,7 @@ class SellSession:
             state = self.state(o)
             stable = stable+1 if state == previous else 1
             previous = state
-            logger.info('[TradeSellSelection] state=%s stable=%s/2 clicks=%s observation=%s', state, stable, len(clicks), o)
+            logger.debug('[TradeSellSelection] state=%s stable=%s/2 clicks=%s observation=%s', state, stable, len(clicks), o)
             if state in ('selected', 'empty_cargo', 'no_sellable_goods') and stable >= 2:
                 return {'status': state, 'clicks': clicks, 'observation': o}
             if state == 'candidate' and stable >= 2:
@@ -121,7 +121,7 @@ class SellSession:
         next_click = 0.
         while time.monotonic() < deadline:
             o = self.observe(('settlement', 'commit', 'cancel'))
-            logger.info('[TradeSellCommit] transition=%s clicks=%s absence=%s/2 restored=%s/2 observation=%s', transition, len(clicks), absence, restored, o)
+            logger.debug('[TradeSellCommit] transition=%s clicks=%s absence=%s/2 restored=%s/2 observation=%s', transition, len(clicks), absence, restored, o)
             if o['settlement']['found']:
                 return {'clicks': clicks, 'transition_confirmed': transition, 'settlement': o['settlement']}
             if time.monotonic() >= deadline:

@@ -199,7 +199,7 @@ class ExecutionManager:
 
             completion["deadline"] = asyncio.timeout(tasklet.timeout)
             async with completion["deadline"]:
-                logger.info(f"开始执行主任务: '{task_name_for_log}' (模式: {tasklet.execution_mode})")
+                logger.debug("开始执行主任务: '%s' (模式: %s)", task_name_for_log, tasklet.execution_mode)
                 await hook_manager.trigger('before_task_run', task_context=task_context)
                 result = await self._run_execution_chain(tasklet)
                 task_context['end_time'] = datetime.now()
@@ -217,7 +217,6 @@ class ExecutionManager:
                                                          {'status': 'idle', 'last_run': now, 'result': 'failure'})
                 else:
                     await hook_manager.trigger('after_task_success', task_context=task_context)
-                    logger.info(f"任务 '{task_name_for_log}' 执行成功。")
                     if task_id_for_status and not is_interrupt_handler:
                         self.scheduler.update_run_status(task_id_for_status,
                                                          {'status': 'idle', 'last_run': now, 'result': 'success'})

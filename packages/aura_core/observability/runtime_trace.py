@@ -48,31 +48,42 @@ def current_root_cid() -> str:
     return _root_cid.get() or _cid()
 
 
-def _safe(value, depth=0):
-    if depth > 5:
+def current_activity_id():
+    return _activity_id.get()
+
+
+def _safe(value, depth=0, *, bounded=True):
+    if bounded and depth > 5:
         return "<depth-limit>"
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value[:1000]
+        return value[:1000] if bounded else value
     if isinstance(value, dict):
         result = {}
-        for key, item in list(value.items())[:64]:
+        items = list(value.items())[:64] if bounded else value.items()
+        for key, item in items:
             key = str(key)
             if any(word in key.lower() for word in ("password", "secret", "token", "authorization")):
                 result[key] = "<redacted>"
             elif key.lower() in {"text", "typed_text"}:
                 result[key + "_length"] = len(str(item))
             else:
-                result[key] = _safe(item, depth + 1)
+                result[key] = _safe(item, depth + 1, bounded=bounded)
         return result
     if isinstance(value, (list, tuple, set)):
-        return [_safe(item, depth + 1) for item in list(value)[:128]]
+        items = list(value)[:128] if bounded else value
+        return [_safe(item, depth + 1, bounded=bounded) for item in items]
     return f"<{type(value).__name__}>"
 
 
-def log_event(event: str, cid=None, detail=False, root_cid=None, **fields) -> dict:
-    """Detail goes to the bounded ring; ordinary events also go to the log."""
+def redact_protocol_fields(fields: dict) -> dict:
+    """Preserve a size-limited protocol message's structure, applying the usual log redactions."""
+    return _safe(fields, bounded=False)
+
+
+def log_event(event: str, cid=None, detail=False, root_cid=None, *, debug_only=False, **fields) -> dict:
+    """Retain every event in the ring. Only publish debug events to interested handlers."""
     row = {**_safe(fields), "event": event, "cid": _cid(cid), "session_id": _log_session_id(), "process_instance_id": _session_id,
            "pid": os.getpid(), "thread_id": threading.get_ident(),
            "thread_name": threading.current_thread().name,
@@ -81,9 +92,11 @@ def log_event(event: str, cid=None, detail=False, root_cid=None, **fields) -> di
            "root_cid": root_cid or _root_cid.get() or _cid(cid)}
     with _lock:
         _events.append(row)
-    if not detail:
+    if not detail and (not debug_only or logger.is_debug_enabled()):
         try:
-            logger.info("[RuntimeTrace] %s", json.dumps(row, ensure_ascii=False, default=str))
+            emit = logger.debug if debug_only else logger.info
+            emit("[RuntimeTrace] %s", json.dumps(row, ensure_ascii=False, default=str),
+                 extra={"cid": row["cid"], "root_cid": row["root_cid"]})
         except Exception:
             # Telemetry failure cannot suppress mouse-up or break cancellation.
             pass
@@ -108,15 +121,18 @@ def log_poll(event: str, state, cid=None, interval_sec=10.0, **fields):
                      observations_since_summary=count, **fields)
 
 
-def start_activity(kind: str, name: str, cid=None, **fields) -> str:
+def start_activity(kind: str, name: str, cid=None, *, log_lifecycle=True, **fields) -> str:
     ident = uuid4().hex[:16]
     row = {**_safe(fields), "id": ident, "kind": kind, "name": name, "cid": _cid(cid),
            "parent_activity_id": _activity_id.get(), "root_cid": _root_cid.get() or _cid(cid),
            "started_ns": time.monotonic_ns(),
            "thread_id": None, "state": "queued"}
+    if not log_lifecycle:
+        row["log_lifecycle"] = False
     with _lock:
         _active[ident] = row
-    log_event("activity.queued", cid=row["cid"], operation_id=ident, kind=kind, name=name,
+    log_event("activity.queued", cid=row["cid"], detail=not log_lifecycle, debug_only=True,
+              operation_id=ident, kind=kind, name=name,
               root_cid=row["root_cid"], parent_activity_id=row["parent_activity_id"], fields=fields)
     return ident
 
@@ -132,7 +148,8 @@ def bind_activity(ident: str):
             row = dict(row)
     if row:
         root_token = _root_cid.set(row["root_cid"])
-        log_event("activity.started", cid=row["cid"], operation_id=ident,
+        log_event("activity.started", cid=row["cid"], detail=not row.get("log_lifecycle", True),
+                  debug_only=True, operation_id=ident,
                   kind=row["kind"], name=row["name"])
     try:
         yield ident
@@ -147,8 +164,9 @@ def end_activity(ident: str, status="completed", **fields):
         row = _active.pop(ident, None)
     if row is None:
         return
-    log_event("activity.finished", cid=row["cid"], operation_id=ident, kind=row["kind"],
-              name=row["name"], status=status, root_cid=row["root_cid"],
+    success = status in {"completed", "success", "ok"}
+    log_event("activity.finished", cid=row["cid"], detail=success and not row.get("log_lifecycle", True), debug_only=success,
+              operation_id=ident, kind=row["kind"], name=row["name"], status=status, root_cid=row["root_cid"],
               elapsed_ms=round((time.monotonic_ns() - row["started_ns"]) / 1e6, 3), **fields)
 
 

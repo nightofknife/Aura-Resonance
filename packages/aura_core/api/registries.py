@@ -250,7 +250,7 @@ class ServiceRegistry:
             self._fqid_map[target_fqid] = definition
             self._active_alias_map[alias] = target_fqid
             self._instances[target_fqid] = instance
-            logger.info("Registered core service instance '%s' (alias='%s').", target_fqid, alias)
+            logger.debug("Registered core service instance '%s' (alias='%s').", target_fqid, alias)
 
     def get_service_instance(self, service_id: str, resolution_chain: Optional[List[str]] = None) -> Any:
         with self._lock:

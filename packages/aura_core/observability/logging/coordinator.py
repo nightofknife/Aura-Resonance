@@ -13,7 +13,7 @@ import threading
 import time
 from uuid import uuid4
 
-from .log_session import (_FileLock, get_log_session, resolve_log_root,
+from .log_session import (_FileLock, debug_logging_requested, get_log_session, resolve_log_root,
                           safe_managed_path, start_log_session, flush_session_diagnostics)
 from .transport import QUEUE_SIZE, RemoteProducer, RemoteSubscriber, connect, emergency, encode, make_listener, receive
 
@@ -68,7 +68,7 @@ def _snapshot(record, descriptor, role, instance):
 
 class ProducerHandler(logging.Handler):
     def __init__(self, state):
-        super().__init__(logging.DEBUG)
+        super().__init__(logging.DEBUG if state.descriptor.get("debug_logging") else logging.INFO)
         self.state = state
         self.set_name("task_file")  # compatibility identity, never a FileHandler
 
@@ -354,18 +354,19 @@ def _install(state):
     logger.logger.addHandler(state.handler)
     root = logging.getLogger()
     state.root_level = root.level
-    root.setLevel(logging.DEBUG)
+    root.setLevel(state.handler.level)
     root.addHandler(state.handler)
     captured = logging.getLogger("AuraCaptured")
     state.captured_settings = (captured.level, captured.propagate)
-    captured.setLevel(logging.DEBUG)
+    captured.setLevel(state.handler.level)
     captured.propagate = False
     captured.addHandler(state.handler)
     for handler in list(logger.logger.handlers):
         if handler.name == "bootstrap":
             logger.logger.removeHandler(handler)
             for record in handler.records:
-                state.handler.handle(record)
+                if record.levelno >= state.handler.level:
+                    state.handler.handle(record)
     flush_session_diagnostics(logger.logger)
     # LogSession registers lease cleanup when it starts. Move our shutdown to
     # the front of the atexit stack so the writer always closes before leases.
@@ -466,13 +467,18 @@ def start_session(log_root, *, cleanup=True, descriptor=None, role="host"):
             writer_lock.close()
             session.close()
             raise
+        debug_logging = debug_logging_requested()
+        if resume:
+            debug_logging = descriptor.get("debug_logging", debug_logging)
         description = {"version": 1, "session_id": session_id, "log_root": str(root),
+                       "debug_logging": debug_logging,
                        "log_path": str(path), "transport": producer.endpoint}
         _state = _State(description, producer, role, session, writer_lock)
         os.environ.update(session_environment(description))
         _install(_state)
         from .core_logger import logger
-        logger.info("[LogSession] started role=%s log_file=%s resumed=%s", role, path, resume)
+        logger.info("[LogSession] started role=%s log_file=%s resumed=%s file_level=%s",
+                    role, path, resume, logging.getLevelName(_state.handler.level))
         return copy.deepcopy(description)
 
 
