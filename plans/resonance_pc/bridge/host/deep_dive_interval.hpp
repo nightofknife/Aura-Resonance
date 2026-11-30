@@ -45,6 +45,21 @@ local function interval_recruits(visible_roles, available)
     return candidates
 end
 
+local function interval_roster(roles)
+    local available, count = {}, 0
+    -- Match the game's continue callback before normalizing role IDs.
+    for key, role in pairs(roles) do
+        if role then
+            if type(role) ~= 'table' or (role.hp ~= nil and type(role.hp) ~= 'number') then return nil end
+            local alive = role.hp == nil or role.hp > 0
+            local member = reward_choice_id(key)
+            if member then available[member] = alive end
+            if alive then count = count + 1 end
+        end
+    end
+    return available, count
+end
+
 local function interval_main(panel, rest, view, run, available, model)
     local controller = package.loaded[main_controller]
     local buttons = package.loaded['UICubeRogueMain/UICubeRogueMainViewFunction']
@@ -55,7 +70,7 @@ local function interval_main(panel, rest, view, run, available, model)
     if not visible(rest) or visible(view.Group_EventOptions) or not controller
         or not controller.CanDealRotStuff() or not open or not advance or not quit then return end
 
-    panel.party, panel.roster, panel.available_count = {}, {}, 0
+    panel.party, panel.roster = {}, {}
     local included = {}
     if type(run.deck) ~= 'table' then return end
     for key in pairs(run.deck) do
@@ -67,10 +82,7 @@ local function interval_main(panel, rest, view, run, available, model)
     end
     table.sort(panel.party)
     for member, alive in pairs(available) do
-        if alive then
-            panel.roster[#panel.roster + 1] = member
-            panel.available_count = panel.available_count + 1
-        end
+        if alive then panel.roster[#panel.roster + 1] = member end
     end
     table.sort(panel.roster)
     for _, row in ipairs(model.restPanelCfg.restEventList) do
@@ -91,9 +103,18 @@ local function interval_main(panel, rest, view, run, available, model)
             end)
         end
     end
-    interval_row(panel, panel.subject_id, 'continue', panel.available_count >= formation_size and function()
+    local next_button = rest.Group_Next and rest.Group_Next.Btn_
+    local can_continue = panel.available_count >= panel.required_count and next_button
+        and not next_button:IsNull() and next_button.isActiveAndEnabled and next_button:IsInteractable()
+    interval_row(panel, panel.subject_id, 'continue', can_continue and function()
+        local previous_config = model.restPanelCfg
+        local trace = debug.getregistry()['AuraBridge.DeepDiveEventTrace.v1']
+        local previous_request = trace and trace.end_rest_sequence
         advance(nil, nil)
-        return 'submitted'
+        if model.restPanelCfg ~= previous_config or (trace and trace.end_rest_sequence ~= previous_request) then
+            return 'submitted'
+        end
+        return 'not_started'
     end)
     interval_row(panel, panel.subject_id, 'quit', function()
         quit(nil, nil)
@@ -213,8 +234,10 @@ local function read_rest_interval(url)
     local rest = main_view and main_view.Group_RestArea
     if not rest or not rest.self or rest.self:IsNull() or not rest.self.gameObject.activeSelf then return nil end
     local panel = {kind='rest_' .. operation, ready=false, rows={}}
-    local run, available, _, detail = formation_roster()
+    local run, _, bridge_count, detail = formation_roster()
     if not run then return formation_wait(panel, 'rest_roster_unavailable', detail) end
+    local available, count = interval_roster(run.roles)
+    if not available then return formation_wait(panel, 'rest_roster_unavailable', 'invalid_raw_role_hp') end
     panel.subject_id = reward_choice_id(run.rest_id)
     local owner = UIManager:GetPanel(url)
     if not panel.subject_id or not owner or owner.IsPlayAnimator then return panel end
@@ -222,6 +245,7 @@ local function read_rest_interval(url)
     panel.balance = money and tonumber(money.num)
     if not panel.balance or panel.balance < 0 then return panel end
     if operation == 'main' then
+        panel.available_count, panel.required_count, panel.bridge_available_count = count, formation_size, bridge_count
         interval_main(panel, rest, main_view, run, available, model)
     elseif operation == 'feedback' then
         local prefix = 'UIItemGet/UIItemGet'
@@ -252,6 +276,7 @@ local function read_rest_interval(url)
         if panel.party then
             signature[#signature + 1] = table.concat(panel.party, ',')
             signature[#signature + 1] = table.concat(panel.roster, ',')
+            signature[#signature + 1] = tostring(panel.available_count)
         end
         panel.content = table.concat(signature, '|')
     end

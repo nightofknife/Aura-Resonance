@@ -618,7 +618,8 @@ Json perform_choice(LuaState *state, const Json &args) {
   if (lua.api.load_string(state, script.c_str()) != 0)
     throw Error("deep_dive_choice_failed", "Could not load the Deep Dive choice handler");
   lua.api.push_value(state, tracking);
-  lua.api.push_string(state, command.c_str());
+  const bool retry_continue = kind == "rest_main" && command == "confirm" && args.value("retry_continue", false);
+  lua.api.push_string(state, retry_continue ? "retry_continue" : command.c_str());
   lua.api.push_integer(state, revision);
   lua.api.push_string(state, kind.c_str());
   for (const int value : {subject, index, id})
@@ -667,7 +668,7 @@ Json perform_choice(LuaState *state, const Json &args) {
       lua.restore(result);
     }
   }
-  for (const auto field : {"selected_count", "available_count", "required_count"})
+  for (const auto field : {"selected_count", "available_count", "required_count", "bridge_available_count"})
     if (const auto value = lua.number(result, field))
       snapshot[field] = *value;
   if (lua.flag(result, "boss_encounter"))

@@ -23,8 +23,8 @@ if mode == 'stop' then
     detach()
     return {status='stopped'}
 end
-if trace and not trace.pending then
-    -- A hot-loaded bridge can inherit the earlier send-only observer.
+if trace and not trace.tracks_end_rest then
+    -- A hot-loaded bridge can inherit an observer without rest request tracking.
     detach()
     trace = nil
 end
@@ -34,7 +34,7 @@ if type(net) ~= 'table' or type(net.SendProto) ~= 'function' then
     return {status='unsupported_net'}
 end
 if not trace then
-    trace = {net=net, original=net.SendProto, records={}, sequence=0,
+    trace = {net=net, original=net.SendProto, records={}, sequence=0, tracks_end_rest=true,
              pending=setmetatable({}, {__mode='k'})}
     local function record(stage, request, proto, coord, event_id, response_code)
         trace.sequence = trace.sequence + 1
@@ -67,12 +67,13 @@ if not trace then
     end
     trace.wrapper = function(owner, proto, ...)
         if os.time() > trace.expires and registry[key] == trace then detach() end
-        if registry[key] ~= trace or (proto ~= 'cube.move' and proto ~= 'cube.event') then
+        if registry[key] ~= trace or (proto ~= 'cube.move' and proto ~= 'cube.event' and proto ~= 'cube.end_rest') then
             return trace.original(owner, proto, ...)
         end
         local callback, param = ...
         local coord = type(param) == 'string' and param:match('^%d+:%d+:%d+$')
         local request = record('send', nil, proto, coord)
+        if proto == 'cube.end_rest' then trace.end_rest_sequence = request end
         if type(callback) ~= 'function' then
             return trace.original(owner, proto, ...)
         end

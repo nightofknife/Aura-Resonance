@@ -290,6 +290,8 @@ if panel.identity and (tracking.identity ~= panel.identity or tracking.kind ~= p
     tracking.subject = panel.subject_id
     tracking.content = panel.content
     tracking.submitted = false
+    tracking.continue_retry_index = nil
+    tracking.continue_retried = false
 end
 
 if command == 'read' then
@@ -304,6 +306,7 @@ if command == 'read' then
     return describe({status=status, kind=panel.kind, revision=tracking.revision,
             subject_id=panel.subject_id, rows=panel.rows, selected_count=panel.selected_count,
             available_count=panel.available_count, required_count=panel.required_count,
+            bridge_available_count=panel.bridge_available_count,
             party=panel.party, roster=panel.roster, balance=panel.balance, boss_encounter=panel.boss_encounter}, panel)
 end
 if panel.kind ~= kind or tracking.revision ~= revision or panel.subject_id ~= subject then
@@ -312,9 +315,26 @@ end
 if not panel.ready or tracking.submitted then return {status='waiting'} end
 local row = panel.rows[index]
 if not row or row.index ~= index or row.id ~= id or row.disabled then return {status='changed'} end
-if row.action and command == 'confirm' then
+if command == 'retry_continue' then
+    if kind ~= 'rest_main' or row.action ~= 'continue' or tracking.continue_retry_index ~= index
+        or tracking.continue_retried then
+        return {status='changed'}
+    end
+    tracking.continue_retried = true
     local status = row.apply()
-    if status == 'submitted' then tracking.submitted = true end
+    tracking.submitted = status == 'submitted'
+    return {status=status}
+end
+if row.action and command == 'confirm' then
+    if kind == 'rest_main' and row.action == 'continue' and tracking.continue_retry_index then
+        return {status='waiting'}
+    end
+    local status = row.apply()
+    if status == 'submitted' then
+        tracking.submitted = true
+    elseif status == 'not_started' and kind == 'rest_main' and row.action == 'continue' then
+        tracking.continue_retry_index = index
+    end
     return {status=status}
 end
 local direct_confirm = kind == 'battle_defeat' or kind == 'battle_victory'
