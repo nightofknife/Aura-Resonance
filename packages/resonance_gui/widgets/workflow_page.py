@@ -816,6 +816,8 @@ class WorkflowPage(QWidget):
             box = QVBoxLayout()
             caption = QLabel(title, summary)
             caption.setObjectName("runtimePlanMetricLabel")
+            if key == "expected_profit":
+                self.runtime_plan_profit_caption = caption
             value = QLabel("--", summary)
             value.setObjectName(
                 "runtimePlanProfit" if key == "expected_profit" else "runtimePlanMetricValue"
@@ -1550,6 +1552,9 @@ class WorkflowPage(QWidget):
         has_passenger = isinstance(result.get("passenger"), Mapping)
         if has_passenger:
             summary["passenger"] = dict(result["passenger"])
+            summary.update({key: result[key] for key in
+                            ("expected_profit", "expected_passenger_revenue", "expected_combined_profit")
+                            if result.get(key) is not None})
         if result.get("market_source"):
             for key in ("market_source", "market_fetched_at", "market_stale_reason"):
                 setattr(self._freight_progress, key, str(result.get(key) or ""))
@@ -1701,7 +1706,9 @@ class WorkflowPage(QWidget):
         summary = dict(self._freight_progress.summary)
         book_limit_per_stop = summary.get("book_limit_per_stop")
         mode = {"free": "不定线路", "fixed": "固定线路"}.get(str(summary.get("trade_mode")), "货运")
-        passenger_text = freight_passenger_summary_text(summary.get("passenger"))
+        passenger_text = freight_passenger_summary_text(summary.get("passenger"), summary)
+        self.runtime_plan_profit_caption.setText(
+            "预计货运净收益" if summary.get("expected_combined_profit") is not None else "预计净收益")
         self.runtime_passenger_summary.setText(passenger_text)
         self.runtime_passenger_summary.setVisible(bool(passenger_text))
         notes = [mode, FREIGHT_NET_PROFIT_NOTE, "预计疲劳来自规划，不代表实测。"]
@@ -1863,6 +1870,7 @@ class WorkflowPage(QWidget):
     def _clear_runtime_trade_plan(self) -> None:
         if not hasattr(self, "runtime_plan_values"):
             return
+        self.runtime_plan_profit_caption.setText("预计净收益")
         self.runtime_plan_badge.setText("等待规划")
         self.runtime_plan_badge.setProperty("progressState", "waiting")
         for label in self.runtime_plan_values.values():

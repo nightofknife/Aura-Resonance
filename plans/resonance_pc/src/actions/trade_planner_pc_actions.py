@@ -57,8 +57,18 @@ def resonance_pc_trade_plan_optimal_route(
     resonance_pc_trade_planner: ResonancePcTradePlannerService | None = None,
     book_limit_per_stop: Optional[int] = None,
     require_rubbish_recycling: bool = False,
+    negotiation_max_attempts: int = 5,
+    passenger_options: Optional[Dict[str, Any]] = None,
+    passenger_inventory: Optional[int] = None,
+    passenger_target: Optional[int] = None,
+    passenger_max_flyers: Optional[int] = None,
+    passenger_min_trip_revenue: int = 0,
 ) -> Dict[str, Any]:
     request = normalize_planning_inputs(locals())
+    if passenger_options is not None:
+        request.update(passenger_options=passenger_options, passenger_inventory=passenger_inventory,
+                       passenger_target=passenger_target, passenger_max_flyers=passenger_max_flyers,
+                       passenger_min_trip_revenue=passenger_min_trip_revenue)
     return _require_service(resonance_pc_trade_planner).plan_optimal_route(
         **request,
         negotiation_budget=None,

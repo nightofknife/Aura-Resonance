@@ -199,13 +199,12 @@ def prepare_search(
             ):
                 continue
             profit = Fraction(option.expected_profit)
-            if profit.denominator != 1:
-                raise ValueError("edge expected profit must be an integer after game rounding")
-            feasible_options.append((from_city, to_city, option, fatigue, int(profit)))
+            feasible_options.append((from_city, to_city, option, fatigue, profit))
 
     if not feasible_options:
         return None
 
+    profit_denominator = _lcm_denominators(item[4] for item in feasible_options)
     denominator = _lcm_denominators(item[3] for item in feasible_options)
     raw_ticks = [
         fatigue.numerator * (denominator // fatigue.denominator)
@@ -231,7 +230,7 @@ def prepare_search(
                 fatigue_ticks=raw_tick // divisor,
                 books_used=int(option.books_used),
                 full_negotiation_used=int(option.full_negotiation_used),
-                profit=profit,
+                profit=profit.numerator * (profit_denominator // profit.denominator),
             )
         )
 

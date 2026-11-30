@@ -500,7 +500,7 @@ class TradePage(QWidget):
             "book_policy": "优先满仓忽略单本收益阈值，在单站上限、整趟额度和浪费上限内尽量装满，首次满仓后停止加书。收益优先按单本收益阈值决定是否用书。",
             "book_waste_limit": "仅优先满仓生效。浪费指用书后符合交易条件商品的可购总量超过货舱容量、未装入的货物数量；0 表示不允许浪费货物。",
             "negotiation_policy": "程序决定、每次买卖都协商或不协商；与用书策略独立。",
-            "target_profit": "填写预计净收益目标，已计入买入税与卖出利润税。以万为单位，最多四位小数；不可达时只显示原因，不执行路线。",
+            "target_profit": "以万为单位填写预计收益目标，最多四位小数。启用附加客运时按货运税后净收益与客运收入之和判断。",
             "reposition_to_route": "当前城市不是固定线路起点时先导航过去；关闭则报错停止，导航疲劳计入本次预算。",
             "auto_sparkling_water": "当前城市可喝水且疲劳严格超过启动阈值时启动，持续到停止下限或免费次数用尽；先喝水，再用更新后的实际疲劳判断便当。",
             "sparkling_water_start_threshold": "实际疲劳严格大于此值才启动喝水；开始后不因低于启动阈值而中断。",
@@ -771,7 +771,7 @@ class TradePage(QWidget):
         parameter_divider(rows)
 
         self.target_profit_enabled = FreightSwitch("预计净收益目标", settings)
-        self.target_profit_enabled.setToolTip("在疲劳上限内，寻找达到预计净收益目标的最低疲劳路线；已计入买入税与卖出利润税。")
+        self.target_profit_enabled.setToolTip("在疲劳预算内选择达标所需疲劳最少的路线。开启附加客运时，目标包含货运税后净收益与客运收入。")
         parameter_row(rows, "预计净收益目标", self.target_profit_enabled)
         self.target_profit = QDoubleSpinBox(settings)
         self.target_profit.setRange(0, 100_000_000)
@@ -823,11 +823,7 @@ class TradePage(QWidget):
             "每次买入砍价或卖出抬价分别计数；达到上限仍未满 20% 时按当前价格继续成交"
         )
         parameter_fields(layout, ("协商策略", self.negotiation_policy))
-        if self.preview_mode:
-            self.negotiation_max_attempts.setParent(content)
-            self.negotiation_max_attempts.hide()
-        else:
-            parameter_fields(layout, ("协商尝试上限", self.negotiation_max_attempts))
+        parameter_fields(layout, ("协商尝试上限", self.negotiation_max_attempts))
         self.bargain_rates = QLineEdit(content)
         self.bargain_rates.setPlaceholderText("50%, 37.5%")
         self.bargain_step = self._negotiation_step_field()
@@ -1143,7 +1139,7 @@ class TradePage(QWidget):
     def _connect_parameter_dependencies(self) -> None:
         planning = (self.fatigue_budget, self.cargo_capacity, self.book_budget, self.book_limit_per_stop,
                     self.book_profit_threshold, self.book_waste_limit,
-                    self.target_profit, self.bargain_step, self.raise_step)
+                    self.target_profit, self.bargain_step, self.raise_step, self.negotiation_max_attempts)
         for widget in planning:
             widget.valueChanged.connect(self._on_planning_inputs_changed)
         for widget in (self.book_usage, self.book_policy, self.negotiation_policy, self.start_city):
@@ -2705,8 +2701,8 @@ class TradePage(QWidget):
         notes = []
         selection = {
             "profitable_goods_require_purchase": "有盈利商品，安排买入。",
-            "no_profitable_products_transition": "本段没有盈利商品，仅导航过渡至后续盈利交易；不用于凑疲劳。",
-            "navigation_only": "本段仅导航，不安排买入。",
+            "no_profitable_products_transition": "本段没有盈利商品，空载货舱驶往下一站。",
+            "navigation_only": "本段空载货舱驶往下一站。",
         }.get(str(leg.get("selection_reason") or ""))
         if selection:
             notes.append(selection)
@@ -2760,7 +2756,7 @@ class TradePage(QWidget):
 
     def _render_planning_summary(self, summary: Mapping[str, Any]) -> None:
         self._update_market_notice(summary)
-        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger")))
+        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger"), summary))
         self.passenger_summary_label.setVisible(bool(self.passenger_summary_label.text()))
         self._render_rubbish_recycling(summary)
         self._render_overview(summary, route=self._progress.route)
@@ -2789,7 +2785,7 @@ class TradePage(QWidget):
 
     def _render_result(self, summary: Mapping[str, Any]) -> None:
         self._update_market_notice(summary)
-        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger")))
+        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger"), summary))
         self.passenger_summary_label.setVisible(bool(self.passenger_summary_label.text()))
         self._render_rubbish_recycling(summary)
         status = str(summary.get("status") or "")
@@ -2848,6 +2844,8 @@ class TradePage(QWidget):
         self.result_values["average_book_profit"].setVisible(average is not None)
         self.result_values["average_book_profit"].setText(average or "--")
         self.result_values["expected_profit"].setText(self._display(summary.get("expected_profit")))
+        self.result_captions["expected_profit"].setText(
+            "预计货运净收益" if summary.get("expected_combined_profit") is not None else "预计净收益")
         self.result_values["fatigue"].setText(self._display(summary.get("expected_fatigue_used")))
         ratio = expected_profit_per_fatigue(summary)
         self.result_values["profit_per_fatigue"].setText(

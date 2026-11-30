@@ -69,7 +69,12 @@ class EdgeBookCurve:
                capacity: int, policy: str, threshold: Fraction, waste_limit: int = 0,
                book_limit_per_stop: Optional[int] = None) -> "EdgeBookCurve":
         positive = tuple(row for row in candidates if row.unit_profit > 0)
-        if not positive:
+        # Fractional expected profit can be positive solely from batch-tax
+        # rounding. In profit mode retain uncertain marginal goods within
+        # the two rounded taxes' combined gain of strictly less than one.
+        can_gain_from_rounding = policy == "profit" and any(
+            row.outcomes and row.unit_profit > -1 for row in candidates)
+        if not positive and not can_gain_from_rounding:
             return cls(baseline, (), capacity, policy, threshold, 0, 0,
                        "no_suitable_products")
         if policy == "fill":
@@ -89,6 +94,7 @@ class EdgeBookCurve:
         saturation = max((capacity + limiting_lot - 1) // limiting_lot - 1, 0)
         curve = cls(baseline, candidates, capacity, policy, threshold, saturation,
                     saturation, "capacity_reached" if policy == "fill" else "profit_saturated")
+        curve._loads[0] = (baseline.buys, baseline.settlement)
         limit, reason = saturation, curve.limit_reason
         if policy == "fill":
             # Fill only up to the first full load, independent of book profit.
@@ -112,7 +118,7 @@ class EdgeBookCurve:
             limit, reason = book_limit_per_stop, "per_stop_book_limit"
         return replace(curve, legal_limit=limit, limit_reason=reason)
 
-    def profit_at(self, books: int) -> int:
+    def profit_at(self, books: int) -> Fraction:
         return self._load(books)[1].net_profit
 
     def _load(self, books):
@@ -133,8 +139,13 @@ class EdgeBookCurve:
         if not saturation:
             return 0
         tax_free = all(not row.buy_tax_bps and not row.sell_tax_bps for row in self.candidates)
+        # When a scenario has a negative spread the linear relaxation can
+        # overestimate its profit by the entire hypothetical sell-tax rebate.
+        # In that case its marginal is not a lower bound on the true marginal.
+        has_loss_scenario = any(row.sell_tax_bps and any(sell < buy for _, buy, sell in row.outcomes)
+                                for row in self.candidates)
         low, high, safe = 1, saturation, 0
-        while low <= high:
+        while not has_loss_scenario and low <= high:
             check_solver_cancelled()
             middle = (low + high) // 2
             delta = linear_profit(self.candidates, self.capacity, middle) - linear_profit(
@@ -151,7 +162,7 @@ class EdgeBookCurve:
         homogeneous = len({(row.buy_price, row.sell_price, row.buy_tax_bps, row.sell_tax_bps)
                            for row in self.candidates}) == 1
         period = full = None
-        if homogeneous:
+        if homogeneous and not any(row.outcomes for row in self.candidates):
             row = self.candidates[0]
             lot = sum(item.lot for item in self.candidates)
             quantity_period = lcm(10000 // gcd(row.buy_price * row.buy_tax_bps, 10000),
@@ -168,7 +179,7 @@ class EdgeBookCurve:
             previous = profit
             books += 1
             checked += 1
-            if homogeneous and checked == period and books < full:
+            if period is not None and checked == period and books < full:
                 # Identical economic goods: adding quantity_period items adds
                 # integer taxes and a positive integer net amount. Optimal
                 # quantity choices repeat by this period, including the option
@@ -179,7 +190,39 @@ class EdgeBookCurve:
                 previous = self.profit_at(full - 1)
         return saturation
 
-    def minimum_books_for_profit(self, profit: int, limit: int) -> Optional[int]:
+    def best_book_count(self, limit: int) -> int:
+        """Maximize profit at this budget and break ties by using fewer books."""
+        if self.policy != "fill" or not limit:
+            # Profit-policy legal counts form a strictly profitable prefix.
+            return limit
+        if all(not row.buy_tax_bps and not row.sell_tax_bps for row in self.candidates):
+            # Every book through the first full load adds positive-profit
+            # cargo, and the tax-free settlement is exactly additive.
+            return limit
+        best_books = limit
+        best_profit = self.profit_at(limit)
+        first, last = 0, limit - 1
+        if last >= 10000:
+            # Before the first full load we buy all available stock. Adding
+            # 10000 lots shifts both basis-point taxes by integer amounts in
+            # every outcome. All such periods therefore have the same gain.
+            if self.profit_at(10000) > self.profit_at(0):
+                first = last - 9999
+            else:
+                last = 9999
+        for books in range(last, first - 1, -1):
+            check_solver_cancelled()
+            # The linear optimum is nondecreasing with stock. Rounding the
+            # two batch taxes can improve that bound by at most one, so once
+            # a smaller count cannot tie, neither can any earlier count.
+            if linear_profit(self.candidates, self.capacity, books) + 1 < best_profit:
+                break
+            profit = self.profit_at(books)
+            if profit >= best_profit:
+                best_books, best_profit = books, profit
+        return best_books
+
+    def minimum_books_for_profit(self, profit: Fraction, limit: int) -> Optional[int]:
         if self.profit_at(limit) < profit:
             return None
         low, high = 0, limit

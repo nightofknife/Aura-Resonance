@@ -7,9 +7,7 @@ import random
 
 import pytest
 
-from plans.resonance_pc.src.services.resonance_pc_trade_exact_solver import (
-    ResonancePcExactTradeSolver, expected_fatigue_to_cap,
-)
+from plans.resonance_pc.src.services.resonance_pc_trade_exact_solver import ResonancePcExactTradeSolver
 
 
 def product(name, buy, sell):
@@ -109,21 +107,43 @@ def _oracle_options(model, capacity, books, threshold, policy, negotiation, wast
     flags = {"auto": [(0, 0), (0, 1), (1, 0), (1, 1)],
              "disabled": [(0, 0)], "required": [(1, 1)]}[negotiation]
     rules = model.rules["negotiation"]
-    def negotiation_fatigue(side):
+    def negotiation_outcomes(side):
+        # Enumerate the full success/failure tree, including leaves that have
+        # not reached full adjustment by the fifth attempt.
         defaults = rules["defaults"]
         rates = defaults[side + "_success_rates_bps"]
-        successes = (rules["max_adjustment_bps"] + defaults[side + "_step_bps"] - 1) // defaults[side + "_step_bps"]
-        stages = [rates[min(index, len(rates) - 1)] for index in range(successes)]
-        return None if 0 in stages else sum((Fraction(10000, rate) for rate in stages), Fraction(0)) * rules["attempt_fatigue"]
-    bargain_cost, raise_cost = negotiation_fatigue("bargain"), negotiation_fatigue("raise")
+        step = defaults[side + "_step_bps"]
+        cap = rules["max_adjustment_bps"]
+        leaves = []
+
+        def visit(attempts, successes, probability):
+            if not probability:
+                return
+            adjustment = min(successes * step, cap)
+            if attempts == 5 or adjustment == cap:
+                leaves.append((attempts, adjustment, probability))
+                return
+            rate = Fraction(rates[min(successes, len(rates) - 1)], 10000)
+            visit(attempts + 1, successes + 1, probability * rate)
+            visit(attempts + 1, successes, probability * (1 - rate))
+
+        visit(0, 0, Fraction(1))
+        return leaves
+
+    def expected_price(price, outcomes, sign):
+        return sum(prob * ((2 * price * (10000 + sign * adj) + 10000) // 20000)
+                   for _, adj, prob in outcomes)
+
+    bargain_outcomes = negotiation_outcomes("bargain")
+    raise_outcomes = negotiation_outcomes("raise")
+    bargain_cost, raise_cost = (rules["attempt_fatigue"] * sum(n * prob for n, _, prob in outcomes)
+                                for outcomes in (bargain_outcomes, raise_outcomes))
     for origin, row in model.fatigue_costs.items():
         for destination, travel in row.items():
             if travel <= 0 or origin == destination:
                 continue
             options = [(0, travel, 0, 0, (origin, destination, 0, 0, 0, ()))]
             for bargain, raising in flags:
-                if (bargain and bargain_cost is None) or (raising and raise_cost is None):
-                    continue
                 candidates = []
                 for pid, lot in model.buy_lot.get(origin, {}).items():
                     data = model.products[pid]["market"]
@@ -131,8 +151,8 @@ def _oracle_options(model, capacity, books, threshold, policy, negotiation, wast
                         continue
                     buy = data["buy"][origin]["price"]
                     sell = data["sell"][destination]["price"]
-                    adjusted_buy = (2 * buy * (10000 - 2000 * bargain) + 10000) // 20000
-                    adjusted_sell = (2 * sell * (10000 + 2000 * raising) + 10000) // 20000
+                    adjusted_buy = expected_price(buy, bargain_outcomes, -1) if bargain else buy
+                    adjusted_sell = expected_price(sell, raise_outcomes, 1) if raising else sell
                     unit = adjusted_sell - adjusted_buy
                     if lot > 0 and unit > 0:
                         candidates.append((unit, pid, lot))
@@ -428,19 +448,20 @@ def test_fixed_budget_700_buys_each_profitable_leg_and_stops_instead_of_empty_tr
                    raise_success_rates_bps=[5000], bargain_step_bps=1000, raise_step_bps=1000)
     assert result["status"] == "ok"
     assert len(result["route"]) == 5
-    assert result["expected_fatigue_used_exact"] == "670"
-    assert result["remaining_expected_fatigue_exact"] == "30"
+    # Each side averages 57/16 attempts before two successes or five tries.
+    assert result["expected_fatigue_used_exact"] == "635"
+    assert result["remaining_expected_fatigue_exact"] == "65"
     assert result["books_used"] == 30
     assert all(leg["buys"] and leg["leg_type"] == "trade"
                and leg["loaded_quantity"] == 630
                and leg["bargain_to_cap"] and leg["raise_to_cap"]
                for leg in result["route"])
-    for budget in (133, 134, 204):
+    for budget in (126, 127, 196):
         bounded = solve(model, trade_mode="fixed", fixed_route_city_ids=["A", "B", "A"],
                         fatigue_budget=budget, negotiation_policy="required",
                         bargain_success_rates_bps=[5000], raise_success_rates_bps=[5000],
                         bargain_step_bps=1000, raise_step_bps=1000)
-        assert len(bounded["route"]) == (0 if budget == 133 else 1)
+        assert len(bounded["route"]) == (0 if budget == 126 else 1)
         assert all(leg["buys"] for leg in bounded["route"])
 
 
@@ -475,8 +496,12 @@ def test_quick_globally_allocates_books_to_later_higher_profit_leg():
 def test_required_negotiation_never_falls_back_to_unnegotiated_trade():
     model = solver()
     assert solve(model, trade_mode="free", book_policy="fill", negotiation_policy="required", fatigue_budget=2)["status"] == "no_plan"
-    assert solve(model, trade_mode="free", book_policy="fill", negotiation_policy="required", fatigue_budget=9,
-                 bargain_success_rates_bps=[0])["status"] == "no_plan"
+    capped = solve(model, trade_mode="free", book_policy="fill", negotiation_policy="required",
+                   fatigue_budget=9, bargain_success_rates_bps=[0])
+    assert capped["status"] == "ok"
+    assert capped["route"][0]["bargain_to_cap"] and capped["route"][0]["raise_to_cap"]
+    assert capped["expected_fatigue_used_exact"] == "7"
+    assert capped["expected_profit"] == 12
 
 
 def test_large_unlimited_curves_are_exact_and_target_keeps_low_book_candidate():
@@ -648,8 +673,9 @@ def test_fractional_expected_fatigue_retains_exact_budget_boundary():
     model = solver()
     result = solve(model, trade_mode="free", book_policy="fill", negotiation_policy="required", fatigue_budget=4,
                    bargain_success_rates_bps=[6000], raise_success_rates_bps=[7500])
-    assert result["expected_fatigue_used_exact"] == "4"
-    assert expected_fatigue_to_cap(success_rates_bps=[6000], step_bps=2000, attempt_fatigue=1) == Fraction(5, 3)
+    expected_bargain = Fraction(1031, 625)
+    expected_raise = Fraction(341, 256)
+    assert Fraction(result["expected_fatigue_used_exact"]) == 1 + expected_bargain + expected_raise
     assert solve(model, trade_mode="free", book_policy="fill", negotiation_policy="required", fatigue_budget=3,
                  bargain_success_rates_bps=[6000], raise_success_rates_bps=[7500])["status"] == "no_plan"
 
@@ -704,14 +730,21 @@ def test_randomized_all_objectives_and_complete_tie_order_against_exhaustive_ora
             try:
                 assert_oracle(actual, expected)
                 if mode == "target":
-                    assert actual["maximum_reachable_profit"] == maximum
+                    assert Fraction(actual["maximum_reachable_profit_exact"]) == maximum
                 if mode in {"profit", "quick"} and books is not None:
-                    backend = actual.get("solver_backend")
-                    if actual["status"] == "ok" and backend in {"dense", "sparse"}:
-                        other_backend = "sparse" if backend == "dense" else "dense"
-                        assert semantic(actual) == semantic(solve(model, _backend=other_backend, **args))
+                    sparse = solve(model, _backend="sparse", **args)
+                    assert semantic(actual) == semantic(sparse)
+                    try:
+                        dense = solve(model, _backend="dense", **args)
+                    except ValueError as exc:
+                        # Five-attempt outcome denominators can put the exact
+                        # lattice outside either dense allocation or int64 limits.
+                        assert str(exc) in {
+                            "forced dense solver exceeds its exact memory/transition safety limits",
+                            "forced dense solver cannot encode this input safely",
+                        }
+                        assert actual["solver_backend"] in {None, "sparse"}
                     else:
-                        assert semantic(solve(model, _backend="dense", **args)) == semantic(
-                            solve(model, _backend="sparse", **args))
+                        assert semantic(dense) == semantic(sparse)
             except AssertionError as exc:
                 raise AssertionError(f"case={case}, args={args}, expected={expected}, actual={actual}") from exc

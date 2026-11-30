@@ -93,6 +93,48 @@ def test_exhausting_target_has_priority_over_one_high_revenue_interval(simple_mo
     assert plan["expected_flyers_used"] == 30
 
 
+def test_revenue_first_can_skip_short_trips_and_preserves_joint_offer_revenue(simple_model):
+    simple_model["raw_distances"]["A"]["D"] = 50000
+    options = {"seat_capacity": 16, "flyer_target": 30}
+    source = route("A", "B", "C", "D")
+    legacy = planner.build_passenger_plan(source, options, inventory=100)
+    assert len(legacy["trips"]) == 3
+    market = planner.create_passenger_market(options, None, ["A", "B", "C", "D"], inventory=100)
+    offers = {dest: (used, micros) for dest, used, micros in market.offers("A", 100)}
+    plan = planner.build_passenger_plan(source, options, inventory=100, revenue_first=True, market=market)
+    assert [(t["from_index"], t["to_index"]) for t in plan["trips"]] == [(0, 3)]
+    assert (plan["expected_flyers_used"], plan["expected_revenue"] * 1_000_000) == offers["D"]
+    assert plan["expected_revenue"] > legacy["expected_revenue"]
+    assert market.offers("A", 70) == ()
+
+
+def test_passenger_market_applies_operating_gates_and_permits_last_batch_overshoot(simple_model):
+    simple_model["cities"]["C"]["leaflet_unlock"] = 11
+    simple_model["cities"]["D"]["leaflet_enabled"] = False
+    cities = ["A", "B", "C", "D"]
+    options = {"seat_capacity": 32, "flyer_target": 1, "recruitment_city_ids": ["A"]}
+    market = planner.create_passenger_market(options, {"default": 10}, cities, inventory=25)
+    assert (market.target, market.inventory) == (1, 25)
+    assert market.offers("A", 25) == (("B", 20, 9600 * 1_000_000),)
+    assert market.offers("A", 5) == market.offers("B", 25) == ()
+    dirty = planner.create_passenger_market({**options, "cleanliness_bps": 2999}, None, cities, 25)
+    assert dirty.offers("A", 25) == ()
+    preview = planner.create_passenger_market(options, None, cities)
+    assert preview.inventory == preview.target == 1
+    assert preview.offers("A", preview.inventory) == ()
+    source = route("A", "B")
+    assumption = "Preview inventory is assumed equal to the spending target"
+    estimated = planner.build_passenger_plan(source, options, market=market)
+    observed = planner.build_passenger_plan(source, options, market=preview, inventory=25)
+    assert estimated["inventory"] == 1 and estimated["trips"] == []
+    assert any(assumption in text for text in estimated["assumptions"])
+    assert observed["trips"][0]["expected_flyers_used"] == 20
+    assert not any(assumption in text for text in observed["assumptions"])
+    assert planner.can_plan_passenger_trip(options, {"default": 10}, ["A", "B"])
+    assert not planner.can_plan_passenger_trip(options, {"default": 10}, ["A", "C", "D"])
+    assert not planner.can_plan_passenger_trip({**options, "cleanliness_bps": 2999}, None)
+
+
 def test_short_route_reports_remaining_target_without_adding_travel(simple_model):
     source = route("A", "B")
     original = deepcopy(source)

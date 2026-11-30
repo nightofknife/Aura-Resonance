@@ -5,8 +5,8 @@ The optimization model is deliberately explicit:
 * market prices stay frozen for the complete route;
 * every product consumes one cargo slot;
 * goods bought on one edge are sold at that edge's destination;
-* bargain/raise decisions are binary: do nothing or reach the 20% cap;
-* a full negotiation pays an exact rational expected-fatigue cost;
+* buy and sell negotiations stop at the price cap or configured attempt limit;
+* price outcomes and fatigue are weighted by their exact probabilities;
 * crew, events, cash balance, and future market movement are out of scope.
 
 Every travel edge has positive fatigue, so the resource graph is finite even
@@ -23,9 +23,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from packages.resonance_shared.freight_parameters import (
     RUBBISH_RECYCLING_UNREACHABLE, RUBBISH_RECYCLING_UNREACHABLE_MESSAGE,
-    validate_book_limit_per_stop,
+    DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS, validate_book_limit_per_stop,
 )
 
+from ..actions._freight_passenger_planner import build_passenger_plan, create_passenger_market
+from .resonance_pc_trade_passenger_solver import solve_joint
+from .resonance_pc_trade_passenger_dense import try_joint_dense
 from .resonance_pc_trade_arrivals import normalize_required_arrivals, prepare_arrivals
 from .resonance_pc_trade_candidate_model import EdgeBookCurve, TradeEdgeOption
 from .resonance_pc_trade_settlement import PRICING_MODEL, TradeCandidate, game_round, optimal_load
@@ -128,10 +131,29 @@ class _NegotiationProfile:
     success_rates_bps: Tuple[int, ...]
     step_bps: int
     required_successes: int
-    expected_fatigue: Optional[Fraction]
+    expected_fatigue: Fraction
+    max_attempts: int
+    outcomes: Tuple[Tuple[int, Fraction], ...]  # (final adjustment in bps, probability)
 
 
-
+def _bounded_negotiation(rates, step, cap, fatigue, max_attempts) -> _NegotiationProfile:
+    required = (cap + step - 1) // step
+    probabilities = {0: Fraction(1)}
+    expected_attempts = Fraction(0)
+    for _ in range(max_attempts):
+        next_states = {}
+        for successes, mass in probabilities.items():
+            if successes == required:
+                next_states[successes] = next_states.get(successes, 0) + mass
+                continue
+            expected_attempts += mass
+            rate = Fraction(rates[min(successes, len(rates) - 1)], 10000)
+            for state, probability in ((successes, 1 - rate), (successes + 1, rate)):
+                if probability:
+                    next_states[state] = next_states.get(state, 0) + mass * probability
+        probabilities = next_states
+    outcomes = tuple((min(successes * step, cap), mass) for successes, mass in sorted(probabilities.items()))
+    return _NegotiationProfile(rates, step, required, fatigue * expected_attempts, max_attempts, outcomes)
 
 
 class ResonancePcExactTradeSolver:
@@ -188,6 +210,7 @@ class ResonancePcExactTradeSolver:
         book_policy: str = "profit",
         book_waste_limit: int = 0,
         negotiation_policy: str = "auto",
+        negotiation_max_attempts: int = DEFAULT_NEGOTIATION_MAX_ATTEMPTS,
         negotiation_budget: Optional[int] = None,
         required_end_city_ids: Optional[Sequence[str]] = None,
         required_arrivals: Optional[Mapping[str, int]] = None,
@@ -202,6 +225,11 @@ class ResonancePcExactTradeSolver:
         city_prestige: Optional[Mapping[str, Any]] = None,
         city_tax_rates_bps: Optional[Mapping[str, Any]] = None,
         product_unlocks: Optional[Mapping[str, Any]] = None,
+        passenger_options: Optional[Mapping[str, Any]] = None,
+        passenger_inventory: Optional[int] = None,
+        passenger_target: Optional[int] = None,
+        passenger_max_flyers: Optional[int] = None,
+        passenger_min_trip_revenue: int = 0,
         _backend: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Plan one complete freight request without compatibility aliases."""
@@ -292,22 +320,22 @@ class ResonancePcExactTradeSolver:
                     raise ValueError("required end cities must be selected planning cities")
         has_target = mode == "free" and target_profit is not None
         target = None
-        target_integer = None
         if has_target:
             if isinstance(target_profit, bool):
                 raise ValueError("target_profit must be an amount, not a boolean")
             target = _fraction(target_profit)
             if target <= 0:
                 raise ValueError("target_profit must be greater than 0")
-            target_integer = (target.numerator + target.denominator - 1) // target.denominator
 
         unsupported = [city for city in planning_cities
                        if (city_rules.get(city) or {}).get("supported_currency") is False]
         if unsupported:
             raise ValueError(f"unsupported_trade_currency: {unsupported}")
-        bargain = self._normalize_negotiation_profile(side="bargain",
+        attempts = _as_bounded_int("negotiation_max_attempts", negotiation_max_attempts,
+                                   minimum=1, maximum=MAX_NEGOTIATION_MAX_ATTEMPTS)
+        bargain = self._normalize_negotiation_profile(side="bargain", max_attempts=attempts,
                     success_rates_bps=bargain_success_rates_bps, step_bps=bargain_step_bps)
-        raising = self._normalize_negotiation_profile(side="raise",
+        raising = self._normalize_negotiation_profile(side="raise", max_attempts=attempts,
                     success_rates_bps=raise_success_rates_bps, step_bps=raise_step_bps)
         prestige = self._normalize_city_prestige(city_prestige)
         unlocked = self._normalize_product_unlocks(product_unlocks)
@@ -315,9 +343,6 @@ class ResonancePcExactTradeSolver:
         verification = str((self.rules.get("source") or {}).get("verification_status") or "")
         if verification and verification != "game_samples_validated":
             warnings.append("trade rule metadata still requires validation against game samples")
-        for side, profile in (("bargain", bargain), ("raise", raising)):
-            if profile.expected_fatigue is None:
-                warnings.append(f"{side}_to_cap is unavailable because a required success-rate stage is 0 bps")
         assumptions = self._build_assumptions(all_plan=plan_mode, trade_level=20,
                                              bargain_profile=bargain, raise_profile=raising)
         assumptions.update({"book_threshold_comparison": (
@@ -335,6 +360,24 @@ class ResonancePcExactTradeSolver:
             counts, cities=planning_cities, costs=self.fatigue_costs,
             start=start, ends=end_ids, budget=route_fatigue_limit, any_of=recycling_cities,
         ) if requires_arrivals else (None, {}))
+        passenger_market = None
+        if passenger_options is not None:
+            if mode != "free":
+                raise ValueError("passenger planning requires free freight mode")
+            if passenger_max_flyers is not None and passenger_inventory is None:
+                raise ValueError("a flyer cap requires an observed passenger inventory")
+            passenger_market = create_passenger_market(passenger_options, city_prestige, planning_cities,
+                                                       passenger_inventory, passenger_target, max_flyers=passenger_max_flyers,
+                                                       min_trip_revenue=passenger_min_trip_revenue)
+        joint_search = passenger_market is not None and (has_target or any(
+            passenger_market.offers(city, passenger_market.inventory) for city in planning_cities))
+
+        def passenger_projection(route):
+            visits = [{"from_city_id": edge.from_city_id, "to_city_id": edge.to_city_id} for edge in route]
+            return build_passenger_plan(visits, passenger_options, city_prestige=city_prestige,
+                                        inventory=passenger_inventory, target_remaining=passenger_market.target,
+                                        revenue_first=True, market=passenger_market)
+
         requested_pairs = None if fixed_path is None else set(zip(fixed_path, fixed_path[1:]))
         curves = [] if requires_arrivals and arrivals is None else self._build_edge_curves(
                      city_ids=planning_cities, cargo_capacity=capacity,
@@ -360,26 +403,45 @@ class ResonancePcExactTradeSolver:
         for curve in curves:
             check_solver_cancelled()
             limit = curve.legal_limit if books_limit is None else min(curve.legal_limit, internal_books)
-            book_counts = (limit,) if unconstrained_books or single_leg else range(limit + 1)
+            book_counts = (curve.best_book_count(limit),) if unconstrained_books or single_leg else range(limit + 1)
             family = options.setdefault((curve.baseline.from_city_id, curve.baseline.to_city_id), [])
             for count in book_counts:
                 if count % 256 == 0:
                     check_solver_cancelled()
                 family.append(curve.option(count, budget=books_limit))
-        # This pruning is solely for maximum-profit objectives and the fallback
-        # reachable-profit diagnostic. Target search uses all original curves.
-        options = {pair: tuple(family if mode == "fixed" else self._prune_edge_options(family, all_plan=plan_mode))
-                   for pair, family in options.items()}
+        for pair, family in options.items():
+            if mode == "fixed":
+                # Only an executable, profitable load requires a stop to trade.
+                # Otherwise allow the ordinary movement cost, with no negotiation.
+                trades = [option for option in family if option.buys and option.expected_profit > 0]
+                options[pair] = trades or [option for option in family
+                                           if not option.buys and not option.full_negotiation_used
+                                           and not option.books_used]
+            else:
+                # Target search below retains the full book curves.
+                options[pair] = self._prune_edge_options(family, all_plan=plan_mode)
         prepared = prepare_search(city_ids=planning_cities, start_city_id=start,
                     edge_options=options, fatigue_budget=route_fatigue_limit, book_budget=internal_books,
                     negotiation_budget=negotiation_limit, all_plan=plan_mode,
                     required_end_city_ids=end_ids, unbounded_books=unconstrained_books or single_leg,
                     arrivals=arrivals)
         result = None
+        combined_profit = Fraction(0)
         maximum_profit = Fraction(0)
         if prepared is not None and reposition_fatigue <= fatigue_limit:
             if mode == "fixed":
                 result = solve_fixed(prepared, city_path=fixed_path, options=options)
+            elif joint_search:
+                joint = (try_joint_dense(prepared, passenger_market)
+                         if target is None and _backend != "sparse" else None)
+                if joint is None:
+                    # A legal cargo-only optimum gives the sparse search an incumbent;
+                    # its passenger batches are evaluated with the same objective.
+                    seed = solve_prepared_search(prepared, backend=_backend)
+                    seed_revenue = (Fraction(passenger_projection(seed.route)["expected_revenue_micros"], 1_000_000)
+                                    if seed is not None else Fraction(0))
+                    joint = solve_joint(prepared, passenger_market, seed, seed_revenue, target=target)
+                result, combined_profit, maximum_profit = joint
             else:
                 maximum = solve_prepared_search(prepared, backend=_backend)
                 if maximum is not None:
@@ -396,8 +458,10 @@ class ResonancePcExactTradeSolver:
                                 all_plan=plan_mode, required_end_city_ids=end_ids,
                                 unbounded_books=unconstrained_books, arrivals=arrivals)
                     result = solve_target(target_prepared, curves=curves,
-                                          target=target_integer, incumbent=maximum)
-        status = "ok" if result is not None and (mode == "fixed" or result.expected_profit > 0) else (
+                                          target=target, incumbent=maximum)
+        if not joint_search and result is not None:
+            combined_profit = result.expected_profit
+        status = "ok" if result is not None and (mode == "fixed" or combined_profit > 0) else (
                  "fixed_route_infeasible" if mode == "fixed" else
                  RUBBISH_RECYCLING_UNREACHABLE if recycling_cities is not None else
                  "arrival_requirements_unmet" if counts else
@@ -442,7 +506,7 @@ class ResonancePcExactTradeSolver:
                    "book_budget": books_limit, "book_limit_per_stop": per_stop_limit,
                    "book_profit_threshold_exact": self._fraction_text(threshold),
                    "book_policy": policy, "book_waste_limit": waste_limit, "negotiation_policy": negotiation,
-                   "negotiation_budget": negotiation_cap,
+                   "negotiation_budget": negotiation_cap, "negotiation_max_attempts": attempts,
                    "available_city_ids": planning_cities, "required_end_city_ids": list(end_ids or []),
                    "bargain_success_rates_bps": list(bargain.success_rates_bps),
                    "bargain_step_bps": bargain.step_bps,
@@ -491,11 +555,22 @@ class ResonancePcExactTradeSolver:
             "diagnostics": {}, "solver_backend": None if result is None else result.backend,
             "solver_stats": {} if result is None else dict(result.stats),
         }
+        if passenger_market is not None:
+            passenger = passenger_projection(selected)
+            fare = Fraction(passenger["expected_revenue_micros"], 1_000_000)
+            if actual_profit + fare != combined_profit:
+                raise AssertionError("joint route and projected passenger batches disagree on revenue")
+            request.update(passenger_options=dict(passenger_options), passenger_inventory=passenger_inventory,
+                           passenger_target=passenger_market.target, passenger_max_flyers=passenger_max_flyers,
+                           passenger_min_trip_revenue=passenger_min_trip_revenue)
+            response.update(passenger=passenger, expected_passenger_revenue=self._fraction_number(fare),
+                            expected_combined_profit=self._fraction_number(combined_profit),
+                            expected_combined_profit_exact=self._fraction_text(combined_profit))
         if has_target:
             response.update(target_profit=self._fraction_number(target),
                             target_profit_exact=self._fraction_text(target), target_reached=status == "ok",
-                            target_gap=self._fraction_number(max(target - (actual_profit if status == "ok" else maximum_profit), Fraction(0))),
-                            target_gap_exact=self._fraction_text(max(target - (actual_profit if status == "ok" else maximum_profit), Fraction(0))),
+                            target_gap=self._fraction_number(max(target - (combined_profit if status == "ok" else maximum_profit), Fraction(0))),
+                            target_gap_exact=self._fraction_text(max(target - (combined_profit if status == "ok" else maximum_profit), Fraction(0))),
                             maximum_reachable_profit=self._fraction_number(maximum_profit),
                             maximum_reachable_profit_exact=self._fraction_text(maximum_profit))
             if status == "target_unreachable":
@@ -616,15 +691,12 @@ class ResonancePcExactTradeSolver:
                               capacity=cargo_capacity, policy=book_policy, threshold=threshold,
                               waste_limit=book_waste_limit))
                 for bargain, raising in profiles:
-                    if ((bargain and bargain_profile.expected_fatigue is None)
-                            or (raising and raise_profile.expected_fatigue is None)):
-                        continue
                     candidates = self._prepare_edge_candidates(from_city=from_city, to_city=to_city,
                                  bargain_to_cap=bargain, raise_to_cap=raising,
-                                 prestige_by_city=prestige_by_city, unlocked_products=unlocked_products)
+                                 prestige_by_city=prestige_by_city, unlocked_products=unlocked_products,
+                                 bargain_profile=bargain_profile, raise_profile=raise_profile)
                     if not candidates:
                         continue
-                    has_trade_candidates = True
                     baseline = self._build_edge_option_from_candidates(from_city=from_city, to_city=to_city,
                                books_used=0, bargain_to_cap=bargain, raise_to_cap=raising,
                                travel_fatigue=travel, expected_bargain_fatigue=bargain_profile.expected_fatigue if bargain else Fraction(0),
@@ -632,23 +704,21 @@ class ResonancePcExactTradeSolver:
                                cargo_capacity=cargo_capacity, candidates=candidates)
                     baseline = replace(baseline, cargo_capacity=cargo_capacity,
                                        loaded_quantity=sum(row[2] for row in baseline.buys))
-                    curves.append(EdgeBookCurve.create(baseline=baseline, candidates=candidates,
+                    curve = EdgeBookCurve.create(baseline=baseline, candidates=candidates,
                                   capacity=cargo_capacity, policy=book_policy, threshold=threshold,
-                                  waste_limit=book_waste_limit, book_limit_per_stop=book_limit_per_stop))
-                if has_trade_candidates:
-                    if allow_profitable_navigation:
-                        curves[navigation_index] = replace(curves[navigation_index], limit_reason="navigation_only")
-                    else:
-                        # Fixed freight must buy profitable base stock even
-                        # without books. Insufficient trade fatigue ends the
-                        # prefix instead of falling back to an empty journey.
-                        curves.pop(navigation_index)
+                                  waste_limit=book_waste_limit, book_limit_per_stop=book_limit_per_stop)
+                    if curve.candidates:
+                        has_trade_candidates = True
+                        curves.append(curve)
+                if has_trade_candidates and allow_profitable_navigation:
+                    curves[navigation_index] = replace(curves[navigation_index], limit_reason="navigation_only")
         return curves
 
     def _normalize_negotiation_profile(
         self,
         *,
         side: str,
+        max_attempts: int,
         success_rates_bps: Optional[Sequence[Any]],
         step_bps: Optional[Any],
     ) -> _NegotiationProfile:
@@ -671,56 +741,7 @@ class ResonancePcExactTradeSolver:
             rules.get("attempt_fatigue", 8),
             minimum=1,
         )
-        required_successes = (cap + step - 1) // step
-        return _NegotiationProfile(
-            success_rates_bps=rates,
-            step_bps=step,
-            required_successes=required_successes,
-            expected_fatigue=expected_fatigue_to_cap(
-                success_rates_bps=rates,
-                step_bps=step,
-                max_adjustment_bps=cap,
-                attempt_fatigue=fatigue,
-            ),
-        )
-
-
-
-    def _build_edge_option(
-        self,
-        *,
-        from_city: str,
-        to_city: str,
-        books_used: int,
-        bargain_to_cap: bool,
-        raise_to_cap: bool,
-        travel_fatigue: int,
-        expected_bargain_fatigue: Fraction,
-        expected_raise_fatigue: Fraction,
-        cargo_capacity: int,
-        prestige_by_city: Mapping[str, int],
-        unlocked_products: Optional[set[str]],
-    ) -> TradeEdgeOption:
-        candidates = self._prepare_edge_candidates(
-            from_city=from_city,
-            to_city=to_city,
-            bargain_to_cap=bargain_to_cap,
-            raise_to_cap=raise_to_cap,
-            prestige_by_city=prestige_by_city,
-            unlocked_products=unlocked_products,
-        )
-        return self._build_edge_option_from_candidates(
-            from_city=from_city,
-            to_city=to_city,
-            books_used=books_used,
-            bargain_to_cap=bargain_to_cap,
-            raise_to_cap=raise_to_cap,
-            travel_fatigue=travel_fatigue,
-            expected_bargain_fatigue=expected_bargain_fatigue,
-            expected_raise_fatigue=expected_raise_fatigue,
-            cargo_capacity=cargo_capacity,
-            candidates=candidates,
-        )
+        return _bounded_negotiation(rates, step, cap, fatigue, max_attempts)
 
     def _prepare_edge_candidates(
         self,
@@ -729,6 +750,8 @@ class ResonancePcExactTradeSolver:
         to_city: str,
         bargain_to_cap: bool,
         raise_to_cap: bool,
+        bargain_profile: _NegotiationProfile,
+        raise_profile: _NegotiationProfile,
         prestige_by_city: Mapping[str, int],
         unlocked_products: Optional[set[str]],
     ) -> Tuple[TradeCandidate, ...]:
@@ -740,9 +763,9 @@ class ResonancePcExactTradeSolver:
         city_rule = ((self.rules.get("tax") or {}).get("city_rules") or {}).get(from_city) or {}
         if "fixed_extra_buy_bps" in city_rule:
             extra_buy_bps = int(city_rule["fixed_extra_buy_bps"])
-        max_adjustment_bps = int(
-            (self.rules.get("negotiation") or {}).get("max_adjustment_bps", 2000)
-        )
+        no_adjustment = ((0, Fraction(1)),)
+        buy_outcomes = bargain_profile.outcomes if bargain_to_cap else no_adjustment
+        sell_outcomes = raise_profile.outcomes if raise_to_cap else no_adjustment
 
         candidates: List[TradeCandidate] = []
         city_lots = self.buy_lot.get(from_city) or {}
@@ -757,14 +780,16 @@ class ResonancePcExactTradeSolver:
             sell_price = self._market_price(product_id, "sell", to_city)
             if buy_price is None or sell_price is None:
                 continue
-            buy_factor_bps = 10_000 - (max_adjustment_bps if bargain_to_cap else 0)
-            sell_factor_bps = 10_000 + (max_adjustment_bps if raise_to_cap else 0)
-            adjusted_buy = game_round(buy_price * Fraction(buy_factor_bps, 10_000))
-            adjusted_sell = game_round(sell_price * Fraction(sell_factor_bps, 10_000))
-            net_profit = (
-                Fraction((adjusted_sell - adjusted_buy) * (10_000 - sell_tax_bps), 10_000)
-                - Fraction(adjusted_buy * buy_tax_bps, 10_000)
-            )
+            buys = [(game_round(buy_price * (10000 - bps) / 10000), prob)
+                    for bps, prob in buy_outcomes]
+            sells = [(game_round(sell_price * (10000 + bps) / 10000), prob)
+                     for bps, prob in sell_outcomes]
+            mean_buy = sum(price * prob for price, prob in buys)
+            mean_sell = sum(price * prob for price, prob in sells)
+            net_profit = ((mean_sell - mean_buy) * (10000 - sell_tax_bps) - mean_buy * buy_tax_bps) / 10000
+            # One outcome applies to every item on the same side of the trade.
+            outcomes = (tuple((p * q, buy, sell) for buy, p in buys for sell, q in sells)
+                        if len(buys) * len(sells) > 1 else ())
             prestige_lot = game_round(Fraction(base_lot * (10_000 + extra_buy_bps), 10_000))
             if prestige_lot <= 0:
                 continue
@@ -775,7 +800,7 @@ class ResonancePcExactTradeSolver:
                     product_id,
                     product_name,
                     prestige_lot,
-                    adjusted_buy, adjusted_sell, buy_tax_bps, sell_tax_bps,
+                    buys[0][0], sells[0][0], buy_tax_bps, sell_tax_bps, outcomes,
                 )
             )
 
@@ -978,11 +1003,11 @@ class ResonancePcExactTradeSolver:
             "cash_constraint_included": False,
             "unit_cargo_size": True,
             "repeat_city_purchase_available": True,
-            "negotiation_model": negotiation_rules.get("model"),
+            "negotiation_model": "bounded_attempts_expected_settlement",
             "negotiation_cap_bps": int(negotiation_rules.get("max_adjustment_bps", 2000)),
             "negotiation_attempt_fatigue": int(negotiation_rules.get("attempt_fatigue", 8)),
-            "negotiation_attempt_limit_included": False,
-            "negotiation_profit_assumes_cap_reached": True,
+            "negotiation_attempt_limit_included": True,
+            "negotiation_profit_assumes_cap_reached": False,
             "expected_fatigue_is_hard_budget_cost": True,
             "trade_level": trade_level,
             "trade_level_affects_negotiation": False,
@@ -1073,14 +1098,11 @@ class ResonancePcExactTradeSolver:
             "success_rates_bps": list(profile.success_rates_bps),
             "step_bps": profile.step_bps,
             "required_successes": profile.required_successes,
-            "expected_fatigue": (
-                None if profile.expected_fatigue is None else float(profile.expected_fatigue)
-            ),
-            "expected_fatigue_exact": (
-                None
-                if profile.expected_fatigue is None
-                else cls._fraction_text(profile.expected_fatigue)
-            ),
+            "max_attempts": profile.max_attempts,
+            "outcomes": [{"adjustment_bps": bps, "probability_exact": cls._fraction_text(probability)}
+                         for bps, probability in profile.outcomes],
+            "expected_fatigue": float(profile.expected_fatigue),
+            "expected_fatigue_exact": cls._fraction_text(profile.expected_fatigue),
         }
 
     @staticmethod

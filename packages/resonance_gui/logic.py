@@ -1265,6 +1265,7 @@ def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
         "market_fetched_at": str(result.get("market_fetched_at") or ""),
         **{key: copy.deepcopy(result.get(key)) for key in (
             "trade_mode", "request_kind", "input_snapshot", "planning_status", "success", "error", "passenger",
+            "expected_passenger_revenue", "expected_combined_profit", "expected_combined_profit_exact",
             "book_budget", "book_limit_per_stop", "book_policy", "negotiation_policy", "expected_profit_exact",
             "expected_fatigue_used_exact", "remaining_expected_fatigue_exact", "city_visits",
             "reposition", "reposition_route", "reposition_expected_fatigue", "reposition_expected_fatigue_exact",
@@ -1445,7 +1446,8 @@ def average_book_profit_text(summary: Mapping[str, Any]) -> str | None:
 def expected_profit_per_fatigue(summary: Mapping[str, Any] | None) -> float | None:
     data = dict(summary or {})
     try:
-        profit = float(data.get("expected_profit"))
+        profit = float(data["expected_combined_profit"] if data.get("expected_combined_profit") is not None
+                       else data.get("expected_profit"))
         fatigue = float(data.get("expected_fatigue_used"))
     except (TypeError, ValueError):
         return None
@@ -1609,8 +1611,8 @@ def render_result_text(payload: Mapping[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
-def freight_passenger_summary_text(passenger: Any) -> str:
-    """Keep attached passenger income separate from freight profit."""
+def freight_passenger_summary_text(passenger: Any, summary: Mapping[str, Any] | None = None) -> str:
+    """Show the original joint estimate separately from later passenger receipts."""
     if not isinstance(passenger, Mapping) or passenger.get("enabled") is False:
         return ""
 
@@ -1625,6 +1627,10 @@ def freight_passenger_summary_text(passenger: Any) -> str:
     inventory = passenger.get("inventory", passenger.get("inventory_remaining"))
     remaining = passenger.get("remaining_target")
     lines = ["附加客运"]
+    if summary is not None and summary.get("expected_combined_profit") is not None:
+        lines.append(f"预计货运净收益 {number(summary.get('expected_profit'))}  ·  "
+                     f"预计客运收入 {number(summary.get('expected_passenger_revenue'))}  ·  "
+                     f"预计合计 {number(summary['expected_combined_profit'])}")
     startup = passenger.get("startup")
     if isinstance(startup, Mapping):
         occupied = startup.get("occupied_seats")
@@ -1652,7 +1658,7 @@ def freight_passenger_summary_text(passenger: Any) -> str:
         elif passenger.get("expected_flyers_used") is not None:
             lines.append(f"传单预计消耗 {number(passenger.get('expected_flyers_used'))} / 目标 {number(target)}；库存按目标量假设")
     expected = passenger.get("expected_revenue")
-    if expected is not None:
+    if expected is not None and (summary is None or summary.get("expected_passenger_revenue") != expected):
         lines.append(f"客运预计收入 {number(expected)}")
     if (passenger.get("revenue_reading_enabled") is not False
             and any(key in passenger for key in ("ticket_revenue", "extra_revenue", "total_revenue"))):

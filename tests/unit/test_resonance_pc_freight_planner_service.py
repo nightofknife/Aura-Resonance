@@ -93,6 +93,13 @@ def test_irrelevant_mode_fields_are_excluded_from_cache(service):
     assert first == second
 
 
+def test_negotiation_attempt_limit_is_part_of_the_route_cache(service):
+    api, calls = service
+    for limit in (5, 1, 5, 1):
+        plan(api, negotiation_policy="auto", negotiation_max_attempts=limit)
+    assert [call["negotiation_max_attempts"] for call in calls] == [5, 1]
+
+
 @pytest.mark.parametrize("counts,cities,budget,code", [
     ({"B": 1}, ["A", "C"], 2, "arrival_city_not_selected"),
     ({"C": 2}, ["A", "B", "C"], 2, "arrival_movement_budget"),

@@ -125,3 +125,58 @@ def test_target_fill_preserves_higher_profit_label_after_goal_reached():
     assert result["city_path_ids"] == ["A", "C", "X", "D"]
     assert result["books_used"] == 1
     assert result["expected_profit"] == 40
+
+
+@pytest.mark.parametrize("mode,goal", [("free", None), ("fixed", None), ("free", 9)])
+@pytest.mark.parametrize("budget", [1, None])
+def test_fill_keeps_more_profitable_short_load_after_both_batch_taxes_round_up(mode, goal, budget):
+    model = _model(lots={"A": {"p": 9}})
+    result = _solve(model, trade_mode=mode, fixed_route_city_ids=["A", "B"],
+                    cargo_capacity=10, book_waste_limit=8, book_budget=budget,
+                    city_tax_rates_bps={"A": 500, "B": 500}, target_profit=goal)
+    # 9 pieces earn 9 untaxed. 10 pieces incur 1 each in buy and sell tax.
+    assert result["status"] == "ok"
+    assert result["expected_profit"] == 9
+    assert result["books_used"] == 0
+    assert result["route"][0]["loaded_quantity"] == 9
+
+
+@pytest.mark.parametrize("via_navigation", [False, True])
+def test_minimum_fatigue_fill_finds_short_load_before_longer_max_profit_route(via_navigation):
+    costs = {"A": {"B": 1, "D": 4}, "B": {"C": 1}, "C": {}, "D": {}}
+    products = {"p": _product({"A": 1}, {"B": 2, "D": 100})}
+    model = _model(costs=costs, products=products, lots={"A": {"p": 9}})
+    result = _solve(model, fatigue_budget=4, cargo_capacity=10, book_waste_limit=8,
+                    book_budget=None, target_profit=9, city_tax_rates_bps={"A": 500, "B": 500},
+                    required_end_city_ids=["C" if via_navigation else "B", "D"])
+    assert result["status"] == "ok"
+    assert result["city_path_ids"] == (["A", "B", "C"] if via_navigation else ["A", "B"])
+    assert result["expected_profit"] == 9
+    assert result["books_used"] == 0
+
+
+def test_fill_matches_with_and_without_an_unreachable_edge_binding_the_book_budget():
+    def plan(costs):
+        model = _model(costs=costs, lots={"A": {"p": 9}, "C": {"p": 1}},
+                       products={"p": _product({"A": 1, "C": 1}, {"B": 2, "D": 100})})
+        return _solve(model, cargo_capacity=10, fatigue_budget=10, book_waste_limit=8,
+                      city_tax_rates_bps={"A": 500, "B": 500}, target_profit=None)
+
+    for costs in ({"A": {"B": 10}, "B": {}},
+                  {"A": {"B": 10}, "B": {}, "C": {"D": 1}, "D": {}}):
+        result = plan(costs)
+        assert (result["city_path_ids"], result["expected_profit"], result["books_used"]) == (["A", "B"], 9, 0)
+
+
+def test_fill_spends_fewer_books_when_the_extra_piece_only_pays_its_rounded_tax():
+    result = _solve(_model(lots={"A": {"p": 9}}), cargo_capacity=10, book_waste_limit=8,
+                    book_budget=None, target_profit=9, city_tax_rates_bps={"A": 500})
+    assert result["status"] == "ok"
+    assert (result["expected_profit"], result["books_used"]) == (9, 0)
+
+
+def test_large_taxed_fill_keeps_the_best_partial_load_in_the_last_rounding_period():
+    result = _solve(_model(lots={"A": {"p": 1}}), cargo_capacity=100010,
+                    book_budget=None, target_profit=None, city_tax_rates_bps={"A": 500, "B": 500})
+    assert result["route"][0]["loaded_quantity"] == 100009
+    assert result["expected_profit"] == 90009

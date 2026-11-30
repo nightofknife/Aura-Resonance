@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
+from packages.resonance_shared.freight_parameters import DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS
 
 from ..services.resonance_pc_freight_parameters import (
     FREIGHT_PLANNING_KEYS as PLANNING_KEYS, effective_freight_inputs,
@@ -56,6 +57,11 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
     if policy == "fill":
         result["book_profit_threshold"] = 0
     result["negotiation_policy"] = negotiation
+    if negotiation != "disabled":
+        result["negotiation_max_attempts"] = integer(
+            "negotiation_max_attempts", result.get("negotiation_max_attempts", DEFAULT_NEGOTIATION_MAX_ATTEMPTS),
+            minimum=1, maximum=MAX_NEGOTIATION_MAX_ATTEMPTS,
+        )
     for side in ("bargain", "raise"):
         key = f"{side}_success_rates_bps"
         rates = result.get(key)

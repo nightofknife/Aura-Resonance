@@ -148,6 +148,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "trade_mode",
     "book_policy",
     "negotiation_policy",
+    "negotiation_max_attempts",
     "books_enabled",
     "books_unlimited",
     "finite_book_budget",

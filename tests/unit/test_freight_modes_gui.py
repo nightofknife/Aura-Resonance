@@ -212,6 +212,7 @@ def test_fixed_route_retains_repeats_and_excludes_other_mode_fields(page):
 
 def test_multiple_endpoints_and_preview_run_share_parameters(page):
     page._set_end_city_selection({"1", "11"})
+    page.negotiation_max_attempts.setValue(3)
     page.start_city.setCurrentIndex(page.start_city.findData("1"))
     page.market_proxy_mode.setCurrentIndex(page.market_proxy_mode.findData("manual"))
     page.market_proxy_port.setText("7890")
@@ -225,6 +226,7 @@ def test_multiple_endpoints_and_preview_run_share_parameters(page):
     assert preview["market_proxy_mode"] == "manual"
     assert preview["market_proxy_port"] == 7890
     assert preview["market_source_mode"] == "mirror"
+    assert preview["negotiation_max_attempts"] == run["negotiation_max_attempts"] == 3
     assert preview == {key: value for key, value in run.items() if key in TRADE_PREVIEW_REQUEST_KEYS}
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 FREIGHT_MODES = ("free", "fixed")
+DEFAULT_NEGOTIATION_MAX_ATTEMPTS = 5
+MAX_NEGOTIATION_MAX_ATTEMPTS = 6
 RUBBISH_RECYCLING_UNREACHABLE = "rubbish_recycling_unreachable"
 RUBBISH_RECYCLING_UNREACHABLE_MESSAGE = "当前疲劳预算不支持『倒一次垃圾』选项。"
 FATIGUE_MEDICINES = {
@@ -64,7 +66,7 @@ def normalize_fatigue_medicine_limits(value: Any) -> dict[str, int]:
 
 FREIGHT_PLANNING_KEYS = (
     "trade_mode", "fatigue_budget", "cargo_capacity", "book_budget", "book_limit_per_stop",
-    "book_profit_threshold", "book_waste_limit", "book_policy", "negotiation_policy",
+    "book_profit_threshold", "book_waste_limit", "book_policy", "negotiation_policy", "negotiation_max_attempts",
     "fixed_route_city_ids", "reposition_to_route", "target_profit",
     "available_city_ids", "required_end_city_ids", "city_prestige", "city_tax_rates_bps",
     "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling",

@@ -9,6 +9,7 @@ from typing import Any, Dict, Mapping, Tuple
 
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
+from packages.resonance_shared.freight_parameters import DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS
 from ._bounded_observation import ObservationBudget, wait_for_observation
 from ._template_observation import capture_template_frame, observe_template
 from ._cancellable_wait import sleep_until_deadline
@@ -26,8 +27,6 @@ _TOTAL_TIMEOUT_SEC = 180.0
 _BUTTON_WAIT_TIMEOUT_SEC = 3.0
 _ANIMATION_START_TIMEOUT_SEC = 3.0
 _ANIMATION_FINISH_TIMEOUT_SEC = 15.0
-DEFAULT_NEGOTIATION_MAX_ATTEMPTS = 5
-MAX_NEGOTIATION_MAX_ATTEMPTS = 6
 NEGOTIATION_ATTEMPT_FATIGUE = 8
 
 _NEGOTIATION_CONFIG: Mapping[str, Mapping[str, str]] = {

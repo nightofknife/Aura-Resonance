@@ -37,10 +37,7 @@ from ._cancellable_wait import async_sleep_slices, sleep_slices
 
 from ..services.city_shop_data_pc_service import ResonancePcCityShopDataService, CityShopDataError
 from ..services.resonance_pc_market_data_service import ResonancePcMarketDataService
-from ..services.resonance_pc_trade_exact_solver import (
-    expected_fatigue_to_cap,
-    trade_solver_progress,
-)
+from ..services.resonance_pc_trade_exact_solver import trade_solver_progress
 from ..services.resonance_pc_trade_planner_service import (
     ResonancePcTradePlannerError,
     ResonancePcTradePlannerService,
@@ -3279,20 +3276,13 @@ async def _preview_trade_plan_from_start_city(
     *,
     market_options: dict[str, Any] | None = None,
     require_rubbish_recycling: bool = False,
+    negotiation_max_attempts: int = DEFAULT_NEGOTIATION_MAX_ATTEMPTS,
 ) -> Dict[str, Any]:
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
     request = normalize_planning_inputs(locals())
     normalized_start_city_id = str(start_city_id or "").strip()
     if not normalized_start_city_id:
         raise ValueError("start_city_id is required")
-    expected_fatigue_to_cap(
-        success_rates_bps=[5000] if bargain_success_rates_bps is None else bargain_success_rates_bps,
-        step_bps=1000 if bargain_step_bps is None else bargain_step_bps,
-    )
-    expected_fatigue_to_cap(
-        success_rates_bps=[5000] if raise_success_rates_bps is None else raise_success_rates_bps,
-        step_bps=1000 if raise_step_bps is None else raise_step_bps,
-    )
     if start_mismatch(request, normalized_start_city_id):
         result = plan_view(fixed_start_stop(request), request, kind="preview")
         result.update(success=False, status="stopped", preview=True, page_state="not_applicable")
@@ -3448,6 +3438,7 @@ async def resonance_pc_preview_trade_plan_flow(
     market_proxy_port: int | None = None,
     market_source_mode: str = "automatic",
     require_rubbish_recycling: bool = False,
+    negotiation_max_attempts: int = 5,
 ) -> Dict[str, Any]:
     del event_bus, context
     market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
@@ -3461,6 +3452,7 @@ async def resonance_pc_preview_trade_plan_flow(
         book_policy=book_policy,
         book_waste_limit=book_waste_limit,
         negotiation_policy=negotiation_policy,
+        negotiation_max_attempts=negotiation_max_attempts,
         fixed_route_city_ids=fixed_route_city_ids,
         reposition_to_route=reposition_to_route,
         target_profit=target_profit,
@@ -3692,16 +3684,6 @@ async def resonance_pc_auto_cycle_trade_flow(
         raise ValueError("arrival_timeout_seconds must be a positive number") from exc
     if not math.isfinite(normalized_arrival_timeout_seconds) or normalized_arrival_timeout_seconds <= 0:
         raise ValueError("arrival_timeout_seconds must be a positive number")
-    expected_fatigue_to_cap(
-        success_rates_bps=(
-            [5000] if bargain_success_rates_bps is None else bargain_success_rates_bps
-        ),
-        step_bps=1000 if bargain_step_bps is None else bargain_step_bps,
-    )
-    expected_fatigue_to_cap(
-        success_rates_bps=[5000] if raise_success_rates_bps is None else raise_success_rates_bps,
-        step_bps=1000 if raise_step_bps is None else raise_step_bps,
-    )
     if (
         app is None
         or ocr is None
@@ -3845,6 +3827,21 @@ async def resonance_pc_auto_cycle_trade_flow(
             _raise_error("unsupported_city", "Current city could not be mapped to the travel graph", current)
         current["city_id"] = actual_city_id
         mismatch = start_mismatch(request, actual_city_id)
+    if passenger_active:
+        observed_options = {
+            "seat_capacity": passenger_startup["seat_capacity"],
+            "recruitment_city_ids": passenger_settings["recruitment_city_ids"],
+            "seat_level": passenger_settings["seat_level"],
+            "furniture_bonus_bps": passenger_settings["furniture_bonus_bps"],
+            "transport_level": passenger_startup["transport_level"],
+            "scores": passenger_startup["scores"],
+            "cleanliness_bps": passenger_startup["cleanliness_bps"],
+        }
+        request.update(
+            passenger_options=observed_options, passenger_inventory=passenger_startup["flyers_remaining"],
+            passenger_target=passenger_summary["max_flyers"], passenger_max_flyers=passenger_summary["max_flyers"],
+            passenger_min_trip_revenue=passenger_settings["min_trip_revenue"],
+        )
     if mismatch:
         plan = fixed_start_stop(request)
     else:
@@ -3914,8 +3911,9 @@ async def resonance_pc_auto_cycle_trade_flow(
     plan["trailer_plan"] = trailer_plan.snapshot()
     passenger_session = None
     if passenger_summary is not None:
-        plan["passenger"] = passenger_summary
         plan["passenger_options"] = passenger_settings
+        if not passenger_active:
+            plan["passenger"] = passenger_summary
     if passenger_active:
         async def passenger_emit(stage, state, **fields):
             data = dict(fields.get("data") or {})
@@ -3940,20 +3938,12 @@ async def resonance_pc_auto_cycle_trade_flow(
             if reporter is not None:
                 await reporter.emit(stage, state, **fields)
 
-        observed_options = {
-            "seat_capacity": passenger_startup["seat_capacity"],
-            "recruitment_city_ids": passenger_settings["recruitment_city_ids"],
-            "seat_level": passenger_settings["seat_level"],
-            "furniture_bonus_bps": passenger_settings["furniture_bonus_bps"],
-            "transport_level": passenger_startup["transport_level"],
-            "scores": passenger_startup["scores"],
-            "cleanliness_bps": passenger_startup["cleanliness_bps"],
-        }
         passenger_session = FreightPassengerSession(
             route, observed_options, city_prestige=request.get("city_prestige"),
             inventory=passenger_startup["flyers_remaining"], emit=passenger_emit,
             max_flyers=passenger_summary["max_flyers"], min_trip_revenue=passenger_settings["min_trip_revenue"],
         )
+        passenger_session.set_joint_route(route, plan.get("passenger"))
         plan["passenger"] = {**passenger_summary, **passenger_session.snapshot()}
     plan["auto_passenger"] = auto_passenger
     plan.update(market_metadata)

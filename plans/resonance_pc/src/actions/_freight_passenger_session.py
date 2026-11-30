@@ -50,6 +50,7 @@ class FreightPassengerSession:
         self.loaded_destination = None
         self.batches: list[dict] = []
         self.plans: list[dict] = []
+        self.joint_plan = None
         self.requires_manual_completion = False
         self.stop_reason = None
         self.failure = None
@@ -59,14 +60,24 @@ class FreightPassengerSession:
     def _plan(self, start_index, *, structural=False):
         inventory = (max(10, self.target) if structural and self.inventory is None else self.inventory)
         remaining = max(self.target - self.flyers_used, 0)
+        if (self.joint_plan is not None and self.flyers_used == 0
+                and self.joint_plan.get("inventory") == inventory
+                and all(trip["from_index"] >= start_index for trip in self.joint_plan.get("trips", []))):
+            return self.joint_plan
         plan = build_passenger_plan(
             self.route, self.options, city_prestige=self.city_prestige, inventory=inventory,
             target_remaining=remaining, start_index=start_index,
             max_flyers=remaining if self.max_flyers is not None else None,
-            min_trip_revenue=self.min_trip_revenue,
+            min_trip_revenue=self.min_trip_revenue, revenue_first=True,
         )
         self.plans.append(deepcopy(plan))
         return plan
+
+    def set_joint_route(self, route, plan):
+        self.route = deepcopy(route)
+        self.joint_plan = deepcopy(plan)
+        if self.joint_plan is not None:
+            self.plans.append(self.joint_plan)
 
     def _allowance_reached_reason(self):
         if self.max_flyers is None:

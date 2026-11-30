@@ -1549,6 +1549,9 @@ auto_cycle_trade_pc:
   returns:
     auto_passenger: "{{ nodes.finish.output.auto_passenger | default(false) }}"
     passenger: "{{ nodes.finish.output.passenger | default(none) }}"
+    expected_passenger_revenue: "{{ nodes.finish.output.expected_passenger_revenue | default(none) }}"
+    expected_combined_profit: "{{ nodes.finish.output.expected_combined_profit | default(none) }}"
+    expected_combined_profit_exact: "{{ nodes.finish.output.expected_combined_profit_exact | default(none) }}"
     requires_manual_completion: "{{ nodes.finish.output.requires_manual_completion | default(false) }}"
     loaded_destination: "{{ nodes.finish.output.loaded_destination | default(none) }}"
     market_source: "{{ nodes.finish.output.market_source | default(none) }}"

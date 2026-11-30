@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0.0",
-  "model_version": "resonance_pc_batch_profit_tax_2026_10_18",
+  "model_version": "resonance_pc_bounded_negotiation_2026_11_29",
   "source": {
     "reference_site": "https://www.resonance-columba.com/",
     "verification_status": "client_bytecode_and_user_single_batch_sample",
@@ -73,7 +73,7 @@
     "20": {"general_tax_bps": 500, "extra_buy_bps": 20000}
   },
   "negotiation": {
-    "model": "binary_to_cap_expected_fatigue",
+    "model": "bounded_attempts_expected_settlement",
     "max_adjustment_bps": 2000,
     "attempt_fatigue": 8,
     "defaults": {
