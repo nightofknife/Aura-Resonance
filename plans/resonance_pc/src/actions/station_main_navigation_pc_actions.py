@@ -61,6 +61,9 @@ def _station_template(name, roi, *, threshold=.9, masked=False, use_grayscale=Tr
                                      mask=f"{path}.mask.png" if masked else None)
 
 
+BATTLE_TERMINAL_ENTRY = _station_template("battle_terminal_entry", (1065, 371, 107, 104), threshold=.84, masked=True)
+
+
 @lru_cache(maxsize=1)
 def _destinations():
     depart = load_depart_profile()
@@ -68,7 +71,6 @@ def _destinations():
                                           depart.use_grayscale, depart.match_method, depart.preprocess)
     reputation = _station_template("city_panel_reputation", (21, 633, 85, 75), threshold=.85, masked=True)
     passenger_entry = _station_template("passenger_entry", (983, 634, 85, 75), threshold=.88, masked=True)
-    battle_entry = _station_template("battle_terminal_entry", (1065, 371, 107, 104), threshold=.84, masked=True)
     battle_logo = _station_template("battle_terminal_logo", (570, 10, 165, 155), masked=True, use_grayscale=False)
     daily_badge = _station_template("daily_activity_badge", (150, 111, 163, 142), threshold=.85,
                                     masked=True, use_grayscale=False)
@@ -84,7 +86,7 @@ def _destinations():
         "客运管理": _Destination("passenger_management", passenger_entry, ((NavigationTemplateProfile(
             "templates/passenger/management/score_marker.png", (120, 70, 330, 130), .8,
         ),),)),
-        "作战终端": _Destination("battle_terminal", battle_entry, ((battle_logo,),)),
+        "作战终端": _Destination("battle_terminal", BATTLE_TERMINAL_ENTRY, ((battle_logo,),)),
         "每日任务": _Destination("daily_tasks", _station_template("daily_tasks_entry", (155, 0, 90, 70)),
                                ((daily_badge,),)),
         "通行证": _Destination("battle_pass", _station_template("battle_pass_entry", (820, 8, 105, 88)),

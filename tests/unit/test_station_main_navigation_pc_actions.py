@@ -17,7 +17,8 @@ from plans.aura_base.src.services.interaction_service import InteractionService
 from plans.aura_base.src.services.observation_service import ObservationService
 from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions import station_main_navigation_pc_actions as navigation
-from plans.resonance_pc.src.actions import _city_panel_vision, battle_dispatch_pc_actions, city_travel_pc_actions
+from plans.resonance_pc.src.actions import _battle_dispatch_runtime, _city_panel_vision
+from plans.resonance_pc.src.actions import battle_dispatch_pc_actions, city_travel_pc_actions
 from plans.resonance_pc.src.actions import passenger_pc_actions, player_data_pc_actions
 from plans.resonance_pc.src.actions import reforming_center_pc_actions
 
@@ -127,6 +128,28 @@ def test_station_entries_confirm_their_page(rig, target, point):
     assert output["clicks"] == [point]
     assert output["last_observation"]["kind"] == "target"
     assert rig.app.clicks[0][2] == (0 if target == "个人资料" else 1)
+
+
+def test_battle_cleanup_recognizes_station_badge_with_different_surroundings(rig):
+    frame = np.zeros_like(rig.app.source)
+    # Keep only the station badge from the actual frame. Its surrounding scenery can change.
+    frame[393:440, 1096:1143] = rig.app.source[393:440, 1096:1143]
+    rig.app.source = frame
+
+    class Execution:
+        async def call_action(self, name, params, **kwargs):
+            assert name == "resonance_pc.wait_and_click_back_button"
+            assert params["already_at_target_mask"] == navigation.BATTLE_TERMINAL_ENTRY.mask
+            params.update(timeout_sec=1, interval_sec=.01)
+            result = await asyncio.to_thread(
+                battle_dispatch_pc_actions.resonance_pc_wait_and_click_back_button,
+                **params, app=rig.app, vision=rig.vision,
+            )
+            assert result["scans"] == 2
+            return result
+
+    asyncio.run(_battle_dispatch_runtime._return_to_main(Execution()))
+    assert rig.app.clicks == []
 
 
 def test_city_panel_reputation_ignores_the_red_dot_region(rig):

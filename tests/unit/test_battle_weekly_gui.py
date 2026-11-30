@@ -146,6 +146,19 @@ def test_result_cannot_mark_another_weekdays_rows_as_completed(page):
     assert "周四" in page.stage_detail.text()
 
 
+def test_exhausted_job_shows_its_shortfall_beside_the_completed_job(page):
+    page._add_job()
+    page._duplicate_selected()
+    page.finish_run({"schema": "resonance_pc.battle_plan_result.v1", "weekday": "thu",
+                     "status": "partial", "stop_reason": "stage_attempts_exhausted",
+                     "job_results": [{"status": "incomplete", "stop_reason": "stage_attempts_exhausted",
+                                      "not_started": 3}, {"status": "completed"}],
+                     "counts": {"swept": 2, "won": 1, "lost": 0}})
+    assert page.run_status_value.text() == "部分完成"
+    assert page.job_table.item(0, 5).text() == "未完成（次数用尽，余 3 次）"
+    assert page.job_table.item(1, 5).text() == "完成"
+
+
 def test_plan_changed_signal_contains_saved_week_not_edited_day_only(page):
     emitted = []
     page.planChanged.connect(emitted.append)
