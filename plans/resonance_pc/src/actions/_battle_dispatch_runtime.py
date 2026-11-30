@@ -15,11 +15,12 @@ from packages.resonance_shared.battle_schedule import resolve_battle_plan
 from packages.resonance_shared.battle_control import register_control, release_control, stop_requested
 
 from .battle_dispatch_pc_actions import _load_catalog
+from .station_main_navigation_pc_actions import BATTLE_TERMINAL_ENTRY
 
 
 _TASKS = "tasks:auto_battle_dispatch_pc.yaml:"
 _RESULT_SCHEMA = "resonance_pc.battle_plan_result.v1"
-_ORDINARY_OUTCOMES = {"victory", "defeat", "swept", "insufficient_stamina", "cancelled"}
+_ORDINARY_OUTCOMES = {"victory", "defeat", "swept", "insufficient_stamina", "stage_attempts_exhausted", "cancelled"}
 
 
 class _BattleProgress:
@@ -37,7 +38,7 @@ class _BattleProgress:
         result["counts"]["not_started"] = (
             result["counts"]["planned"]-result["counts"]["started"]-result["counts"]["swept"]
         )
-        terminal = stage in {"completed", "stopped", "failed", "cancelled", "skipped"}
+        terminal = stage in {"completed", "partial", "stopped", "failed", "cancelled", "skipped"}
         snapshot_result = deepcopy(result if terminal else {
             **result, "results": result["results"][-20:],
         })
@@ -90,10 +91,11 @@ async def _return_to_main(execution: Any) -> None:
             "timeout_sec": 20.0,
             "interval_sec": 0.2,
             "stable_scans": 2,
-            "already_at_target_template": "templates/battle/navigation/main_terminal_marker.png",
-            "already_at_target_region": [1080, 375, 190, 80],
-            "already_at_target_threshold": 0.95,
-            "already_at_target_use_grayscale": True,
+            "already_at_target_template": BATTLE_TERMINAL_ENTRY.path,
+            "already_at_target_mask": BATTLE_TERMINAL_ENTRY.mask,
+            "already_at_target_region": list(BATTLE_TERMINAL_ENTRY.roi),
+            "already_at_target_threshold": BATTLE_TERMINAL_ENTRY.threshold,
+            "already_at_target_use_grayscale": BATTLE_TERMINAL_ENTRY.use_grayscale,
             "repeat_until_target": True,
             "max_clicks": 4,
             "target_stable_scans": 2,
@@ -166,8 +168,17 @@ async def _run_ordinary(execution: Any, job: dict, *, reuse_sweep_page=False, co
 
 
 def _check_ordinary_result(result: Any) -> None:
-    if not isinstance(result, dict) or result.get("outcome") not in _ORDINARY_OUTCOMES:
+    if not isinstance(result, dict):
         raise RuntimeError("Battle task returned no recognized outcome")
+    entry = result.get("entry") or {}
+    if result.get("outcome") not in _ORDINARY_OUTCOMES:
+        raise RuntimeError(entry.get("error_message") or "Battle task returned no recognized outcome")
+    if result["outcome"] == "stage_attempts_exhausted":
+        detail = entry.get("result") or {}
+        if (entry.get("error_code") != "stage_attempts_exhausted"
+                or type(detail.get("remaining_attempts")) is not int or detail["remaining_attempts"] != 0
+                or result.get("battle_started") is not False):
+            raise RuntimeError("Battle task returned unconfirmed stage quota exhaustion")
     if type(result.get("battle_started")) is not bool:
         raise RuntimeError("Battle task returned no explicit start state")
     if result["outcome"] in {"victory", "defeat"} and result["battle_started"] is not True:
@@ -246,6 +257,7 @@ async def _execute_battle_plan(
             active_job = result["job_results"][job_index]
             active_job["status"] = "running"
             reuse_sweep_page = False
+            remaining_attempts = None
             for run_index in range(compact_jobs[job_index]["run_count"]):
                 if stop_requested(control_cid):
                     result.update(status="cancelled", stop_reason="cancelled")
@@ -264,32 +276,41 @@ async def _execute_battle_plan(
                 battle = await _run_ordinary(
                     execution, job, reuse_sweep_page=reuse_sweep_page, control_cid=control_cid,
                 )
-                reuse_sweep_page = False
                 result["results"].append({
                     "phase": "ordinary", "job_index": job_index, "run_index": run_index,
                     "route_id": job["route_id"],
                     **(battle if isinstance(battle, dict) else {"raw_result": battle}),
                 })
-                if isinstance(battle, dict):
-                    counts["started"] += int(battle.get("battle_started") is True)
-                    counts["won"] += int(battle.get("outcome") == "victory" and battle.get("battle_started") is True)
-                    counts["lost"] += int(battle.get("outcome") == "defeat" and battle.get("battle_started") is True)
-                    counts["swept"] += int(battle.get("outcome") == "swept" and battle.get("battle_started") is False)
-                    active_job["started"] += int(battle.get("battle_started") is True)
-                    active_job["won"] += int(battle.get("outcome") == "victory" and battle.get("battle_started") is True)
-                    active_job["lost"] += int(battle.get("outcome") == "defeat" and battle.get("battle_started") is True)
-                    active_job["swept"] += int(battle.get("outcome") == "swept" and battle.get("battle_started") is False)
-                    active_job["not_started"] = active_job["requested"]-active_job["started"]-active_job["swept"]
-                    active_job["status"] = (
-                        "stopped" if battle.get("outcome") in {"defeat", "insufficient_stamina"}
-                        else "completed" if active_job["won"]+active_job["swept"] == active_job["requested"] else "running"
-                    )
-                    active_job["stop_reason"] = battle.get("outcome") if active_job["status"] == "stopped" else None
+                _check_ordinary_result(battle)
+                if not reuse_sweep_page or "entry" in battle:
+                    entry = battle.get("entry") or {}
+                    remaining_attempts = (entry.get("result") or {}).get("remaining_attempts")
+                reuse_sweep_page = False
+                counts["started"] += int(battle.get("battle_started") is True)
+                counts["won"] += int(battle.get("outcome") == "victory" and battle.get("battle_started") is True)
+                counts["lost"] += int(battle.get("outcome") == "defeat" and battle.get("battle_started") is True)
+                counts["swept"] += int(battle.get("outcome") == "swept" and battle.get("battle_started") is False)
+                active_job["started"] += int(battle.get("battle_started") is True)
+                active_job["won"] += int(battle.get("outcome") == "victory" and battle.get("battle_started") is True)
+                active_job["lost"] += int(battle.get("outcome") == "defeat" and battle.get("battle_started") is True)
+                active_job["swept"] += int(battle.get("outcome") == "swept" and battle.get("battle_started") is False)
+                active_job["not_started"] = active_job["requested"]-active_job["started"]-active_job["swept"]
+                active_job["status"] = (
+                    "stopped" if battle.get("outcome") in {"defeat", "insufficient_stamina"}
+                    else "completed" if active_job["won"]+active_job["swept"] == active_job["requested"] else "running"
+                )
+                active_job["stop_reason"] = battle.get("outcome") if active_job["status"] == "stopped" else None
+                if battle.get("outcome") == "stage_attempts_exhausted":
+                    active_job.update(status="incomplete", stop_reason="stage_attempts_exhausted")
+                    logger.info("[BattlePlan] %s 挑战次数已用完，本项尚有 %s 次未完成",
+                                job["route_id"], active_job["not_started"])
                 result["cleanup"].update(required=True, touched_game=True, returned_to_main=False)
                 await progress.emit(result, "battle_returned")
-                _check_ordinary_result(battle)
+                if battle["outcome"] == "swept" and remaining_attempts is not None:
+                    remaining_attempts -= 1
                 if (battle["outcome"] == "swept"
                         and run_index+1 < compact_jobs[job_index]["run_count"]
+                        and (job.get("gp_subcategory") != "action_summary" or (remaining_attempts or 0) > 0)
                         and not stop_requested(control_cid)):
                     # Native sweep is single-shot. Repeat on the confirmed
                     # current stage instead of navigating home between sweeps.
@@ -299,7 +320,10 @@ async def _execute_battle_plan(
                 at_main = True
                 if battle["outcome"] == "cancelled" or stop_requested(control_cid):
                     result.update(status="cancelled", stop_reason="cancelled")
-                    active_job["status"] = "cancelled"
+                    if active_job["status"] != "incomplete":
+                        active_job["status"] = "cancelled"
+                    break
+                if battle["outcome"] == "stage_attempts_exhausted":
                     break
                 if battle["outcome"] not in {"victory", "swept"}:
                     result.update(status="stopped", stop_reason=battle["outcome"])
@@ -414,12 +438,14 @@ async def _execute_battle_plan(
         raise
 
     counts["not_started"] = counts["planned"]-counts["started"]-counts["swept"]
+    if result["status"] == "completed" and any(item["status"] == "incomplete" for item in result["job_results"]):
+        result.update(status="partial", stop_reason="stage_attempts_exhausted")
     if stop_requested(control_cid):
         result.update(status="cancelled", stop_reason="cancelled")
     result["cleanup"] = {
         "returned_to_main": at_main, "required": touched_game, "touched_game": touched_game,
     }
-    result["continue_workflow"] = at_main and result["status"] in {"completed", "stopped"}
+    result["continue_workflow"] = at_main and result["status"] in {"completed", "partial", "stopped"}
     try:
         await progress.emit(result, result["status"])
     except asyncio.CancelledError as exc:

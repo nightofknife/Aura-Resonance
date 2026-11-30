@@ -47,6 +47,17 @@ def battle_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
     if counts["planned"] != counts["started"] + swept + counts["not_started"]:
         raise ValueError("作战结果的计划次数与实际执行次数不一致。")
     status, reason = result.get("status"), result.get("stop_reason")
+    quota_unplayed = 0
+    for job in result.get("job_results") or []:
+        if isinstance(job, Mapping) and job.get("status") == "incomplete":
+            pending = job.get("not_started")
+            if (job.get("stop_reason") != "stage_attempts_exhausted" or type(pending) is not int or pending < 1
+                    or any(type(job.get(k)) is not int or job[k] < 0 for k in ("requested", "started", "swept"))
+                    or job["requested"] != job["started"] + job["swept"] + pending):
+                raise ValueError("关卡未完成记录与挑战次数不一致。")
+            quota_unplayed += pending
+    if quota_unplayed > counts["not_started"]:
+        raise ValueError("关卡未完成次数超过计划未执行次数。")
     structural = result.get("structural")
     if structural is not None:
         if not isinstance(structural, Mapping):
@@ -74,7 +85,7 @@ def battle_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
         if ((structural["outcome"] == "defeat" and observed["lost"] < 1)
                 or (structural["outcome"] in {"completed", "insufficient_stamina"} and observed["lost"] != 0)):
             raise ValueError("构析勘探结束原因与已观察到的战败不一致。")
-        if counts["not_started"] or counts["lost"]:
+        if counts["not_started"] != quota_unplayed or counts["lost"]:
             raise ValueError("普通作战未完成时不应执行构析勘探。")
     if status == "skipped":
         if (reason != "empty_plan" or counts["planned"] != 0
@@ -91,6 +102,11 @@ def battle_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
                 or (structural is not None and structural["outcome"] != "completed")):
             raise ValueError("作战仍有未执行或战败场次，不能报告全部完成。")
         return "success", "作战计划已完成，已返回主界面。"
+    if status == "partial" and reason == "stage_attempts_exhausted":
+        if (quota_unplayed == 0 or counts["not_started"] != quota_unplayed or counts["lost"]
+                or (structural is not None and structural["outcome"] != "completed")):
+            raise ValueError("作战计划还有无法归因于挑战次数用尽的场次。")
+        return "skipped", f"挑战次数已用完，{quota_unplayed} 次未完成。其余关卡已处理，继续后续流程。"
     if status == "stopped" and reason in {"defeat", "insufficient_stamina"}:
         if structural is not None and structural["outcome"] != reason:
             raise ValueError("构析勘探结果与作战停止原因不一致。")

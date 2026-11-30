@@ -1355,6 +1355,18 @@ def resonance_pc_select_threat_level_numeric(
     )
 
 
+def _action_summary_attempts(app, ocr):
+    # MaterialBattle/*/Group_Info/Txt_Times displays remaining/maximum for the selected group.
+    items = _recognize_text_items(app, ocr, (679, 159, 127, 40))
+    for row in items:
+        match = re.fullmatch(r"\s*(\d+)\s*[/／]\s*([1-9]\d*)\s*", row["text"])
+        if match and row["confidence"] >= .8:
+            remaining, maximum = map(int, match.groups())
+            if remaining <= maximum:
+                return remaining, maximum
+    return None
+
+
 @action_info(
     name="resonance_pc.select_action_summary_stage",
     public=True,
@@ -1476,6 +1488,12 @@ def resonance_pc_select_action_summary_stage(
         )
         if matched_target:
             chosen = max(matched_target, key=lambda r: float(r["confidence"]))
+            quota = _action_summary_attempts(app, ocr)
+            if quota is not None and quota[0] == 0:
+                if _action_summary_attempts(app, ocr) == quota:
+                    _raise_error("stage_attempts_exhausted", "挑战次数已用完",
+                                 {"route_id": route_id, "remaining_attempts": 0, "counter": f"0/{quota[1]}"})
+                quota = None
             title_x = int(chosen["center"][0])
             title_y = int(chosen["center"][1])
             button_x = max(title_x + int(button_region_left_offset), 0)
@@ -1645,9 +1663,15 @@ def resonance_pc_select_action_summary_stage(
                             "click_y": click_y,
                             "click_attempt": click_attempt,
                             "transition_confirmed": True,
+                            "remaining_attempts": quota[0] if quota is not None else None,
                             "transition_text": transition_hit["text"],
                             "transition_center": list(transition_hit["center"]),
                         }
+                    if transition_scan == 1:
+                        tips = _recognize_text_items(app, ocr, (240, 125, 800, 390))
+                        if any("挑战次数已用完" in row["normalized"] and row["confidence"] >= .8 for row in tips):
+                            _raise_error("stage_attempts_exhausted", "挑战次数已用完",
+                                         {"route_id": route_id, "remaining_attempts": 0, "tip": "挑战次数已用完"})
                     if time.monotonic() >= transition_deadline:
                         break
                     time.sleep(min(0.2, max(transition_deadline - time.monotonic(), 0.0)))
@@ -1817,6 +1841,9 @@ def resonance_pc_try_select_action_summary_stage(
         return {"success": True, "result": result, "error_code": None, "error_message": None}
     except Exception as exc:
         error_code = exc.code if isinstance(exc, ResonancePcBattleDispatchError) else type(exc).__name__
+        if error_code == "stage_attempts_exhausted":
+            logger.info("[BattlePlan] %s 挑战次数已用完 %s", route_id, exc.detail)
+            return {"success": False, "result": exc.detail, "error_code": error_code, "error_message": exc.message}
         logger.exception(
             "[BattleCleanup][ActionSummaryStage] route_id=%s entry_failed=true "
             "error_code=%s error_message=%s; deferring failure until after UI cleanup",
@@ -1890,6 +1917,7 @@ def resonance_pc_wait_and_click_back_button(
     app: Any = None,
     ocr: Any = None,
     vision: Any = None,
+    already_at_target_mask: Optional[str] = None,
 ) -> Dict[str, Any]:
     if app is None:
         _raise_error("missing_service", "app service is required")
@@ -1929,6 +1957,10 @@ def resonance_pc_wait_and_click_back_button(
                 {"template": str(target_template_path)},
             )
     target_enabled = target_template_path is not None or bool(target_text)
+    target_mask_path = (_PLAN_ROOT / already_at_target_mask).resolve() if already_at_target_mask else None
+    if target_mask_path is not None and not target_mask_path.is_file():
+        _raise_error("target_mask_not_found", "Configured target-screen mask does not exist",
+                     {"mask": str(target_mask_path)})
     target_region = (
         _coerce_region(already_at_target_region, [1100, 380, 150, 120])
         if target_enabled
@@ -2013,6 +2045,7 @@ def resonance_pc_wait_and_click_back_button(
                     target_template_match = vision.find_template(
                         source_image=target_capture.image,
                         template_image=str(target_template_path),
+                        mask_image=str(target_mask_path) if target_mask_path is not None else None,
                         threshold=target_match_threshold,
                         use_grayscale=bool(already_at_target_use_grayscale),
                     )

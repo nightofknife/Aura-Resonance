@@ -764,7 +764,10 @@ class BattlePage(QWidget):
                 if day == self._weekday and len(summaries) == len(self._jobs):
                     status_labels = {"completed": "完成", "running": "执行中", "stopped": "已停止",
                                      "cancelled": "已取消", "failed": "失败", "not_started": "未执行"}
-                    self._job_statuses = [status_labels.get(item.get("status"), "等待") for item in summaries]
+                    self._job_statuses = [
+                        f"未完成（次数用尽，余 {item['not_started']} 次）" if item.get("stop_reason") == "stage_attempts_exhausted"
+                        else status_labels.get(item.get("status"), "等待") for item in summaries
+                    ]
                     for row, text in enumerate(self._job_statuses):
                         self.job_table.item(row, 5).setText(text)
                         self.job_table.item(row, 5).setToolTip(text)
@@ -778,13 +781,14 @@ class BattlePage(QWidget):
             state = result.get("status")
             reason = result.get("stop_reason")
             self.run_status_value.setText({
-                "completed": "已完成", "stopped": "提前结束", "skipped": "今日未安排",
+                "completed": "已完成", "partial": "部分完成", "stopped": "提前结束", "skipped": "今日未安排",
                 "cancelled": "已取消",
             }.get(state, "执行结束"))
             self.stage_detail.setText(
                 "已取消作战，后续流程不会执行" if state == "cancelled" else
                 "体力不足，已结束作战" if reason == "insufficient_stamina" else
                 "战败，已结束作战" if reason == "defeat" else
+                "部分关卡挑战次数用尽，未完成次数已记录" if reason == "stage_attempts_exhausted" else
                 "今日未安排作战" if state == "skipped" else "作战已结束，具体结果见下方详情"
             )
             day = result.get("weekday")
@@ -801,6 +805,9 @@ class BattlePage(QWidget):
                                     "已停止" if structural else "未执行")
                 else:
                     summary = next(ordinary, {})
+                    if summary.get("stop_reason") == "stage_attempts_exhausted":
+                        statuses.append(f"未完成（次数用尽，余 {summary['not_started']} 次）")
+                        continue
                     statuses.append({
                         "completed": "完成", "stopped": "已停止", "not_started": "未执行",
                         "failed": "失败", "cancelled": "已取消",

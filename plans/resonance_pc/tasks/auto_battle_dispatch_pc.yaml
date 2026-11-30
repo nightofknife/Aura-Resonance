@@ -914,7 +914,7 @@ auto_battle_gp_action_summary_run_group_pc:
         all:
           - select_stage_and_enter: "success"
           - run_group_jobs: "success|failed|skipped"
-      when: "{{ inputs.return_to_list }}"
+      when: "{{ inputs.return_to_list and nodes.select_stage_and_enter.output.error_code != 'stage_attempts_exhausted' }}"
 
     wait_after_back_to_action_summary:
       action: plans/aura_base/sleep
@@ -925,23 +925,24 @@ auto_battle_gp_action_summary_run_group_pc:
     assert_stage_entry_succeeded:
       action: plans/aura_base/assert_condition
       params:
-        condition: "{{ nodes.select_stage_and_enter.output.success }}"
+        condition: "{{ nodes.select_stage_and_enter.output.success or nodes.select_stage_and_enter.output.error_code == 'stage_attempts_exhausted' }}"
         message: "{{ nodes.select_stage_and_enter.output.error_message | default('failed to enter action_summary stage') }}"
       depends_on:
         wait_after_back_to_action_summary: "success|skipped"
 
   returns:
-    success: true
+    success: "{{ nodes.select_stage_and_enter.output.success }}"
     route_id: "{{ inputs.route_id }}"
     gp_group_name: "{{ inputs.gp_group_name }}"
     gp_stage_name: "{{ inputs.gp_stage_name }}"
     job_count: "{{ inputs.jobs | length }}"
-    outcome: "{{ nodes.run_group_jobs.output[0].outcome if (inputs.jobs | length) == 1 else 'batch' }}"
-    battle_started: "{{ nodes.run_group_jobs.output[0].battle_started if (inputs.jobs | length) == 1 else none }}"
-    page_after: "{{ 'unknown' if inputs.return_to_list else nodes.run_group_jobs.output[0].page_after }}"
-    ready_for_next: "{{ false if inputs.return_to_list else nodes.run_group_jobs.output[0].ready_for_next }}"
-    branch: "{{ nodes.run_group_jobs.output[0].branch if (inputs.jobs | length) == 1 else none }}"
-    results: "{{ nodes.run_group_jobs.output }}"
+    entry: "{{ nodes.select_stage_and_enter.output }}"
+    outcome: "{{ nodes.select_stage_and_enter.output.error_code if not nodes.select_stage_and_enter.output.success else (nodes.run_group_jobs.output[0].outcome if (inputs.jobs | length) == 1 else 'batch') }}"
+    battle_started: "{{ false if not nodes.select_stage_and_enter.output.success else (nodes.run_group_jobs.output[0].battle_started if (inputs.jobs | length) == 1 else none) }}"
+    page_after: "{{ 'unknown' if inputs.return_to_list else ('action_summary' if not nodes.select_stage_and_enter.output.success else nodes.run_group_jobs.output[0].page_after) }}"
+    ready_for_next: "{{ false if inputs.return_to_list else (nodes.select_stage_and_enter.output.error_code == 'stage_attempts_exhausted' if not nodes.select_stage_and_enter.output.success else nodes.run_group_jobs.output[0].ready_for_next) }}"
+    branch: "{{ 'stage_entry' if not nodes.select_stage_and_enter.output.success else (nodes.run_group_jobs.output[0].branch if (inputs.jobs | length) == 1 else none) }}"
+    results: "{{ nodes.run_group_jobs.output or [] }}"
 
 
 auto_battle_gp_action_summary_batch_pc:

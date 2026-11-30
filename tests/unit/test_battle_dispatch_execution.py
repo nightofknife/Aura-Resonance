@@ -2,11 +2,15 @@
 import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
+import yaml
 
+from packages.aura_core.config.template import TemplateRenderer
 from packages.resonance_shared.battle_control import request_stop
-from plans.resonance_pc.src.actions import _battle_dispatch_runtime as runtime
+from packages.resonance_gui.logic import battle_continuation_detail
+from plans.resonance_pc.src.actions import _battle_dispatch_runtime as runtime, battle_dispatch_pc_actions as selectors
 
 
 def ordinary(outcome):
@@ -55,16 +59,24 @@ class Execution:
         if name.endswith((":auto_battle_enter_terminal_pc", ":auto_battle_enter_category_pc")):
             return {"entered": True}
         if name.endswith(":auto_battle_gp_action_summary_run_group_pc"):
-            return self.next_ordinary()
+            result = self.next_ordinary()
+            if result["outcome"] == "stage_attempts_exhausted":
+                result["entry"] = {"error_code": "stage_attempts_exhausted", "result": {"remaining_attempts": 0}}
+            else:
+                result["entry"] = {"success": True, "result": {"remaining_attempts": self.stage_quota}}
+            return result
         raise AssertionError(f"unexpected task {name}")
 
 
-def setup(monkeypatch, execution, *, count=3, structural=True):
+def setup(monkeypatch, execution, *, count=3, structural=True, second_count=0, quota=3):
+    execution.stage_quota = quota
     job = {"route_id": "ordinary-test", "run_count": count,
            "main_category": "gp", "gp_subcategory": "action_summary",
            "gp_group_name": "group", "gp_stage_name": "stage", "formation_index": 2}
     plan = {"effective_date": "2026-10-29", "weekday": "thu", "jobs": [job] if count else [],
             "structural_types": ["echo_buoy", "disordered_roots"] if structural else []}
+    if second_count:
+        plan["jobs"].append({**job, "route_id": "next-route", "run_count": second_count})
     monkeypatch.setattr(runtime, "resolve_battle_plan", lambda **kwargs: deepcopy(plan))
     monkeypatch.setattr(runtime, "_load_catalog", lambda: {})
     context = SimpleNamespace(data={"cid": "isolated-battle"})
@@ -107,6 +119,63 @@ def test_sweep_then_insufficient_stamina_skips_remaining_runs_and_structural(mon
     assert execution.ordinary_count == 2 and result["structural"] is None
     assert not names(execution, "resonance_pc.run_structural_exploration")
     assert result["cleanup"]["returned_to_main"] is True
+
+
+@pytest.mark.parametrize("used", [0, 1])
+def test_exhausted_group_records_shortfall_and_runs_next_route_and_structural(monkeypatch, used):
+    execution = Execution(["swept"] * used + ["stage_attempts_exhausted", "victory"], structural=native())
+    context, engine = setup(monkeypatch, execution, second_count=1, quota=1)
+    result = run(context, engine)
+    first, second = result["job_results"]
+    assert (first["status"], first["stop_reason"], first["swept"], first["not_started"]) == (
+        "incomplete", "stage_attempts_exhausted", used, 3-used)
+    assert (second["status"], second["won"]) == ("completed", 1)
+    assert result["status"] == "partial" and result["structural"]["outcome"] == "completed"
+    assert battle_continuation_detail(result)[0] == "skipped"
+    assert not names(execution, "resonance_pc.try_battle_sweep")
+    assert execution.ordinary_count == used+2
+
+
+@pytest.mark.parametrize(("counter", "tip", "expected", "click_count"), [
+    ("0/3", "", "stage_attempts_exhausted", 0),
+    ("", "挑战次数已用完", "stage_attempts_exhausted", 1),
+    ("2/3", "", "action_summary_enter_transition_failed", 1),
+])
+def test_stage_entry_receipt_distinguishes_exhaustion_from_an_unconfirmed_click(
+    monkeypatch, counter, tip, expected, click_count,
+):
+    route = "gp.action_summary.smuggler_crackdown.blind_box"
+    replies = {
+        (450, 400, 750, 50): ("特供·盲盒", (575, 421)),
+        (679, 159, 127, 40): (counter, (740, 179)),
+        (447, 564, 258, 95): ("进入挑战", (575, 603)),
+        (240, 125, 800, 390): (tip, (640, 359)),
+    }
+
+    def read(app, ocr, region):
+        text, center = replies.get(region, ("", (0, 0)))
+        return [{"text": text, "normalized": selectors._normalize_text(text),
+                 "center": center, "confidence": .99}] if text else []
+
+    monkeypatch.setattr(selectors, "_recognize_text_items", read)
+    clicks = []
+    entry = selectors.resonance_pc_try_select_action_summary_stage(
+        route, region=[450, 400, 750, 50], app=SimpleNamespace(click=lambda **xy: clicks.append(xy)), ocr=object(),
+        button_click_attempts=1, transition_timeout_sec=0, after_button_click_sec=0,
+    )
+    assert entry["error_code"] == expected and len(clicks) == click_count
+    task_path = Path(selectors._PLAN_ROOT) / "tasks/auto_battle_dispatch_pc.yaml"
+    task = yaml.safe_load(task_path.read_text(encoding="utf-8"))["auto_battle_gp_action_summary_run_group_pc"]
+    scope = {"inputs": {"jobs": [{}], "return_to_list": False, "route_id": route,
+                        "gp_group_name": "私贩追缴", "gp_stage_name": "特供·盲盒"},
+             "nodes": {"select_stage_and_enter": {"output": entry}, "run_group_jobs": {"output": None}}}
+    receipt = asyncio.run(TemplateRenderer(None, None).render(task["returns"], scope))
+    assert receipt["outcome"] == expected and receipt["battle_started"] is False
+    if expected == "stage_attempts_exhausted":
+        runtime._check_ordinary_result(receipt)
+    else:
+        with pytest.raises(RuntimeError, match=expected):
+            runtime._check_ordinary_result(receipt)
 
 
 def test_defeat_ends_battle_step_and_preserves_following_workflow(monkeypatch):
