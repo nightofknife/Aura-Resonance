@@ -539,7 +539,7 @@ async def _initialize_visual_start(state, app):
     """Retained visual startup for offline development."""
     for _ in range(10):
         image, observation = await _capture(app)
-        if state.get('last_frame') is None and image is not None:
+        if state.get('last_frame') is None and image is not None and logger.is_debug_enabled():
             _frame(state, image, 'initial')
         if _terminal(state, image, observation):
             if state['status'] == 'completed':
@@ -659,7 +659,7 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
         await _initialize_bridge_start(state, app)
         if state['terminal_reached']:
             state['final_frame'] = await _capture_run_evidence(state, app, 'settlement')
-        else:
+        elif state['status'] != 'running' or logger.is_debug_enabled():
             await _capture_run_evidence(state, app, 'initial' if state['status'] == 'running' else state['status'])
     except (asyncio.CancelledError, StopTaskException):
         _stop(state, 'cancel_requested', status='cancelled')
@@ -904,7 +904,8 @@ async def _fresh_click(state, app, point, expected, image, *, action=None, inten
     state['input_inflight'] = dict(point=[x, y], at=time.time(), scene=observed['scene'],
                                    action_id=action.get('action_id') if action else None,
                                    intent=_jsonable(intent), transaction=_jsonable(action))
-    _frame(state, fresh, 'before_input')
+    if logger.is_debug_enabled():
+        _frame(state, fresh, 'before_input')
     _cancel_check()
     await _click_owned(state, app, x, y)
     _cancel_check()

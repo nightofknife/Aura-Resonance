@@ -7,7 +7,7 @@ import time
 import traceback
 import uuid
 from packages.aura_core.observability.failure_evidence import (
-    collect_node_evidence, attach_evidence, capture_failure, task_completion_scope,
+    collect_node_evidence, attach_evidence, capture_failure, failure_scope, task_completion_scope,
 )
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -227,6 +227,7 @@ class Orchestrator:
         inputs: Optional[Dict[str, Any]] = None,
         cid: Optional[str] = None,
         parent_cid: Optional[str] = None,
+        parent_loop_index: int | str | None = None,
         trace_id: Optional[str] = None,
         trace_label: Optional[str] = None,
         source: Optional[str] = None,
@@ -314,6 +315,13 @@ class Orchestrator:
             else:
                 full_task_id = f"{self.plan_name}/{normalized_path}"
 
+            logger.info(
+                "[TaskRun] phase=started task=%s/%s title=%s parent=%s caller_node=%s loop_index=%s",
+                self.plan_name, event_task_name, task_data.get("meta", {}).get("title", event_task_name),
+                parent_cid or "-", failure_scope.get().get("node") or "-",
+                parent_loop_index if parent_loop_index is not None else "-", extra={"cid": cid},
+            )
+
             validated_inputs = self._validate_and_normalize_task_inputs(
                 task_data=task_data,
                 full_task_id=full_task_id,
@@ -379,6 +387,7 @@ class Orchestrator:
                 "Task execution cancelled at orchestrator level for '%s:%s'.",
                 task_file_path,
                 task_key,
+                extra={"cid": cid},
             )
             raise
         except Exception as exc:
@@ -393,6 +402,7 @@ class Orchestrator:
             logger.critical(
                 f"Task execution failed at orchestrator level for '{task_file_path}:{task_key}': {exc}",
                 exc_info=True,
+                extra={"cid": cid},
             )
 
         finally:

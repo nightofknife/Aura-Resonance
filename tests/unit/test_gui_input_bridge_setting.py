@@ -114,12 +114,70 @@ def test_version_probe_only_queries_existing_host(monkeypatch, tmp_path, reply, 
     monkeypatch.setattr(input_bridge_service, "BridgeClient", new_client)
     result = service.loaded_version(42)
     assert result["state"] == expected
-    new_client.assert_called_once_with(42)
+    new_client.assert_called_once_with(42, record_requests=False)
     client.request.assert_called_once_with("status", timeout=0.5)
     assert service._client is None and service._last_host is None
     if expected == "loaded":
         assert result["host_hash"] == "A" * 64
         assert result["bundled_hash"] == hashlib.sha256(dll).hexdigest().upper()
+
+
+def test_installation_status_does_not_record_or_open_a_task_session(monkeypatch, tmp_path):
+    service = ResonancePcInputBridgeService(config={})
+    service._assets = tmp_path
+    dll = b"test bundled bridge"
+    (tmp_path / input_bridge_service.HOST_DLL).write_bytes(dll)
+    monkeypatch.setattr(service, "_find_bridge_target", lambda: (42, 123))
+    client = Mock()
+    client.request.return_value = {"result": {
+        "bootstrap_abi": 1,
+        "host_state": "loaded",
+        "state": "ready",
+        "host_hash": "a" * 64,
+        "capabilities": {"frame_stream": True},
+    }}
+    new_client = Mock(return_value=client)
+    monkeypatch.setattr(input_bridge_service, "BridgeClient", new_client)
+
+    assert service.installation_status() == {
+        "state": "ready",
+        "host_hash": "A" * 64,
+        "bundled_hash": hashlib.sha256(dll).hexdigest().upper(),
+    }
+    new_client.assert_called_once_with(42, record_requests=False)
+    client.request.assert_called_once_with("status", timeout=0.5)
+    assert service._client is None and service._last_host is None
+
+
+def test_reinstall_swaps_the_host_and_flushes_its_log_without_acquiring_input(monkeypatch, tmp_path):
+    service = ResonancePcInputBridgeService(config={})
+    monkeypatch.setattr(service, "_find_bridge_target", lambda: (42, 123))
+    monkeypatch.setattr(input_bridge_service, "stage_host", lambda _assets, _cache: "B" * 64)
+    client = Mock()
+    base_status = {
+        "bootstrap_abi": 1,
+        "cache_root": str(tmp_path),
+        "state": "ready",
+        "capabilities": {"frame_stream": True},
+    }
+    client.request.side_effect = [
+        {"result": {**base_status, "host_state": "loaded", "host_instance": 1, "host_hash": "A" * 64}},
+        {"result": {}},
+        {"result": {**base_status, "host_state": "unloaded"}},
+        {"result": {"host_instance": 2}},
+        {"result": {**base_status, "host_state": "loaded", "host_instance": 2, "host_hash": "B" * 64}},
+    ]
+    new_client = Mock(return_value=client)
+    monkeypatch.setattr(input_bridge_service, "BridgeClient", new_client)
+
+    assert service.reinstall() == {"state": "ready", "host_hash": "B" * 64, "bundled_hash": "B" * 64}
+    new_client.assert_called_once_with(42)
+    assert [args.args for args in client.request.call_args_list] == [
+        ("status",), ("unload_host", {"host_instance": 1}), ("status",),
+        ("prepare_host", {"host_hash": "B" * 64}), ("status",),
+    ]
+    client.flush_request_log.assert_called_once_with()
+    assert service._client is None and service._last_host is None
 
 
 def test_target_status_and_input_bridge_status_use_separate_services(monkeypatch):

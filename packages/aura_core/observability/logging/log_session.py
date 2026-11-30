@@ -57,6 +57,10 @@ class _SessionDiagnostics:
 _LOGGER = _SessionDiagnostics()
 
 
+def debug_logging_requested() -> bool:
+    return os.environ.get("AURA_LOG_LEVEL", "").strip().upper() == "DEBUG"
+
+
 def flush_session_diagnostics(sink: logging.Logger) -> None:
     _LOGGER.flush_to(sink)
 

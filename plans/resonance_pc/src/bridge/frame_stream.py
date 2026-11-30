@@ -7,11 +7,13 @@ import os
 import struct
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 import numpy as np
 import win32event
+
+from packages.aura_core.observability.runtime_trace import log_event
 
 from ....aura_base.src.platform.contracts import CaptureResult, TargetRuntimeError
 
@@ -36,7 +38,33 @@ class _FrameSnapshot:
 class _CaptureWait:
     started_at: float
     initial_diagnostics: dict
-    stale_returned: bool = False
+    stale_observation: dict | None = None
+    stale_returns: list[dict] = field(default_factory=list)
+
+    def take_stale_summary(self, reason):
+        if not self.stale_returns:
+            return
+        observation = self.stale_observation
+        first, last = self.stale_returns[0], self.stale_returns[-1]
+        # The first observation was published immediately. A recovery/timeout
+        # already supplies the boundary for a single return.
+        summary = None
+        if len(self.stale_returns) > 1 or reason not in {"changed", "recovered", "bridge_capture_timeout"}:
+            summary = dict(
+                cid=observation["cid"], root_cid=observation["root_cid"],
+                stream_id=observation["stream_id"], wait_started_at_monotonic=self.started_at,
+                returned_frame_id=observation["returned_frame_id"], first_operation_id=first["operation_id"],
+                count=len(self.stale_returns), first_wait_ms=first["wait_ms"], last_wait_ms=last["wait_ms"],
+                end_reason=reason, subsequent_returns=self.stale_returns[1:],
+            )
+        self.stale_observation = None
+        self.stale_returns.clear()
+        return summary
+
+
+def _log_stale_summary(summary):
+    if summary:
+        log_event("capture.bridge_stale_summary", **summary)
 
 
 class BridgeFrameStream:
@@ -69,21 +97,28 @@ class BridgeFrameStream:
 
     def close(self):
         with self._lock:
-            if not self._closed:
-                self._closed = True
-                self._latest = self._capture_wait = None
-                self._buffer.close()
-                self._mutex.Close()
+            if self._closed:
+                return
+            self._closed = True
+            self._latest = None
+            summary = self._finish_capture_wait_locked("stream_closed")
+            self._buffer.close()
+            self._mutex.Close()
+        _log_stale_summary(summary)
 
     def stop_reading(self):
         with self._lock:
             self._accepting_reads = False
-            self._latest = self._capture_wait = None
+            self._latest = None
+            summary = self._finish_capture_wait_locked("stream_stopped")
+        _log_stale_summary(summary)
 
     def invalidate_cache(self):
         with self._lock:
-            self._latest = self._capture_wait = None
+            self._latest = None
+            summary = self._finish_capture_wait_locked("cache_invalidated")
             self._invalidated_at = time.monotonic()
+        _log_stale_summary(summary)
 
     def begin_capture_wait(self, requested_at: float, diagnostics: dict) -> _CaptureWait:
         with self._lock:
@@ -93,10 +128,34 @@ class BridgeFrameStream:
                 self._capture_wait = _CaptureWait(requested_at, diagnostics)
             return self._capture_wait
 
-    def end_capture_wait(self, wait):
+    def record_stale_return(self, wait, observation, sample):
+        summary = None
         with self._lock:
             if self._capture_wait is wait:
-                self._capture_wait = None
+                changed = observation != wait.stale_observation
+                if not changed and len(wait.stale_returns) < 128:
+                    wait.stale_returns.append(sample)
+                    return
+                summary = wait.take_stale_summary("changed" if changed else "batch_full")
+                wait.stale_observation = observation
+                wait.stale_returns.append(sample)
+        # After a concurrent close/recovery, record the return individually.
+        # Keep logging outside the buffer lock so other readers can still poll.
+        _log_stale_summary(summary)
+        log_event("capture.bridge_stale", **observation, **sample)
+
+    def end_capture_wait(self, wait, reason):
+        with self._lock:
+            if self._capture_wait is not wait:
+                return
+            summary = self._finish_capture_wait_locked(reason)
+        _log_stale_summary(summary)
+
+    def _finish_capture_wait_locked(self, reason):
+        wait = self._capture_wait
+        self._capture_wait = None
+        if wait is not None:
+            return wait.take_stale_summary(reason)
 
     def capture_stream_frame(self, after_generation=-1, *, expected_session_id=None, allow_stale=False):
         if expected_session_id is not None and expected_session_id != self.session_id:

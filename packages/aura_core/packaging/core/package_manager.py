@@ -264,10 +264,13 @@ class PackageManager:
 
                 self._register_services(manifest)
                 self._register_actions(manifest)
-                self._register_tasks(manifest)
 
                 self.loaded_packages[package_id] = manifest
-                logger.info("Package %s loaded", package_id)
+                logger.info(
+                    "Package %s loaded (%d actions, %d services, %d task exports)",
+                    package_id, len(manifest.exports.actions), len(manifest.exports.services),
+                    len(manifest.exports.tasks),
+                )
             except Exception as e:
                 logger.error("Package %s load failed: %s", package_id, e)
                 raise
@@ -421,8 +424,6 @@ class PackageManager:
                     description=service.description or service_meta.get("description", ""),
                 )
                 service_registry.register(definition)
-
-                logger.info("  [OK] Register service: %s", service_fqid)
         except Exception as e:
             logger.error("Register service failed (package: %s): %s", manifest.package.canonical_id, e)
             raise
@@ -435,15 +436,6 @@ class PackageManager:
             for action in manifest.exports.actions:
                 module = self._import_plugin_module(manifest, action.module)
                 action_func = getattr(module, action.function_name)
-
-                canonical_id = manifest.package.canonical_id.lstrip("@")
-                parts = canonical_id.split("/")
-                if len(parts) != 2:
-                    logger.warning("Package canonical_id format is invalid; expected @author/package.")
-                    action_fqid = f"{canonical_id}/{action.name}"
-                else:
-                    author, package_name = parts
-                    action_fqid = f"{author}/{package_name}/{action.name}"
 
                 raw_service_deps = getattr(action_func, "_service_dependencies", {})
                 service_deps = {
@@ -463,20 +455,9 @@ class PackageManager:
                     description=action.description or "",
                 )
                 ACTION_REGISTRY.register(definition)
-
-                logger.info("  [OK] Register action: %s", action_fqid)
         except Exception as e:
             logger.error("Register action failed (package: %s): %s", manifest.package.canonical_id, e)
             raise
-
-    def _register_tasks(self, manifest: PluginManifest):
-        if manifest.exports.tasks:
-            logger.info(
-                "Manifest exports.tasks for %s are metadata only; runtime task index comes from TaskLoader/task_paths.",
-                manifest.package.canonical_id,
-            )
-        for task in manifest.exports.tasks:
-            logger.info("  [OK] Discover task: %s/%s", manifest.package.canonical_id, task.id)
 
     def get_package(self, package_id: str) -> Optional[PluginManifest]:
         return self.loaded_packages.get(package_id)

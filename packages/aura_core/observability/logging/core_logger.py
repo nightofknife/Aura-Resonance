@@ -23,14 +23,14 @@ from collections import deque
 from contextvars import ContextVar
 from typing import Optional, Union
 from uuid import uuid4
-from .log_session import get_log_session, flush_session_diagnostics
+from .log_session import debug_logging_requested, get_log_session, flush_session_diagnostics
 
 
 class BootstrapHandler(logging.Handler):
     """Retain the brief pre-configuration startup phase for the real session."""
 
     def __init__(self):
-        super().__init__(logging.DEBUG)
+        super().__init__(logging.DEBUG if debug_logging_requested() else logging.INFO)
         self.set_name("bootstrap")
         self.records = deque(maxlen=2048)
 
@@ -335,6 +335,12 @@ class Logger:
         """Log DEBUG level messages."""
         kwargs.setdefault("stacklevel", 2)
         self.logger.debug(message, *args, **kwargs)
+
+    def is_debug_enabled(self) -> bool:
+        """Whether a configured handler accepts debug output, before building expensive details."""
+        return self.logger.isEnabledFor(logging.DEBUG) and any(
+            handler.level <= logging.DEBUG for handler in self.logger.handlers
+        )
 
     def info(self, message, *args, **kwargs):
         """Log INFO level messages."""

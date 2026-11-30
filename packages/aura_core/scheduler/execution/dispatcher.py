@@ -35,11 +35,10 @@ class DispatchService:
                     current_running_count = len(self._scheduler.running_tasks)
                     running_keys = list(self._scheduler.running_tasks.keys())
                 queue_size = self._scheduler.task_queue.qsize()
-                if current_running_count > 0 or queue_size > 0:
-                    log_poll("scheduler.queue", {"running": running_keys, "queued": queue_size},
-                             concurrency_limit=max_cc)
-
                 if current_running_count >= max_cc:
+                    if queue_size:
+                        log_poll("scheduler.queue", {"running": running_keys, "queued": queue_size},
+                                 concurrency_limit=max_cc)
                     await asyncio.sleep(queue_full_sleep)
                     continue
 
@@ -81,7 +80,6 @@ class DispatchService:
 
                 key = tasklet.cid
 
-                logger.info(f"[Queue Consumer] task enqueued: key={key}")
                 with self._scheduler.fallback_lock:
                     self._scheduler.running_tasks[key] = submit_task
                     self._scheduler._running_task_meta[key] = {

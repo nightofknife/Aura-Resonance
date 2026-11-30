@@ -1446,7 +1446,7 @@ def resonance_pc_select_action_summary_stage(
         last_hits = hits
 
         matched_target = [row for row in hits if _normalize_text(row["label_name"]) == target_norm]
-        logger.info(
+        logger.debug(
             "[BattleOCR][ActionSummaryStage] attempt=%s/%s route_id=%s target=%s "
             "ocr_target=%s target_normalized=%s recognized_texts=%s matched_labels=%s",
             attempt,
@@ -1511,7 +1511,7 @@ def resonance_pc_select_action_summary_stage(
                     and float(row["confidence"]) >= button_confidence
                 ]
                 candidate = max(candidates, key=lambda r: float(r["confidence"])) if candidates else None
-                logger.info(
+                logger.debug(
                     "[BattleOCR][EnterChallenge] route_id=%s scan=%s title_center=%s region=%s "
                     "target=%s recognized_texts=%s candidate=%s",
                     route_id,
@@ -1599,7 +1599,7 @@ def resonance_pc_select_action_summary_stage(
                         if transition_hits
                         else None
                     )
-                    logger.info(
+                    logger.debug(
                         "[BattleTransition][EnterChallenge] route_id=%s click_attempt=%s scan=%s "
                         "region=%s target=%s recognized_texts=%s candidate=%s",
                         route_id,
@@ -1991,7 +1991,7 @@ def resonance_pc_wait_and_click_back_button(
             stable_count = 0
             last_center = None
 
-        logger.info(
+        logger.debug(
             "[BattleVision][BackButtonTemplate] scan=%s template=%s threshold=%.3f "
             "region=%s capture_success=%s match=%s stable=%s/%s",
             scan,
@@ -2023,7 +2023,7 @@ def resonance_pc_wait_and_click_back_button(
                                 getattr(target_template_match, "confidence", 0.0) or 0.0
                             ),
                         }
-                logger.info(
+                logger.debug(
                     "[BattleVision][BackButtonTargetTemplate] scan=%s template=%s "
                     "threshold=%.3f region=%s capture_success=%s candidate=%s",
                     scan,
@@ -2044,7 +2044,7 @@ def resonance_pc_wait_and_click_back_button(
                     ),
                     None,
                 )
-                logger.info(
+                logger.debug(
                     "[BattleOCR][BackButtonTarget] scan=%s target=%s region=%s "
                     "recognized_texts=%s candidate=%s",
                     scan,
@@ -2064,7 +2064,7 @@ def resonance_pc_wait_and_click_back_button(
                 target_stable_count += 1
             else:
                 target_stable_count = 0
-            logger.info(
+            logger.debug(
                 "[BattleVision][BackButtonTargetStable] scan=%s detector=%s target=%s "
                 "stable=%s/%s repeat_until_target=%s click_count=%s",
                 scan,

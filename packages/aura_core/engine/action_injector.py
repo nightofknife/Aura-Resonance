@@ -171,8 +171,6 @@ class ActionInjector:
 
     async def _run_task_values(self, rendered_params: Dict[str, Any], *, scope: OperationScope) -> Any:
         """Single task contract used by YAML and context-bound Python callers."""
-        logger.info("Executing sub-task via aura.run_task")
-
         if "task_name" in rendered_params:
             raise ValueError("aura.run_task no longer accepts 'task_name'. Please use 'task_ref'.")
 
@@ -196,14 +194,6 @@ class ActionInjector:
         task_file_path = resolved.task_file_path
         task_key = resolved.task_key
 
-        logger.info(
-            "Parsed task_ref: ref='%s', file='%s', key='%s', target_plan='%s'",
-            task_ref,
-            task_file_path,
-            task_key,
-            resolved.reference.package,
-        )
-
         sub_task_inputs = rendered_params.get("inputs", {})
         if not isinstance(sub_task_inputs, dict):
             raise TypeError("aura.run_task 'inputs' parameter must be a dictionary.")
@@ -225,11 +215,13 @@ class ActionInjector:
         )
 
         scope.checkpoint()
+        caller_loop = self.context.data.get("loop") or {}
         tfr = await _await_scoped(orchestrator.execute_task(
             task_file_path=task_file_path,
             task_key=task_key,
             inputs=sub_task_inputs,
             parent_cid=parent_cid,
+            **({"parent_loop_index": caller_loop["index"]} if "index" in caller_loop else {}),
         ), scope)
 
         if tfr.get('status') == 'CANCELLED':
