@@ -53,6 +53,7 @@ from ._deep_dive_node_rewards import ITEM_REPLACEMENT, fresh_discard_point
 SCHEMA = 'resonance_pc.deep_dive_planned_run.v1'
 PROGRESS = 'task.resonance_pc_deep_dive_planned_run_progress'
 POLL = .35
+INTERVAL_CONTINUE_RETRY_DELAY = 5
 HUD_KEYS = (*TURN_FIELDS, 'collected_count', 'inspiration_total')
 PLAYER_BOARD_SCENES = {'board', 'choose_move', 'choose_rotate', 'unknown'}
 PHASE_LIMITS = {'scan_turn': 90, 'accept_scan': 30, 'planning': 45,
@@ -734,9 +735,10 @@ async def _read_bridge_observation(state, app):
     move = state.get('pending_action') or {}
     observe_event = (move.get('phase') == 'move_selection_wait' or 'node_event_probe' in context
                      or 'entry_event_check' in context)
+    observe_interval = state['phase'] in {'rest_area', 'next_plane_wait'}
     bridge = app.controller.bridge
     args = (formation_policy,) if formation_policy else ()
-    read_options = {'observe_event': True} if observe_event else {}
+    read_options = {'observe_event': True} if observe_event or observe_interval else {}
     snapshot = await _owned(asyncio.to_thread(bridge.read_deep_dive_screen, *args, **read_options))
     scene = snapshot['scene']
     observation = dict(
@@ -744,6 +746,12 @@ async def _read_bridge_observation(state, app):
         enemy_turn=scene == 'enemy_turn', event_board=scene in BOARD_SCENES,
         event_type=snapshot.get('event_type'), panel_url=snapshot.get('panel_url'), map_id=snapshot.get('map_id'),
     )
+    if observe_interval:
+        trace = snapshot.get('event_trace') or {}
+        observation['interval_continue_sent'] = any(
+            record.get('protocol') == 'cube.end_rest' and record.get('stage') == 'send'
+            for record in trace.get('records', ())
+        )
     resolved = None
     if observe_event:
         observation['move_event_trace'] = snapshot.get('event_trace')
@@ -1722,6 +1730,34 @@ async def _rest(state, app, image, observation):
         _phase(state, 'next_plane_wait')
 
 
+def _wait_for_next_plane(state):
+    state['expected_next_plane'] = state['plane_index'] + 1 if state.get('plane_index') else None
+    _invalidate(state, 'rest_continue_requested')
+    _phase(state, 'next_plane_wait')
+
+
+async def _retry_interval_continue(state, app, image, work, snapshot, control):
+    retry = work['continue_retry']
+    target = retry['target']
+    now = time.monotonic()
+    if now < retry['at'] or not control:
+        return
+    if (snapshot['revision'] != target['revision'] or control['index'] != target['index']
+            or control['id'] != target['id']):
+        _stop(state, 'interval_continue_panel_changed', image)
+        return
+    status = await _execute_native_choice(app, dict(target, retry_continue=True))
+    _log(state, 'interval_continue_retried', revision=target['revision'], status=status,
+         available_count=snapshot.get('available_count'), bridge_available_count=snapshot.get('bridge_available_count'))
+    if status in {'submitted', 'applied'}:
+        del work['continue_retry']
+        _wait_for_next_plane(state)
+    elif status == 'not_started':
+        _stop(state, 'interval_continue_no_progress', image)
+    else:
+        retry['at'] = now + INTERVAL_CONTINUE_RETRY_DELAY
+
+
 async def _manage_interval(state, app, image, snapshot):
     policy = state['interval_policy']
     subject, kind = snapshot['subject_id'], snapshot['kind']
@@ -1757,6 +1793,14 @@ async def _manage_interval(state, app, image, snapshot):
             _log(state, 'fixed_party_recorded_from_saved_deck', roles=initial)
         alive = set(snapshot['roster'])
         missing = len(set(initial) - alive) if initial else 0
+        available_count = snapshot.get('available_count', len(alive))
+        required_count = snapshot.get('required_count', 5)
+        enough_roles = available_count >= required_count
+        if work.get('continue_retry'):
+            if enough_roles and not missing:
+                await _retry_interval_continue(state, app, image, work, snapshot, controls.get('continue'))
+                return
+            work.pop('continue_retry')
         revive_limit = policy['revive']['limit']
         revive_left = work['purchases'].get('revive', 0)
         remaining = policy['order'][work['position']:] if not work.get('budget_exhausted') else []
@@ -1774,10 +1818,12 @@ async def _manage_interval(state, app, image, snapshot):
                 work['position'] += 1
         if row is None:
             can_fill = len(alive) >= 5 if policy['fill_party'] else len(alive.intersection(snapshot['party'])) >= 5
-            ready = not missing if initial else can_fill
+            ready = enough_roles and (not missing if initial else can_fill)
             row = controls.get('continue') if ready else controls['quit']
             if not ready:
                 work['restart_reason'] = 'interval_shortage_settled'
+                _log(state, 'interval_continue_shortage', available_count=available_count,
+                     required_count=required_count, bridge_available_count=snapshot.get('bridge_available_count'))
     elif row is None:
         if operation is None or kind != 'rest_' + operation:
             _stop(state, 'deep_dive_interval_unexpected_panel', image)
@@ -1809,6 +1855,12 @@ async def _manage_interval(state, app, image, snapshot):
     target = dict(kind=kind, revision=snapshot['revision'], subject_id=subject,
                   index=row['index'], id=row['id'], command='confirm')
     status = await _execute_native_choice(app, target)
+    if action == 'continue':
+        _log(state, 'interval_continue_result', status=status, revision=target['revision'],
+             available_count=snapshot.get('available_count'), bridge_available_count=snapshot.get('bridge_available_count'))
+        if status == 'not_started':
+            state['phase_started'] = time.monotonic()
+            work['continue_retry'] = dict(target=target, at=state['phase_started'] + INTERVAL_CONTINUE_RETRY_DELAY)
     if status not in {'submitted', 'applied'}:
         return
     state['phase_started'] = time.monotonic()
@@ -1827,9 +1879,7 @@ async def _manage_interval(state, app, image, snapshot):
                                            reason=work['restart_reason'])
         _phase(state, 'shortage_settlement')
     elif action == 'continue':
-        state['expected_next_plane'] = state['plane_index'] + 1 if state.get('plane_index') else None
-        _invalidate(state, 'rest_continue_requested')
-        _phase(state, 'next_plane_wait')
+        _wait_for_next_plane(state)
 
 
 async def _settle_for_shortage(state, app, image, observation):
@@ -1923,6 +1973,8 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
         state['hud_stable'] = 0
         state['scene_stable'] = 0
         return
+    if observation.get('interval_continue_sent') and (state.get('interval_work') or {}).pop('continue_retry', None):
+        _wait_for_next_plane(state)
     if state['phase'] == 'node_event_restart':
         await _settle_for_node_event_restart(state, app, observation, raw_hud)
         return

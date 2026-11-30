@@ -576,6 +576,8 @@ class ResonancePcInputBridgeService:
         reply = self._execute("deep_dive_choice", target, capability="deep_dive_choices",
                               timeout=3.0, complete=True)
         status = reply.get("result", {}).get("choice", {}).get("status")
+        if status == "not_started" and target.get("kind") == "rest_main":
+            return status
         if status not in {"applied", "submitted", "waiting", "changed"}:
             raise TargetRuntimeError("deep_dive_choice_invalid", "桥接器返回了无效的识海深潜选项操作状态。")
         return status
