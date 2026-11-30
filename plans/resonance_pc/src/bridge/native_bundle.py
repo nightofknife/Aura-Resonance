@@ -58,13 +58,21 @@ def stage_bootstrap(assets: Path) -> Path:
         raise TargetRuntimeError("input_bridge_stage_failed", f"Cannot stage bridge bootstrap: {exc}") from exc
 
 
+def bundled_host_hash(assets: Path) -> str:
+    return _host_hash((assets / HOST_DLL).read_bytes())
+
+
+def _host_hash(binary: bytes) -> str:
+    return hashlib.sha256(binary).hexdigest().upper()
+
+
 def stage_host(assets: Path, cache_root: str) -> str:
     try:
         cache = Path(cache_root)
         if not cache.is_absolute():
             raise ValueError("The bootstrap must report an absolute cache path")
         binary = (assets / HOST_DLL).read_bytes()
-        digest = hashlib.sha256(binary).hexdigest().upper()
+        digest = _host_hash(binary)
         _store(cache / "host" / digest / HOST_DLL, binary)
         return digest
     except (OSError, ValueError) as exc:

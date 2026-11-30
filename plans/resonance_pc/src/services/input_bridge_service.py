@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from contextlib import contextmanager
-import hashlib
 import math
 import os
 import subprocess
@@ -14,6 +13,7 @@ import time
 import psutil
 import win32gui
 import win32process
+from winerror import ERROR_FILE_NOT_FOUND
 
 from packages.aura_core.api import service_info
 from packages.aura_core.context.plan import current_plan_name
@@ -27,7 +27,8 @@ from ....aura_base.src.platform.runtime_config import resolve_runtime_config
 from ....aura_base.src.platform.windows.window_selector import resolve_window_candidate
 from ..bridge.client import BridgeClient
 from ..bridge.frame_stream import BridgeFrameStream
-from ..bridge.native_bundle import ASSETS, HOST_DLL, stage_bootstrap, stage_host
+from ..bridge.native_bundle import ASSETS, bundled_host_hash, stage_bootstrap, stage_host
+from ..bridge.native_bundle import HOST_DLL as HOST_DLL
 
 _CANCEL_TOKEN = contextvars.ContextVar("resonance_bridge_cancel_token", default=None)
 
@@ -202,40 +203,181 @@ class ResonancePcInputBridgeService:
                 return pid, hwnd
             log_event("input.target_changed", phase="bridge_bind", changed_fields=[changed_field])
             raise TargetRuntimeError("viewport_changed", "Bridge target window or process changed")
+        return self._find_bridge_target()
+
+    def _find_bridge_target(self):
         candidate = resolve_window_candidate(resolve_runtime_config(self.config).target)
         if not candidate.pid:
             raise TargetRuntimeError("input_viewport_invalid", "Bridge needs a live game process")
         return candidate.pid, candidate.hwnd
 
-    def loaded_version(self, pid: int) -> dict:
+    @staticmethod
+    def _missing_bridge_pipe(exc: TargetRuntimeError) -> bool:
+        return exc.code == "input_bridge_unavailable" and exc.detail.get("winerror") == ERROR_FILE_NOT_FOUND
+
+    def loaded_version(self, pid: int | None) -> dict:
         """Read the existing host identity without acquiring a bridge session."""
+        try:
+            bundled_hash = bundled_host_hash(self._assets)
+        except OSError:
+            bundled_hash = None
+        version = {"bundled_hash": bundled_hash}
         if not pid:
-            return {"state": "no_target"}
+            return {**version, "state": "no_target"}
         try:
             status = BridgeClient(pid, record_requests=False).request("status", timeout=0.5).get("result") or {}
         except TargetRuntimeError as exc:
-            state = "unavailable" if exc.code == "input_bridge_unavailable" else "unknown"
-            return {"state": state}
+            if self._missing_bridge_pipe(exc) or (
+                    exc.code == "input_bridge_unavailable" and "winerror" not in exc.detail):
+                return {**version, "state": "unavailable"}
+            return {**version, "state": "unknown", "error": str(exc)}
         if not isinstance(status, dict):
-            return {"state": "unknown"}
+            return {**version, "state": "unknown"}
         host_state = status.get("host_state")
+        bootstrap_abi = status.get("bootstrap_abi")
+        if bootstrap_abi is not None and bootstrap_abi != 1:
+            return {**version, "state": "legacy"}
         if host_state == "unloaded":
-            return {"state": "unloaded"}
+            if status.get("state") == "failed":
+                return {**version, "state": "failed", "error": status.get("error")}
+            state = "bootstrap_only" if bootstrap_abi == 1 else "unloaded"
+            return {**version, "state": state}
         if host_state in {"loading", "draining", "unloading"}:
-            return {"state": "transition"}
+            return {**version, "state": "transition"}
         digest = str(status.get("host_hash") or "").upper()
         if host_state in {"loaded", "unload_failed"} and len(digest) == 64 and all(
                 char in "0123456789ABCDEF" for char in digest):
-            bundled_hash = None
+            version["host_hash"] = digest
+            if host_state == "unload_failed" or status.get("state") == "failed":
+                return {**version, "state": "failed",
+                        "error": status.get("error") or status.get("lifecycle_error")}
+            if status.get("state") == "ready" and not status.get("capabilities", {}).get("frame_stream"):
+                return {**version, "state": "capture_unsupported"}
+            if status.get("state") not in (None, "ready"):
+                return {**version, "state": "starting"}
+            return {**version, "state": "loaded"}
+        if not host_state and bootstrap_abi is None and status.get("state") == "ready":
+            return {**version, "state": "legacy"}
+        return {**version, "state": "unknown"}
+
+    def installation_status(self) -> dict:
+        """Inspect the selected game without preparing a host or opening an input session."""
+        result = {"host_hash": "", "bundled_hash": ""}
+        try:
+            result["bundled_hash"] = bundled_host_hash(self._assets)
+        except OSError as exc:
+            result["bundle_error"] = str(exc)
+
+        try:
+            pid, _ = self._find_bridge_target()
+        except TargetRuntimeError as exc:
+            if exc.code == "window_not_found":
+                return {**result, "state": "no_game"}
+            return {**result, "state": "unreachable", "error": str(exc)}
+
+        try:
+            status = BridgeClient(pid, record_requests=False).request("status", timeout=0.5).get("result")
+        except TargetRuntimeError as exc:
+            if self._missing_bridge_pipe(exc):
+                return {**result, "state": "not_detected"}
+            return {**result, "state": "unreachable", "error": str(exc)}
+        if not isinstance(status, dict):
+            return {**result, "state": "unreachable", "error": "桥接器返回了无效的状态。"}
+
+        result["host_hash"] = str(status.get("host_hash") or "").upper()
+        if status.get("bootstrap_abi") != 1:
+            return {**result, "state": "restart_required"}
+        if status.get("state") == "failed" or status.get("host_state") == "unload_failed":
+            error = status.get("error") or status.get("lifecycle_error")
+            return {**result, "state": "failed", "error": str(error or "")}
+        if status.get("host_state") == "loaded":
+            if status.get("state") != "ready":
+                state = "starting"
+            else:
+                capabilities = status.get("capabilities")
+                frame_stream = isinstance(capabilities, dict) and capabilities.get("frame_stream")
+                state = "ready" if frame_stream else "capture_unsupported"
+        elif status.get("host_state") == "unloaded":
+            state = "bootstrap_only"
+        else:
+            state = "transition"
+        return {**result, "state": state}
+
+    def reinstall(self) -> dict:
+        """Reload the packaged host with the existing bootstrap lifecycle."""
+        with self._lock:
+            if self._client is not None or self._frame_stream is not None:
+                raise TargetRuntimeError("input_session_busy", "桥接输入会话正在使用中，请先停止任务。")
             try:
-                with (self._assets / HOST_DLL).open("rb") as host:
-                    bundled_hash = hashlib.file_digest(host, "sha256").hexdigest().upper()
-            except OSError:
-                pass
-            return {"state": "loaded", "host_hash": digest, "bundled_hash": bundled_hash}
-        if not host_state and "bootstrap_abi" not in status and status.get("state") == "ready":
-            return {"state": "legacy"}
-        return {"state": "unknown"}
+                pid, _ = self._find_bridge_target()
+            except TargetRuntimeError as exc:
+                if exc.code != "window_not_found":
+                    raise
+                raise TargetRuntimeError(exc.code, "请先启动雷索纳斯，再重装桥接器。") from exc
+            client = BridgeClient(pid)
+            try:
+                return self._connect_bridge(client, reinstall=True)
+            except TargetRuntimeError as exc:
+                if not self._missing_bridge_pipe(exc):
+                    raise
+                self._load(pid)
+                return self._connect_bridge(client, wait_for_pipe=True, reinstall=True)
+            finally:
+                client.flush_request_log()
+
+    def _connect_bridge(self, client, *, hwnd=None, wait_for_pipe=False, reinstall=False):
+        deadline = time.monotonic() + 10.0
+        host_hash = None
+        prepared = False
+        unload_pending = reinstall
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TargetRuntimeError("input_bridge_unavailable", "Bridge startup readiness deadline expired.")
+            timeout = min(2.0, remaining)
+            try:
+                status = client.request("status", timeout=timeout)["result"]
+                if status.get("bootstrap_abi") != 1:
+                    raise TargetRuntimeError("bridge_restart_required", "请重启雷索纳斯以载入支持热更新的桥接器。")
+                host_state = status.get("host_state")
+                if status["state"] == "failed" and host_state == "unloaded":
+                    raise TargetRuntimeError("bridge_failed", status["error"])
+                if host_hash is None:
+                    host_hash = stage_host(self._assets, status["cache_root"])
+                if unload_pending:
+                    if host_state == "loaded":
+                        client.request("unload_host", {"host_instance": status["host_instance"]}, timeout=timeout)
+                        unload_pending = False
+                        continue
+                    if host_state in {"loading", "draining", "unloading"}:
+                        raise TargetRuntimeError("bridge_transition", "The bridge is loading or unloading")
+                    unload_pending = False
+                if not prepared or status.get("host_instance") != client.host_instance or host_state != "loaded":
+                    prepared_host = client.request("prepare_host", {"host_hash": host_hash}, timeout=timeout)["result"]
+                    client.host_instance = prepared_host["host_instance"]
+                    if not reinstall:
+                        self._last_host = client
+                    prepared = True
+                    continue
+                if status["state"] == "failed":
+                    raise TargetRuntimeError("bridge_failed", status["error"])
+                if status["state"] != "ready":
+                    raise TargetRuntimeError("bootstrap_pending", "Unity bridge is starting up")
+                if not status["capabilities"].get("frame_stream"):
+                    raise TargetRuntimeError("bridge_capture_unsupported", "当前 Unity 配置不支持桥接截图。")
+                if reinstall:
+                    return {"state": "ready", "host_hash": status["host_hash"], "bundled_hash": host_hash}
+                args = {"hwnd": hwnd}
+                if self._position is not None:
+                    args["position"] = self._position
+                return client.request("hello", args, viewport=self._viewport, timeout=timeout)
+            except TargetRuntimeError as exc:
+                # Only explicit no-action outcomes may be retried.
+                retryable = exc.code in {"bootstrap_pending", "bridge_transition"} or (
+                    wait_for_pipe and exc.code == "input_bridge_unavailable")
+                if not retryable or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
     def _ready(self):
         root_cid = current_root_cid()
@@ -250,64 +392,19 @@ class ResonancePcInputBridgeService:
             self._identity = (pid, hwnd, 0, 0)
             log_event("input.bridge_bound", target_pid=pid, target_hwnd=hwnd, viewport=dict(self._viewport))
             update_runtime({"bridge_pid": pid, "bridge_hwnd": hwnd})
-        def hello(client, *, wait_for_pipe=False):
-            deadline = time.monotonic() + 10.0
-            host_hash = None
-            prepared = False
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TargetRuntimeError("input_bridge_unavailable", "Bridge startup readiness deadline expired.")
-                try:
-                    status = client.request("status", timeout=min(2.0, remaining))["result"]
-                    if status.get("bootstrap_abi") != 1:
-                        raise TargetRuntimeError("bridge_restart_required", "请重启雷索纳斯以载入支持热更新的桥接器。")
-                    if status["state"] == "failed" and status.get("host_state") == "unloaded":
-                        raise TargetRuntimeError("bridge_failed", status["error"])
-                    if host_hash is None:
-                        host_hash = stage_host(self._assets, status["cache_root"])
-                    if (not prepared or status.get("host_instance") != client.host_instance
-                            or status.get("host_state") != "loaded"):
-                        prepared_host = client.request(
-                            "prepare_host", {"host_hash": host_hash}, timeout=min(2.0, remaining)
-                        )["result"]
-                        client.host_instance = prepared_host["host_instance"]
-                        self._last_host = client
-                        prepared = True
-                        continue
-                    if status["state"] == "failed":
-                        raise TargetRuntimeError("bridge_failed", status["error"])
-                    if status["state"] != "ready":
-                        raise TargetRuntimeError("bootstrap_pending", "Unity bridge is starting up")
-                    caps = status["capabilities"]
-                    if not caps.get("frame_stream"):
-                        raise TargetRuntimeError("bridge_capture_unsupported", "当前 Unity 配置不支持桥接截图。")
-                    args = {"hwnd": hwnd}
-                    if self._position is not None:
-                        args["position"] = self._position
-                    return client.request("hello", args, viewport=self._viewport, timeout=min(2.0, remaining))
-                except TargetRuntimeError as exc:
-                    # Bootstrap is rejected before acquisition; unavailable means no
-                    # payload was written. Only these outcomes may be retried.
-                    retryable = exc.code in {"bootstrap_pending", "bridge_transition"} or (
-                        wait_for_pipe and exc.code == "input_bridge_unavailable")
-                    if not retryable or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.05)
-
         if self._client is None:
             self._session_root_cid = root_cid
             client = BridgeClient(pid)
             try:
                 try:
-                    reply = hello(client)
+                    reply = self._connect_bridge(client, hwnd=hwnd)
                 except TargetRuntimeError as exc:
                     if client.uncertain:
                         self._client = client
                     if exc.code != "input_bridge_unavailable":
                         raise
                     self._load(pid)
-                    reply = hello(client, wait_for_pipe=True)
+                    reply = self._connect_bridge(client, hwnd=hwnd, wait_for_pipe=True)
             finally:
                 if client.uncertain:
                     self._client = client

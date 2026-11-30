@@ -300,16 +300,32 @@ class EmbeddedGameRunner:
                 if isinstance(runtime_health, Mapping)
                 else {}
             )
-            result = {
+            return {
                 "ok": True,
                 "game_name": game_name,
                 "target": summary,
                 "capture": capture,
             }
-            input_bridge_status = getattr(target_runtime, "input_bridge_status", None)
-            if callable(input_bridge_status):
-                result["input_bridge"] = input_bridge_status(summary)
-            return result
+        finally:
+            current_plan_name.reset(token)
+
+    def input_bridge_status(self) -> Dict[str, Any]:
+        self._ensure_running_runtime()
+        token = current_plan_name.set("resonance_pc")
+        try:
+            bridge = service_registry.get_service_instance("plans/resonance_pc/resonance_pc_input_bridge")
+            return bridge.installation_status()
+        finally:
+            current_plan_name.reset(token)
+
+    def reinstall_input_bridge(self) -> Dict[str, Any]:
+        runtime = self._ensure_running_runtime()
+        if runtime.get_active_runs_snapshot():
+            raise RuntimeError("请先停止正在运行的任务，再重装桥接器。")
+        token = current_plan_name.set("resonance_pc")
+        try:
+            bridge = service_registry.get_service_instance("plans/resonance_pc/resonance_pc_input_bridge")
+            return bridge.reinstall()
         finally:
             current_plan_name.reset(token)
 
@@ -638,6 +654,8 @@ class SubprocessGameRunner:
             return max(timeout, self.startup_timeout_sec, 30.0) + 5.0
         if op == "poll_events":
             return max(float(kwargs.get("timeout_sec") or 0.0), 5.0)
+        if op == "reinstall_input_bridge":
+            return float(self.startup_timeout_sec) + 60.0
         return max(float(self.startup_timeout_sec), _SUBPROCESS_REQUEST_MIN_TIMEOUT_SEC)
 
     def _discard_process(self) -> None:
@@ -739,6 +757,12 @@ class SubprocessGameRunner:
 
     def target_status(self, *, game_name: str) -> Dict[str, Any]:
         return self._request("target_status", game_name=game_name)
+
+    def input_bridge_status(self) -> Dict[str, Any]:
+        return self._request("input_bridge_status")
+
+    def reinstall_input_bridge(self) -> Dict[str, Any]:
+        return self._request("reinstall_input_bridge")
 
     def target_snapshot(self, *, game_name: str, backend: Optional[str] = None) -> Dict[str, Any]:
         return self._request("target_snapshot", game_name=game_name, backend=backend)

@@ -105,7 +105,9 @@ class NamedPipeTransport:
             raise
         except Exception as exc:
             code = "input_result_unknown" if sent else "input_bridge_unavailable"
-            raise TargetRuntimeError(code, str(exc), {"sequence": request["sequence"]}) from exc
+            raise TargetRuntimeError(code, str(exc), {
+                "sequence": request["sequence"], "winerror": getattr(exc, "winerror", None),
+            }) from exc
         finally:
             if handle is not None:
                 handle.Close()

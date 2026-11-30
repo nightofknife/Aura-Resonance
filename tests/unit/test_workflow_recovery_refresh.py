@@ -55,7 +55,7 @@ def window(tmp_path, monkeypatch):
     widget._close_ready = True
     widget.close()
     widget.deleteLater()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
     app.processEvents()
 
 
