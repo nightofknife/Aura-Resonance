@@ -8,7 +8,7 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from packages.aura_game import EmbeddedGameRunner, SubprocessGameRunner
@@ -242,9 +242,14 @@ def test_settings_polls_bridge_while_visible_and_reports_reinstall(repository):
         runner.input_bridge_status.assert_called_once_with()
     finally:
         page.close()
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(page, QEvent.Type.DeferredDelete)
+        worker.deleteLater()
+        QCoreApplication.sendPostedEvents(worker, QEvent.Type.DeferredDelete)
 
 
-def test_main_window_sync_locks_during_work(repository):
+def test_main_window_sync_locks_during_work(repository, monkeypatch):
+    monkeypatch.setattr(ResonanceMainWindow, "_wire_bridge", lambda self: None)
     window = ResonanceMainWindow(settings=repository, initialize_on_startup=False, update_checker=lambda: "")
     try:
         received = []
@@ -264,7 +269,10 @@ def test_main_window_sync_locks_during_work(repository):
             window._sync_input_bridge_setting()
             assert window.settings_page.use_input_bridge.isEnabled()
     finally:
+        window._close_ready = True
         window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
 
 
 def test_runner_explicit_opt_in_rebuilds_only_between_tasks(repository):
