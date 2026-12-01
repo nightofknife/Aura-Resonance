@@ -16,7 +16,7 @@ from packages.aura_core.scheduler.validation import InputValidator, _MISSING
 
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions import trade_goods_investment_pc_actions as investment
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full, scripted_planner
 
 
 def business_result(mode=10, **changes):
@@ -351,7 +351,7 @@ def test_endpoint_runs_child_before_final_sale_without_arrival_water(harness, mo
     operations, route_state = harness
     route_state.update(current_fatigue=200, travel_costs=[150])
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
-                        lambda **kwargs: {"status": "ok", "route": routes()[:1]})
+                        scripted_planner(routes()[:1]))
     context, engine, state = task_engine
     install_exchange(monkeypatch, operations)
     original = engine.orchestrator.execute_task
@@ -375,7 +375,7 @@ def test_endpoint_child_failure_prevents_final_sale(harness, monkeypatch, task_e
     operations, route_state = harness
     route_state.update(current_fatigue=200, travel_costs=[150])
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
-                        lambda **kwargs: {"status": "ok", "route": routes()[:1]})
+                        scripted_planner(routes()[:1]))
     context, engine, state = task_engine
     install_exchange(monkeypatch, operations)
     state["result"] = business_result(page_state="investment_page")
@@ -386,7 +386,8 @@ def test_endpoint_child_failure_prevents_final_sale(harness, monkeypatch, task_e
     assert state["calls"][0]["inputs"] == {"mode": 10, "city_name": "海角城"}
     assert "final_sale" not in operations
     assert result["success"] is False and result["status"] == "failed"
-    assert result["final_sale"]["reason"] == "goods_investment_task_incomplete"
+    assert result["final_sale"] is None
+    assert result["execution"]["error"]["code"] == "goods_investment_task_incomplete"
 
 
 def test_child_sync_action_inherits_scoped_callback_through_real_injector(task_engine, monkeypatch):

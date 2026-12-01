@@ -12,7 +12,7 @@ from plans.resonance_pc.src.actions import trade_planner_pc_actions as actions
 from tests.contracts.test_resonance_pc_book_budget_contract import task
 from tests.freight_task_templates import render_run_params
 from tests.unit.test_resonance_pc_freight_mode_solver import assert_oracle, enumerate_oracle, product, solve, solver
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full, scripted_planner
 from tests.unit.test_resonance_pc_freight_planner_service import service, plan
 
 
@@ -213,14 +213,15 @@ def test_single_stop_cap_requires_nonnegative_integer_when_books_are_enabled(cap
 def test_execution_request_preserves_fill_waste_limit(harness, monkeypatch):
     from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
     calls = []
+    plan = scripted_planner(routes())
     def planner(**kwargs):
         calls.append(kwargs)
-        return {"status": "ok", "route": routes(), "book_budget": 1, "books_used": 1}
+        return plan(**kwargs)
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
     result = run_full(book_budget=1, book_policy="fill", book_waste_limit=200,
                       auto_sparkling_water=False)
     assert result["success"] is True
-    assert calls[0]["book_waste_limit"] == 200
+    assert len(calls) >= 2 and all(call["book_waste_limit"] == 200 for call in calls)
     assert result["book_waste_limit"] == result["input_snapshot"]["book_waste_limit"] == 200
 
 

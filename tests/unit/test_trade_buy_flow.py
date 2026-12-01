@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full, scripted_planner
 
 
 _REAL_EXECUTE_TRADE_LEG = trade._execute_trade_leg
@@ -334,8 +334,7 @@ def test_two_modes_continue_route_and_surface_purchase_warnings(
     route = routes()
     for leg in route:
         leg.update(buy_products=list(buy_rig.requested), books_used=2, bargain_to_cap=True)
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", lambda **kwargs: {
-        "status": "ok", "route": deepcopy(route), "books_used": 4})
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", scripted_planner(route))
     # Keep the real route leg and city guard; replace only their external UI actions.
     monkeypatch.setattr(trade, "_execute_trade_leg", _REAL_EXECUTE_TRADE_LEG)
     monkeypatch.setattr(trade, "_execute_city_trade_inside_current_city", _REAL_CITY_TRADE)
@@ -353,8 +352,11 @@ def test_two_modes_continue_route_and_surface_purchase_warnings(
 
     monkeypatch.setattr(trade, "resonance_pc_intercity_depart_and_wait", travel)
     result = run_full(trade_mode=mode, book_budget=4, auto_sparkling_water=False,
-                      fixed_route_city_ids=["15", "11", "15"], target_profit=1000000)
-    assert result["success"] is True and result["status"] == "completed"
+                      fixed_route_city_ids=["15", "11", "15"])
+    # Neither fake sale produced a profit. Both modes must execute the full
+    # itinerary, but only the fixed route requires a profitable final delivery.
+    assert result["status"] == ("completed" if mode == "free" else "stopped")
+    assert result["success"] is (mode == "free")
     assert result["execution"]["completed_leg_count"] == 2
     assert len([entry for entry in operations if isinstance(entry, tuple) and entry[0] == "travel"]) == 2
     assert result["final_sale"]["success"] is True
