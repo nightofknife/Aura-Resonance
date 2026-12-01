@@ -105,6 +105,29 @@ def normalize_battle_day(
     return {"jobs": jobs, "structural_types": types}
 
 
+def normalize_battle_week(
+    weekly_plan: Mapping[str, Any], *, catalog: Mapping[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Normalize all seven days. The execution catalog also checks route availability."""
+    if not isinstance(weekly_plan, Mapping):
+        raise ValueError("每周作战计划必须是对象。")
+    if "days" in weekly_plan:
+        if set(weekly_plan) - {"days", "schema_version"}:
+            raise ValueError("每周作战计划包含未知字段。")
+        version = weekly_plan.get("schema_version", 1)
+        if type(version) is not int or version != 1:
+            raise ValueError("不支持的每周作战计划版本。")
+        days = weekly_plan["days"]
+    else:
+        days = weekly_plan
+    if not isinstance(days, Mapping) or set(days) - set(WEEKDAYS):
+        raise ValueError("周计划只接受 mon 到 sun 七个星期键。")
+    return {
+        day: normalize_battle_day(days.get(day, {}), weekday=day, catalog=catalog)
+        for day in WEEKDAYS
+    }
+
+
 def resolve_battle_plan(
     jobs: list | None = None, structural_types: list | None = None,
     weekly_plan: Mapping[str, Any] | None = None, now: datetime | None = None,
@@ -119,26 +142,7 @@ def resolve_battle_plan(
     if weekly_plan is not None:
         if jobs is not None or structural_types is not None:
             raise ValueError("周计划不能与当天 jobs/structural_types 同时提交。")
-        if not isinstance(weekly_plan, Mapping):
-            raise ValueError("每周作战计划必须是对象。")
-        if "days" in weekly_plan:
-            if set(weekly_plan) - {"days", "schema_version"}:
-                raise ValueError("每周作战计划包含未知字段。")
-            version = weekly_plan.get("schema_version", 1)
-            if type(version) is not int or version != 1:
-                raise ValueError("不支持的每周作战计划版本。")
-            days = weekly_plan["days"]
-        else:
-            days = weekly_plan
-        if not isinstance(days, Mapping) or set(days) - set(WEEKDAYS):
-            raise ValueError("周计划只接受 mon 到 sun 七个星期键。")
-        # Validate the whole saved week before sending any input, including days
-        # other than today; do not silently discard invalid saved preferences.
-        normalized = {
-            key: normalize_battle_day(days.get(key, {}), weekday=key, catalog=catalog)
-            for key in WEEKDAYS
-        }
-        plan = normalized[weekday]
+        plan = normalize_battle_week(weekly_plan, catalog=catalog)[weekday]
     else:
         plan = normalize_battle_day(
             {"jobs": [] if jobs is None else jobs, "structural_types": structural_types},

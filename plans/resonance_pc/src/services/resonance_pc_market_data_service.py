@@ -32,7 +32,11 @@ from packages.resonance_shared.market_mirror import (
 )
 from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
 
-from ._buy_lot_normalization import normalize_city_product_buy_lot
+from ._buy_lot_normalization import (
+    DEFAULT_BUY_LOT_SCHEMA_VERSION,
+    normalize_city_product_buy_lot,
+    validate_buy_lot_schema,
+)
 from .market_winhttp import get_market_url
 
 
@@ -71,7 +75,7 @@ class ResonancePcMarketDataService:
     MIRROR_TIMEOUT_SECONDS = 4
     DEFAULT_DEDUPE_WINDOW_SECONDS = 300
     TRAVEL_FATIGUE_SCHEMA_VERSION = "1.0.0"
-    BUY_LOT_SCHEMA_VERSION = "1.0.0"
+    BUY_LOT_SCHEMA_VERSION = DEFAULT_BUY_LOT_SCHEMA_VERSION
     CONSTANTS_CITIES_EXPORT = "CITIES"
     CONSTANTS_FATIGUE_EXPORT = "CITY_FATIGUES"
 
@@ -720,20 +724,9 @@ class ResonancePcMarketDataService:
                 message=f"buy_lot file not found: {self.buy_lot_file}",
             )
         payload = self._read_json(self.buy_lot_file)
-        if not isinstance(payload, dict):
-            raise ResonancePcMarketDataError(
-                code="buy_lot_invalid",
-                message="buy_lot payload must be an object.",
-            )
-        schema_version = str(payload.get("schema_version") or "").strip()
-        if schema_version != self.BUY_LOT_SCHEMA_VERSION:
-            raise ResonancePcMarketDataError(
-                code="buy_lot_invalid",
-                message=(
-                    f"Unsupported buy_lot schema_version '{schema_version}', "
-                    f"expected '{self.BUY_LOT_SCHEMA_VERSION}'."
-                ),
-            )
+        schema_version = validate_buy_lot_schema(
+            payload, expected_version=self.BUY_LOT_SCHEMA_VERSION, error_factory=ResonancePcMarketDataError
+        )
         city_product_buy_lot = self._extract_city_product_buy_lot(payload)
         return {
             "schema_version": schema_version,

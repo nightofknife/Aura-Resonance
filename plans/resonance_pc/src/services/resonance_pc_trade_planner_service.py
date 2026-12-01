@@ -14,7 +14,11 @@ from packages.aura_core.api import service_info
 from packages.resonance_shared.passenger_parameters import normalize_passenger_options, resolve_flyer_target
 from packages.resonance_shared.freight_parameters import DEFAULT_NEGOTIATION_MAX_ATTEMPTS, validate_book_limit_per_stop
 
-from ._buy_lot_normalization import normalize_city_product_buy_lot
+from ._buy_lot_normalization import (
+    DEFAULT_BUY_LOT_SCHEMA_VERSION,
+    normalize_city_product_buy_lot,
+    validate_buy_lot_schema,
+)
 from ._rubbish_recycling_config import RUBBISH_RECYCLING_CONFIG_PATH, load_rubbish_recycling_cities
 from .resonance_pc_market_data_service import (
     ResonancePcMarketDataError,
@@ -48,7 +52,7 @@ class ResonancePcTradePlannerError(RuntimeError):
     deps={"resonance_pc_market_data": "resonance_pc_market_data"},
 )
 class ResonancePcTradePlannerService:
-    BUY_LOT_SCHEMA_VERSION = "1.0.0"
+    BUY_LOT_SCHEMA_VERSION = DEFAULT_BUY_LOT_SCHEMA_VERSION
     PRODUCT_UNLOCKS_SCHEMA_VERSION = "1.0.0"
     TRADE_CONSTRAINTS_SCHEMA_VERSION = "1.0.0"
     TRADE_RULES_SCHEMA_VERSION = "2.0.0"
@@ -665,20 +669,9 @@ class ResonancePcTradePlannerService:
                 message=f"buy_lot metadata file not found: {self.buy_lot_file}",
             )
         payload = json.loads(self.buy_lot_file.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
-            raise ResonancePcTradePlannerError(
-                code="buy_lot_invalid",
-                message="buy_lot payload must be an object.",
-            )
-        schema_version = str(payload.get("schema_version") or "").strip()
-        if schema_version != self.BUY_LOT_SCHEMA_VERSION:
-            raise ResonancePcTradePlannerError(
-                code="buy_lot_invalid",
-                message=(
-                    f"Unsupported buy_lot schema_version '{schema_version}', "
-                    f"expected '{self.BUY_LOT_SCHEMA_VERSION}'."
-                ),
-            )
+        schema_version = validate_buy_lot_schema(
+            payload, expected_version=self.BUY_LOT_SCHEMA_VERSION, error_factory=ResonancePcTradePlannerError
+        )
         normalized = normalize_city_product_buy_lot(
             payload.get("city_product_buy_lot"), error_factory=ResonancePcTradePlannerError
         )

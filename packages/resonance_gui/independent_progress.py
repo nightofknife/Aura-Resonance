@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import Any
 
-from .config_repository import PC_TRADE_CITY_OPTIONS
 from .logic import expected_profit_per_fatigue, market_fallback_notice
+from .trade_catalog import PC_TRADE_CITY_NAMES
 
 
 def _map(value: Any) -> Mapping:
@@ -88,7 +88,7 @@ def _trade(p: Mapping, inputs: Mapping, state: str) -> dict:
     plan = summary if summary and state == "running" else p
     city = _map(p.get("initial_city"))
     city_key = city.get("city_name") or p.get("current_city") or city.get("city_id") or inputs.get("start_city_id")
-    city_name = dict(PC_TRADE_CITY_OPTIONS).get(city_key, city_key)
+    city_name = PC_TRADE_CITY_NAMES.get(city_key, city_key)
     mode = p.get("trade_mode") or inputs.get("trade_mode")
     basis = [("试算起点", city_name), ("线路模式", {"fixed": "固定线路", "free": "不定线路"}.get(mode))]
     rows = []

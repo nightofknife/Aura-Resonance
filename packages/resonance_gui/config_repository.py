@@ -21,6 +21,7 @@ from .logic import (
 from .black_moon_catalog import normalize_black_moon_settings
 from .affix_catalog import normalize_affix_inputs
 from .battle_plan import default_battle_editor_inputs, normalize_battle_editor_inputs
+from .trade_catalog import PC_TRADE_CITY_OPTIONS
 from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SETTINGS, normalize_passenger_settings
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
@@ -29,29 +30,6 @@ from packages.resonance_shared.freight_parameters import (
 from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
 
 
-PC_TRADE_CITY_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("1", "修格里城"),
-    ("2", "铁盟哨站"),
-    ("3", "七号自由港"),
-    ("4", "澄明数据中心"),
-    ("5", "阿妮塔战备工厂"),
-    ("6", "阿妮塔能源研究所"),
-    ("7", "荒原站"),
-    ("8", "曼德矿场"),
-    ("9", "淘金乐园"),
-    ("10", "阿妮塔发射中心"),
-    ("11", "海角城"),
-    ("12", "云岫桥基地"),
-    ("13", "汇流塔"),
-    ("14", "远星大桥"),
-    ("15", "岚心城"),
-    ("16", "栖羽站"),
-    ("17", "塔图站"),
-    ("18", "黑月游乐城"),
-    ("19", "贡露城"),
-    ("20", "维蒂林场"),
-    ("21", "武林源"),
-)
 ALL_PC_TRADE_CITY_IDS = [city_id for city_id, _name in PC_TRADE_CITY_OPTIONS]
 DEFAULT_PC_TRADE_CITY_IDS = [
     city_id for city_id in ALL_PC_TRADE_CITY_IDS if city_id != "21"

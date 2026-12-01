@@ -47,7 +47,6 @@ from PySide6.QtWidgets import (
 from ..config_repository import (
     DEFAULT_PC_TRADE_CITY_IDS,
     MAX_BOOK_LIMIT_PER_STOP,
-    PC_TRADE_CITY_OPTIONS,
     TRADE_PREVIEW_INPUT_KEYS,
     TRADE_PREVIEW_REQUEST_KEYS,
     ResonanceConfigRepository,
@@ -90,7 +89,9 @@ from packages.resonance_shared.freight_parameters import (
 )
 from packages.resonance_shared.market_proxy import normalize_market_proxy
 from ..run_failure import present_run_failure
-from ..trade_catalog import TradeProductGroup, load_trade_product_groups, trade_product_ids
+from ..trade_catalog import (
+    PC_TRADE_CITY_NAMES, PC_TRADE_CITY_OPTIONS, TradeProductGroup, load_trade_product_groups, trade_product_ids,
+)
 from ..black_moon_catalog import BlackMoonCatalogError, load_black_moon_catalog, normalize_black_moon_settings
 from .freight_passenger_panel import FreightPassengerPanel
 from .black_moon_purchase_dialog import BlackMoonPurchaseDialog
@@ -152,7 +153,7 @@ class CityPrestigeDialog(QDialog):
             row = index % rows_per_column
             column = section * 2
             label = QLabel(city_name, self)
-            parent_name = dict(PC_TRADE_CITY_OPTIONS).get(parent_cities.get(city_id))
+            parent_name = PC_TRADE_CITY_NAMES.get(parent_cities.get(city_id))
             if parent_name:
                 label.setToolTip(f"声望按{parent_name}计算；此处自定义声望会归一到该父城。实际税率覆盖仍按本城独立生效。")
             elif city_id in ("18", "12"):
@@ -1056,10 +1057,9 @@ class TradePage(QWidget):
         return panel
 
     def add_route_city(self, city_id: str) -> None:
-        names = dict(PC_TRADE_CITY_OPTIONS)
-        if city_id not in names:
+        if city_id not in PC_TRADE_CITY_NAMES:
             raise ValueError("未知线路城市")
-        item = QListWidgetItem(names[city_id])
+        item = QListWidgetItem(PC_TRADE_CITY_NAMES[city_id])
         item.setData(Qt.ItemDataRole.UserRole, city_id)
         self.fixed_route.addItem(item)
 
@@ -1564,8 +1564,7 @@ class TradePage(QWidget):
         grid = QGridLayout(content)
         grid.addWidget(QLabel("参与规划", content), 0, 0)
         grid.addWidget(QLabel("最低到达次数", content), 0, 1)
-        known_cities = dict(PC_TRADE_CITY_OPTIONS)
-        options = known_cities.copy()
+        options = dict(PC_TRADE_CITY_NAMES)
         # An older draft may reference a city that is no longer available.
         for city in self._required_arrivals:
             options.setdefault(city, f"城市 {city}（已移除）")
@@ -1573,7 +1572,7 @@ class TradePage(QWidget):
         for row, (city, name) in enumerate(options.items(), 1):
             selected = QCheckBox(name, content)
             selected.setChecked(city in self._available_city_ids)
-            selected.setEnabled(city in known_cities)
+            selected.setEnabled(city in PC_TRADE_CITY_NAMES)
             selected.setAccessibleName(f"{name}参与规划")
             field = QSpinBox(content)
             field.setRange(0, 2147483647)
@@ -1595,7 +1594,7 @@ class TradePage(QWidget):
         layout.addWidget(scroll, 1)
 
         def select_all(checked: bool) -> None:
-            for city in known_cities:
+            for city in PC_TRADE_CITY_NAMES:
                 fields[city][0].setChecked(checked)
 
         actions = QHBoxLayout()
@@ -1626,7 +1625,7 @@ class TradePage(QWidget):
             for city, (selected, field, join, clear) in fields.items():
                 count += int(selected.isChecked())
                 conflict = not selected.isChecked() and field.value() > 0
-                join.setVisible(conflict and city in known_cities)
+                join.setVisible(conflict and city in PC_TRADE_CITY_NAMES)
                 clear.setVisible(conflict)
                 if conflict:
                     conflicts.append(options[city])
@@ -1654,8 +1653,7 @@ class TradePage(QWidget):
         dialog.deleteLater()
 
     def _arrival_conflict_names(self) -> list[str]:
-        names = dict(PC_TRADE_CITY_OPTIONS)
-        return [names.get(city, str(city)) for city, count in self._required_arrivals.items()
+        return [PC_TRADE_CITY_NAMES.get(city, str(city)) for city, count in self._required_arrivals.items()
                 if count > 0 and city not in self._available_city_ids]
 
     def _arrival_constraint_error(self) -> str:
@@ -1757,15 +1755,15 @@ class TradePage(QWidget):
         if self.start_city is None:
             return
         current_city_id = str(self.start_city.currentData() or "")
-        selected = set(dict(PC_TRADE_CITY_OPTIONS)) if self.trade_mode() == "fixed" else set(self.selected_city_ids())
+        selected = set(PC_TRADE_CITY_NAMES) if self.trade_mode() == "fixed" else set(self.selected_city_ids())
         self.start_city.blockSignals(True)
         self.start_city.clear()
         self.start_city.addItem("请选择起始城市", "")
         for city_id, city_name in PC_TRADE_CITY_OPTIONS:
             if city_id in selected:
                 self.start_city.addItem(city_name, city_id)
-        if current_city_id and current_city_id not in selected and current_city_id in dict(PC_TRADE_CITY_OPTIONS):
-            self.start_city.addItem(f"{dict(PC_TRADE_CITY_OPTIONS)[current_city_id]}（未参与规划）", current_city_id)
+        if current_city_id and current_city_id not in selected and current_city_id in PC_TRADE_CITY_NAMES:
+            self.start_city.addItem(f"{PC_TRADE_CITY_NAMES[current_city_id]}（未参与规划）", current_city_id)
         index = self.start_city.findData(current_city_id)
         self.start_city.setCurrentIndex(max(index, 0))
         self.start_city.blockSignals(False)
@@ -1846,17 +1844,17 @@ class TradePage(QWidget):
         raw_city_ids = values.get("available_city_ids")
         self._available_city_ids = set(DEFAULT_PC_TRADE_CITY_IDS) if raw_city_ids is None else {
             str(city) for city in raw_city_ids
-        } & dict(PC_TRADE_CITY_OPTIONS).keys()
+        } & PC_TRADE_CITY_NAMES.keys()
         self._sync_start_city_options()
         if self.start_city is not None:
             restored_start = str(values.get("start_city_id") or "")
-            if restored_start and self.start_city.findData(restored_start) < 0 and restored_start in dict(PC_TRADE_CITY_OPTIONS):
-                self.start_city.addItem(f"{dict(PC_TRADE_CITY_OPTIONS)[restored_start]}（未参与规划）", restored_start)
+            if restored_start and self.start_city.findData(restored_start) < 0 and restored_start in PC_TRADE_CITY_NAMES:
+                self.start_city.addItem(f"{PC_TRADE_CITY_NAMES[restored_start]}（未参与规划）", restored_start)
             start_city_index = self.start_city.findData(restored_start)
             self.start_city.setCurrentIndex(max(start_city_index, 0))
         required_end_city_ids = values.get("required_end_city_ids")
         self._automatic_end = required_end_city_ids is None
-        self._end_city_ids = {str(city) for city in required_end_city_ids or []} & dict(PC_TRADE_CITY_OPTIONS).keys()
+        self._end_city_ids = {str(city) for city in required_end_city_ids or []} & PC_TRADE_CITY_NAMES.keys()
         prestige = values.get("city_prestige") if isinstance(values.get("city_prestige"), Mapping) else {}
         self._city_tax_rates_bps = validate_city_tax_rates_bps(values.get("city_tax_rates_bps", {}))
         self._city_prestige_default = max(1, min(int(prestige.get("default", 20)), 20))
