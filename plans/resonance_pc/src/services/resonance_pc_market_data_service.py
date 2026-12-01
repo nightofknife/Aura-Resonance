@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 
 from packages.aura_core.api import service_info
 from packages.aura_core.observability.logging.core_logger import logger
+from packages.aura_core.observability.logging.log_session import _FileLock
 from packages.resonance_shared.market_mirror import (
     MARKET_UPSTREAM,
     MAX_MARKET_BYTES,
@@ -30,7 +31,11 @@ from packages.resonance_shared.market_mirror import (
     fetch_market_mirror,
     mirror_config_path,
 )
-from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
+from packages.resonance_shared.market_proxy import (
+    normalize_market_proxy,
+    validate_market_refresh_interval_minutes,
+    validate_market_source,
+)
 
 from ._buy_lot_normalization import (
     DEFAULT_BUY_LOT_SCHEMA_VERSION,
@@ -142,10 +147,14 @@ class ResonancePcMarketDataService:
         market_source_mode: str = "automatic",
         market_proxy_mode: str = "automatic",
         market_proxy_port: int | None = None,
+        market_refresh_interval_minutes: int | None = None,
     ) -> Dict[str, Any]:
         validate_market_source(market_source_mode)
         proxy = normalize_market_proxy(market_proxy_mode, market_proxy_port)
         proxy_port = proxy["market_proxy_port"] if market_proxy_mode == "manual" else None
+        request_route = {"source_mode": market_source_mode, "proxy_port": proxy_port}
+        if market_refresh_interval_minutes is not None:
+            validate_market_refresh_interval_minutes(market_refresh_interval_minutes)
         started = time.monotonic()
         logger.info(
             "[MarketRefresh] start force=%s mode=%s proxy_mode=%s "
@@ -156,7 +165,19 @@ class ResonancePcMarketDataService:
             self.latest_file.is_file(),
             self.latest_file,
         )
+        # Preview and live freight can run in separate processes sharing the same files.
+        refresh_lock = _FileLock(self.cache_root.resolve() / ".refresh.lock")
         try:
+            if not refresh_lock.acquire_bounded(self.timeout_seconds + self.MIRROR_TIMEOUT_SECONDS + 5):
+                raise ResonancePcMarketDataError("market_refresh_busy", "等待其他任务更新商品行情超时。")
+            if market_refresh_interval_minutes is not None and not force:
+                cached = self._fresh_cached_snapshot(market_refresh_interval_minutes, request_route)
+                if cached is not None:
+                    logger.info(
+                        "[MarketRefresh] fresh_cache snapshot_id=%s checked_at=%s interval_minutes=%s",
+                        cached["snapshot_id"], cached["market_checked_at"], market_refresh_interval_minutes,
+                    )
+                    return cached
             raw, mirror_time, source = self._fetch_remote_prices(market_source_mode, proxy_port)
             logger.info(
                 "[MarketRefresh] remote_payload_ready source=%s product_count=%s elapsed_ms=%s",
@@ -170,9 +191,12 @@ class ResonancePcMarketDataService:
             normalized = self.normalize(raw, buy_lot_payload=buy_lot_payload)
             if mirror_time is not None:
                 normalized.update(source="market_mirror", fetched_at=mirror_time, market_source="mirror")
+            # Mirror timestamps describe the upstream data. The reuse interval starts at our fetch.
+            normalized["market_checked_at"] = self._utc_now_iso()
+            normalized["market_request_route"] = request_route
             persisted = self.persist(normalized, force=bool(force))
             result = copy.deepcopy(persisted)
-            result.update(stale=False, market_source=source)
+            result.update(stale=False, market_source=source, market_refreshed=True)
             logger.info(
                 "[MarketRefresh] success snapshot_id=%s fetched_at=%s city_count=%s "
                 "product_count=%s elapsed_ms=%s",
@@ -225,6 +249,7 @@ class ResonancePcMarketDataService:
 
             result = copy.deepcopy(latest)
             result["stale"] = True
+            result["market_refreshed"] = False
             result["stale_reason"] = str(exc)
             logger.warning(
                 "[MarketRefresh] fallback_success snapshot_id=%s fetched_at=%s stale_reason=%s "
@@ -235,6 +260,30 @@ class ResonancePcMarketDataService:
                 round((time.monotonic() - started) * 1000, 1),
             )
             return result
+        finally:
+            refresh_lock.close()
+
+    def _fresh_cached_snapshot(self, interval_minutes: int, request_route: dict[str, Any]) -> Dict[str, Any] | None:
+        try:
+            snapshot = self.load_latest()
+            # Existing snapshots predate the local check timestamp. Their source timestamp is conservative.
+            checked_at = snapshot.get("market_checked_at") or snapshot.get("fetched_at")
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(checked_at)).total_seconds()
+        except (ResonancePcMarketDataError, OSError, TypeError, ValueError):
+            return None
+        if not 0 <= age < interval_minutes * 60 or not snapshot.get("snapshot_id") or not snapshot.get("products"):
+            return None
+        # Old caches do not record the network route. Only reuse them under automatic settings.
+        cached_route = snapshot.get("market_request_route") or {"source_mode": "automatic", "proxy_port": None}
+        providers = {
+            "automatic": (self.api_url, "market_mirror"),
+            "columba": (self.api_url,),
+            "mirror": ("market_mirror",),
+        }
+        if cached_route != request_route or snapshot.get("source") not in providers[request_route["source_mode"]]:
+            return None
+        snapshot.update(market_checked_at=checked_at, market_source="fresh_cache", market_refreshed=False, stale=False)
+        return snapshot
 
     def _fetch_remote_prices(self, mode: str, proxy_port: int | None) -> tuple[dict, str | None, str]:
         config = mirror_config_path() if mode != "columba" else None
@@ -1035,11 +1084,16 @@ class ResonancePcMarketDataService:
                     existing = self._load_snapshot_by_id(existing_id)
                     if existing is None:
                         continue
-                    if existing.get("market_source") != snapshot.get("market_source"):
+                    if (existing.get("source"), existing.get("market_source")) != (
+                        snapshot.get("source"), snapshot.get("market_source"),
+                    ):
                         continue
                     if snapshot.get("market_source") == "mirror" and existing.get("fetched_at") != snapshot["fetched_at"]:
                         continue
                     deduped = copy.deepcopy(existing)
+                    deduped["market_checked_at"] = snapshot.get("market_checked_at") or snapshot.get("fetched_at")
+                    deduped["market_request_route"] = snapshot.get("market_request_route")
+                    self._write_latest(deduped)
                     deduped["deduped"] = True
                     return deduped
 
@@ -1066,19 +1120,21 @@ class ResonancePcMarketDataService:
                 merged_index.append(existing)
 
             self._write_json(self.index_file, merged_index)
-            self._write_json(
-                self.latest_file,
-                {
-                    "snapshot_id": snapshot_id,
-                    "fetched_at": snapshot_to_save.get("fetched_at"),
-                    "raw_payload_hash": payload_hash,
-                    "product_count": index_entry["product_count"],
-                    "city_count": index_entry["city_count"],
-                },
-            )
+            self._write_latest(snapshot_to_save)
 
             snapshot_to_save["deduped"] = False
             return snapshot_to_save
+
+    def _write_latest(self, snapshot: Dict[str, Any]) -> None:
+        self._write_json(self.latest_file, {
+            "snapshot_id": snapshot["snapshot_id"],
+            "fetched_at": snapshot.get("fetched_at"),
+            "market_checked_at": snapshot.get("market_checked_at") or snapshot.get("fetched_at"),
+            "market_request_route": snapshot.get("market_request_route"),
+            "raw_payload_hash": snapshot.get("raw_payload_hash"),
+            "product_count": len(snapshot.get("products") or {}),
+            "city_count": len(snapshot.get("cities") or {}),
+        })
 
     def load_latest(self) -> Dict[str, Any]:
         with self._lock:
@@ -1087,6 +1143,10 @@ class ResonancePcMarketDataService:
             if snapshot_id:
                 latest_snapshot = self._load_snapshot_by_id(snapshot_id)
                 if latest_snapshot is not None:
+                    if latest_ptr.get("market_checked_at"):
+                        latest_snapshot["market_checked_at"] = latest_ptr["market_checked_at"]
+                    if "market_request_route" in latest_ptr:
+                        latest_snapshot["market_request_route"] = latest_ptr["market_request_route"]
                     return latest_snapshot
 
             index_entries = self._load_index_entries()

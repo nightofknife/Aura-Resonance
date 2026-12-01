@@ -1743,14 +1743,13 @@ class WorkflowPage(QWidget):
             "no_plan",
             "no_positive_profit_route",
         }
-        fallback_market = self._freight_progress.market_source == "fallback_cache"
-        self.runtime_plan_badge.setText(
-            "方案已采用 · 缓存行情"
-            if plan_ready and fallback_market
-            else "方案已采用"
-            if plan_ready
-            else "无可执行方案"
-        )
+        market_source = self._freight_progress.market_source
+        fallback_market = market_source == "fallback_cache"
+        adopted_text = {
+            "fallback_cache": "方案已采用 · 缓存行情",
+            "fresh_cache": "方案已采用 · 间隔内行情",
+        }.get(market_source, "方案已采用")
+        self.runtime_plan_badge.setText(adopted_text if plan_ready else "无可执行方案")
         badge_state = (
             "running" if plan_ready and fallback_market else "completed" if plan_ready else "failed"
         )

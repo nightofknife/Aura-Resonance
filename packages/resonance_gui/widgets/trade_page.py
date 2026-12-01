@@ -67,6 +67,7 @@ from ..logic import (
     freight_rubbish_recycling_text,
     extract_freight_passenger_cleanup_evidence,
     market_fallback_notice,
+    market_price_status_text,
     validate_allow_stale_market,
     TradeProgressState,
     expected_profit_per_fatigue,
@@ -856,7 +857,14 @@ class TradePage(QWidget):
         self.market_source_mode.setToolTip(
             "自动优先使用科伦巴，失败时尝试蜜瓜转接。两个固定选项只访问所选来源，均遵循连接方式设置。"
         )
-        parameter_row(layout, "行情来源", self.market_source_mode)
+        self.market_refresh_interval_minutes = self._spin(1, 2_147_483_647)
+        self.market_refresh_interval_minutes.setSuffix(" 分钟")
+        self.market_refresh_interval_minutes.setKeyboardTracking(False)
+        self.market_refresh_interval_minutes.setToolTip(
+            "货运和试算共用。需要商品价格时，间隔内复用上次成功获取的价格，到期后重新拉取。"
+        )
+        parameter_fields(layout, ("行情来源", self.market_source_mode),
+                         ("商品价格刷新间隔", self.market_refresh_interval_minutes))
         self.market_proxy_mode = QComboBox(content)
         self.market_proxy_mode.addItem("自动连接", "automatic")
         self.market_proxy_mode.addItem("手动代理", "manual")
@@ -1156,6 +1164,7 @@ class TradePage(QWidget):
         for widget in (self.auto_sparkling_water, self.auto_bento, self.use_fatigue_medicine):
             widget.toggled.connect(self._sync_parameter_controls)
         self.market_source_mode.currentIndexChanged.connect(self._save_market_proxy)
+        self.market_refresh_interval_minutes.valueChanged.connect(self._save_market_proxy)
         self.market_proxy_mode.currentIndexChanged.connect(self._save_market_proxy)
         self.market_proxy_port.textChanged.connect(self._save_market_proxy)
 
@@ -1163,9 +1172,12 @@ class TradePage(QWidget):
         values = self._settings.load_market_proxy()
         mode = values["market_proxy_mode"]
         port = values["market_proxy_port"]
-        with (QSignalBlocker(self.market_source_mode), QSignalBlocker(self.market_proxy_mode),
-              QSignalBlocker(self.market_proxy_port)):
+        with (QSignalBlocker(self.market_source_mode), QSignalBlocker(self.market_refresh_interval_minutes),
+              QSignalBlocker(self.market_proxy_mode), QSignalBlocker(self.market_proxy_port)):
             self.market_source_mode.setCurrentIndex(self.market_source_mode.findData(values["market_source_mode"]))
+            self.market_refresh_interval_minutes.setValue(
+                min(values["market_refresh_interval_minutes"], self.market_refresh_interval_minutes.maximum())
+            )
             self.market_proxy_mode.setCurrentIndex(self.market_proxy_mode.findData(mode))
             self.market_proxy_port.setText(str(port) if port is not None else "")
         self._sync_market_proxy_controls()
@@ -1173,6 +1185,7 @@ class TradePage(QWidget):
 
     def _sync_market_proxy_controls(self) -> None:
         self.market_source_mode.setEnabled(not self._busy)
+        self.market_refresh_interval_minutes.setEnabled(not self._busy)
         self.market_proxy_mode.setEnabled(not self._busy)
         self.market_proxy_port.setEnabled(not self._busy and self.market_proxy_mode.currentData() == "manual")
 
@@ -1181,6 +1194,7 @@ class TradePage(QWidget):
         port = int(text) if text.isdecimal() else 0
         values = {
             "market_source_mode": self.market_source_mode.currentData(),
+            "market_refresh_interval_minutes": self.market_refresh_interval_minutes.value(),
             "market_proxy_mode": self.market_proxy_mode.currentData(),
             "market_proxy_port": port if 1 <= port <= 65535 else None,
         }
@@ -1198,7 +1212,7 @@ class TradePage(QWidget):
     def _market_proxy_request(self) -> dict[str, Any]:
         values = self._settings.load_market_proxy()
         proxy = normalize_market_proxy(values["market_proxy_mode"], values["market_proxy_port"])
-        return {**proxy, "market_source_mode": values["market_source_mode"]}
+        return {**values, **proxy}
 
     def _on_recovery_threshold_changed(self, *_args: object) -> None:
         if self._restoring or not self._form_ready:
@@ -1483,7 +1497,7 @@ class TradePage(QWidget):
         if self.preview_mode:
             self.preview_button = QPushButton("计算方案", band)
             self.preview_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
-            self.preview_button.setToolTip("更新市场行情并从所选起始城市计算方案；不会操作游戏")
+            self.preview_button.setToolTip("按刷新间隔获取商品价格，再从所选起始城市计算方案。试算只生成路线预览。")
             self.preview_button.clicked.connect(self._request_preview)
             layout.addWidget(self.preview_button)
         else:
@@ -2448,13 +2462,7 @@ class TradePage(QWidget):
         no_plan_detail = (RUBBISH_RECYCLING_UNREACHABLE_MESSAGE
                           if summary.get("planning_status") == RUBBISH_RECYCLING_UNREACHABLE
                           else str(summary.get("reason") or "当前规划参数下无可执行路线"))
-        self.stage_detail.setText(
-            no_plan_detail if no_plan
-            else "行情更新失败，已使用本地市场快照"
-            if summary.get("market_source") == "fallback_cache"
-            else "本方案使用蜜瓜转接行情" if summary.get("market_source") in {"mirror", "mirror_fallback"}
-            else "行情已更新，本方案使用最新快照"
-        )
+        self.stage_detail.setText(no_plan_detail if no_plan else market_price_status_text(summary.get("market_source")))
         if summary.get("snapshot_id"):
             self.snapshot_value.setText(str(summary["snapshot_id"]))
         if summary.get("initial_city"):
@@ -2892,11 +2900,10 @@ class TradePage(QWidget):
         if progress.stage == "trade_goods_investment":
             return trade_goods_investment_detail(progress.last_data, progress.state)
         if progress.stage == "market":
-            source = str(progress.last_data.get("source") or "")
             if progress.state == "started":
-                return "正在刷新市场行情"
+                return "正在获取商品价格"
             if progress.state == "completed":
-                return "刷新失败，使用本地快照" if source == "fallback_cache" else "市场行情已更新"
+                return market_price_status_text(progress.last_data.get("source"))
         if progress.from_city or progress.to_city:
             leg = ""
             if progress.leg_index is not None and progress.leg_count:

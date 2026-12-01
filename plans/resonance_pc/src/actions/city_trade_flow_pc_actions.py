@@ -70,6 +70,7 @@ from ._freight_recovery_policy import (
 from ._freight_threshold_recovery import FreightRecoverySession
 from ._freight_fatigue_medicine import consume_fatigue_medicine
 from packages.resonance_shared.freight_parameters import normalize_fatigue_medicine_limits
+from packages.resonance_shared.market_proxy import DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES
 from ._fatigue_observation import fatigue_window_key
 from ._player_data_persistence import load_pc_user_info
 from ._trade_buy_selection import (
@@ -3298,18 +3299,18 @@ async def _preview_trade_plan_from_start_city(
             "market",
             "started",
             current_city=normalized_start_city_id,
-            data={"source": "refresh"},
         )
     _check_trade_cancelled()
     market = await tracked_to_thread(
         resonance_pc_market_refresh,
-        force=True,
+        force=False,
         resonance_pc_market_data=resonance_pc_market_data,
-        **(market_options or {}),
+        **(market_options or {"market_refresh_interval_minutes": DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES}),
     )
     snapshot_id = str(market.get("snapshot_id") or "")
     stale = bool(market.get("stale"))
     market_source = "fallback_cache" if stale else market.get("market_source", "refresh")
+    market_refreshed = market.get("market_refreshed", not stale)
     cities = market.get("cities") if isinstance(market.get("cities"), dict) else {}
     city_payload = cities.get(normalized_start_city_id)
     start_city_name = (
@@ -3323,8 +3324,12 @@ async def _preview_trade_plan_from_start_city(
             "completed",
             current_city=start_city_name,
             snapshot_id=snapshot_id,
-            data={"source": market_source, "stale_reason": market.get("stale_reason"),
-                  "fetched_at": market.get("fetched_at")},
+            data={
+                "source": market_source,
+                "market_refreshed": market_refreshed,
+                "stale_reason": market.get("stale_reason"),
+                "fetched_at": market.get("fetched_at"),
+            },
         )
         await reporter.emit(
             "planning",
@@ -3376,7 +3381,7 @@ async def _preview_trade_plan_from_start_city(
             "success": plan["planning_status"] == "ok" and bool(route),
             "status": "planned" if plan["planning_status"] == "ok" and route else "stopped",
             "preview": True,
-            "market_refreshed": not stale,
+            "market_refreshed": market_refreshed,
             "market_source": market_source,
             "market_stale_reason": market.get("stale_reason"),
             "market_fetched_at": market.get("fetched_at"),
@@ -3439,9 +3444,12 @@ async def resonance_pc_preview_trade_plan_flow(
     market_source_mode: str = "automatic",
     require_rubbish_recycling: bool = False,
     negotiation_max_attempts: int = 5,
+    market_refresh_interval_minutes: int = DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
 ) -> Dict[str, Any]:
     del event_bus, context
-    market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
+    market_options = _market_request_options(
+        market_proxy_mode, market_proxy_port, market_source_mode, market_refresh_interval_minutes,
+    )
     return await _preview_trade_plan_from_start_city(
         start_city_id=start_city_id,
         fatigue_budget=fatigue_budget,
@@ -3607,9 +3615,12 @@ async def resonance_pc_auto_cycle_trade_flow(
     market_source_mode: str = "automatic",
     require_rubbish_recycling: bool = False,
     interaction: Any = None,
+    market_refresh_interval_minutes: int = DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
 ) -> Dict[str, Any]:
     del event_bus
-    market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
+    market_options = _market_request_options(
+        market_proxy_mode, market_proxy_port, market_source_mode, market_refresh_interval_minutes,
+    )
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
     request = normalize_planning_inputs(locals())
@@ -3760,7 +3771,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     _check_trade_cancelled()
     refresh = await tracked_to_thread(
         resonance_pc_market_refresh,
-        force=True,
+        force=False,
         resonance_pc_market_data=resonance_pc_market_data,
         **market_options,
     )
@@ -3768,7 +3779,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     blocked_market = stale and not allow_stale_market
     market_metadata = {
         "market_source": "fallback_cache" if stale else refresh.get("market_source", "refresh"),
-        "market_refreshed": not stale,
+        "market_refreshed": refresh.get("market_refreshed", not stale),
         "market_stale_reason": refresh.get("stale_reason"),
         "market_fetched_at": refresh.get("fetched_at"),
         "market_fallback_blocked": blocked_market,
@@ -3776,6 +3787,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     market_message = (
         "行情更新失败，未允许使用历史行情，货运已停止。" if blocked_market else
         "行情更新失败，已按设置使用历史行情继续货运，成交价格与预计收益可能不准确。" if stale else
+        "已复用刷新间隔内的商品价格。" if market_metadata["market_source"] == "fresh_cache" else
         "行情刷新完成。"
     )
     if reporter is not None:
@@ -3785,6 +3797,7 @@ async def resonance_pc_auto_cycle_trade_flow(
             current_city=str(current.get("city_name") or ""),
             snapshot_id=str(refresh.get("snapshot_id") or ""),
             data={"source": market_metadata["market_source"],
+                  "market_refreshed": market_metadata["market_refreshed"],
                   "stale_reason": market_metadata["market_stale_reason"],
                   "fetched_at": market_metadata["market_fetched_at"],
                   "market_fallback_blocked": blocked_market, "message": market_message},

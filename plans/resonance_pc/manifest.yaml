@@ -1331,6 +1331,10 @@ exports:
       type: Any
       required: false
       default: 5
+    - name: market_refresh_interval_minutes
+      type: Any
+      required: false
+      default: 10
   - name: resonance_pc.auto_cycle_trade_flow
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_auto_cycle_trade_flow
@@ -1570,6 +1574,10 @@ exports:
       type: Any
       required: false
       default: false
+    - name: market_refresh_interval_minutes
+      type: Any
+      required: false
+      default: 10
   - name: resonance_pc.finish_auto_cycle_trade
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_finish_auto_cycle_trade
@@ -2419,6 +2427,10 @@ exports:
       type: Any
       required: false
       default: automatic
+    - name: market_refresh_interval_minutes
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.market_sync_web_constants
     module: plans.resonance_pc.src.actions.market_data_pc_actions
     function: resonance_pc_market_sync_web_constants

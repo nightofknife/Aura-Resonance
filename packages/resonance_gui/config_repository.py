@@ -27,7 +27,12 @@ from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     validate_book_limit_per_stop,
 )
-from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
+from packages.resonance_shared.market_proxy import (
+    DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
+    normalize_market_proxy,
+    validate_market_refresh_interval_minutes,
+    validate_market_source,
+)
 
 
 ALL_PC_TRADE_CITY_IDS = [city_id for city_id, _name in PC_TRADE_CITY_OPTIONS]
@@ -152,6 +157,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
 TRADE_PREVIEW_REQUEST_KEYS = (
     *TRADE_PREVIEW_INPUT_KEYS,
     "market_proxy_mode", "market_proxy_port", "market_source_mode",
+    "market_refresh_interval_minutes",
 )
 
 
@@ -329,12 +335,21 @@ class ResonanceConfigRepository:
                         values.get("market_proxy_port"),
                         allow_incomplete=True,
                     )
-                    return {**proxy, "market_source_mode": validate_market_source(
-                        values.get("market_source_mode", "automatic"),
-                    )}
+                    source = validate_market_source(values.get("market_source_mode", "automatic"))
+                    try:
+                        interval = validate_market_refresh_interval_minutes(
+                            values.get("market_refresh_interval_minutes", DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES)
+                        )
+                    except ValueError:
+                        interval = DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES
+                    return {**proxy, "market_source_mode": source, "market_refresh_interval_minutes": interval}
             except (TypeError, ValueError):
                 pass
-        return {**normalize_market_proxy("automatic", None), "market_source_mode": "automatic"}
+        return {
+            **normalize_market_proxy("automatic", None),
+            "market_source_mode": "automatic",
+            "market_refresh_interval_minutes": DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
+        }
 
     def save_market_proxy(self, values: Mapping[str, Any]) -> None:
         normalized = normalize_market_proxy(
@@ -343,6 +358,11 @@ class ResonanceConfigRepository:
             allow_incomplete=True,
         )
         normalized["market_source_mode"] = validate_market_source(values.get("market_source_mode", "automatic"))
+        normalized["market_refresh_interval_minutes"] = (
+            validate_market_refresh_interval_minutes(values["market_refresh_interval_minutes"])
+            if "market_refresh_interval_minutes" in values
+            else self.load_market_proxy()["market_refresh_interval_minutes"]
+        )
         self._save_freight_inputs_json(MARKET_PROXY_KEY, normalized)
 
     def load_trade_preview_inputs(self) -> dict[str, Any]:

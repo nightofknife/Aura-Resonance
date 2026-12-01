@@ -13,7 +13,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 from packages.resonance_shared.freight_parameters import effective_freight_inputs
-from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
+from packages.resonance_shared.market_proxy import (
+    normalize_market_proxy,
+    validate_market_refresh_interval_minutes,
+    validate_market_source,
+)
 from packages.resonance_shared.passenger_parameters import normalize_passenger_settings
 
 PC_GAME_NAME = "resonance_pc"
@@ -1331,6 +1335,16 @@ def freight_rubbish_recycling_text(summary: Mapping[str, Any]) -> str:
     return f"垃圾回收 · {label}（{city}）"
 
 
+def market_price_status_text(source: object) -> str:
+    return {
+        "refresh": "商品价格已更新",
+        "fresh_cache": "已复用刷新间隔内的商品价格",
+        "fallback_cache": "行情刷新失败，已使用历史快照",
+        "mirror": "已使用蜜瓜转接行情",
+        "mirror_fallback": "已使用蜜瓜转接行情",
+    }.get(str(source or ""), "商品价格已就绪")
+
+
 def market_fallback_notice(values: Mapping[str, Any]) -> str:
     source = values.get("market_source")
     if source in {"mirror", "mirror_fallback"}:
@@ -1412,6 +1426,10 @@ def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, A
         normalized["allow_stale_market"] = validate_allow_stale_market(normalized["allow_stale_market"])
     if "market_source_mode" in normalized:
         normalized["market_source_mode"] = validate_market_source(normalized["market_source_mode"])
+    if "market_refresh_interval_minutes" in normalized:
+        normalized["market_refresh_interval_minutes"] = validate_market_refresh_interval_minutes(
+            normalized["market_refresh_interval_minutes"]
+        )
     if "market_proxy_mode" in normalized or "market_proxy_port" in normalized:
         normalized.update(normalize_market_proxy(
             normalized.get("market_proxy_mode", "automatic"),
