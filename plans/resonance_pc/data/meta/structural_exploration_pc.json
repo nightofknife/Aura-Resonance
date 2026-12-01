@@ -256,15 +256,15 @@
           44
         ],
         "state_selected": {
-          "template": "templates/battle/structural/auto_card_selected_state.png",
+          "template": "templates/battle/structural/auto_card_selected.png",
           "sprite": "WorldScan_auto_box_on",
           "path_id": -3361355302520220279,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "e359e85329a334f23de5d107089a0798b013e4152804ed2edfc302c9a5218f62",
+          "sha256": "94d65887561017ab3ff6f5f69c5a0457a6a75dba46ce5f35bff66019fef9640b",
           "tint_rgba": [
             255,
             255,
@@ -272,7 +272,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_000/Btn_Item/Group_On/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,
@@ -280,15 +280,15 @@
           ]
         },
         "state_unselected": {
-          "template": "templates/battle/structural/auto_card_unselected_state.png",
+          "template": "templates/battle/structural/auto_card_unselected.png",
           "sprite": "WorldScan_auto_box_off",
           "path_id": -7825630842117981681,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "181d651689f42fe1125b3b4d5d1529b7af51d9d0c1ca75d4e64cfb825c7c6588",
+          "sha256": "6f881353f452dca759cf7bebb4e5bbe99daae2b7cb702546020d13191c367615",
           "tint_rgba": [
             0,
             0,
@@ -296,7 +296,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_000/Btn_Item/Group_Off/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,
@@ -386,15 +386,15 @@
           44
         ],
         "state_selected": {
-          "template": "templates/battle/structural/auto_card_selected_state.png",
+          "template": "templates/battle/structural/auto_card_selected.png",
           "sprite": "WorldScan_auto_box_on",
           "path_id": -3361355302520220279,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "e359e85329a334f23de5d107089a0798b013e4152804ed2edfc302c9a5218f62",
+          "sha256": "94d65887561017ab3ff6f5f69c5a0457a6a75dba46ce5f35bff66019fef9640b",
           "tint_rgba": [
             255,
             255,
@@ -402,7 +402,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_001/Btn_Item/Group_On/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,
@@ -410,15 +410,15 @@
           ]
         },
         "state_unselected": {
-          "template": "templates/battle/structural/auto_card_unselected_state.png",
+          "template": "templates/battle/structural/auto_card_unselected.png",
           "sprite": "WorldScan_auto_box_off",
           "path_id": -7825630842117981681,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "181d651689f42fe1125b3b4d5d1529b7af51d9d0c1ca75d4e64cfb825c7c6588",
+          "sha256": "6f881353f452dca759cf7bebb4e5bbe99daae2b7cb702546020d13191c367615",
           "tint_rgba": [
             0,
             0,
@@ -426,7 +426,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_001/Btn_Item/Group_Off/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,
@@ -516,15 +516,15 @@
           44
         ],
         "state_selected": {
-          "template": "templates/battle/structural/auto_card_selected_state.png",
+          "template": "templates/battle/structural/auto_card_selected.png",
           "sprite": "WorldScan_auto_box_on",
           "path_id": -3361355302520220279,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "e359e85329a334f23de5d107089a0798b013e4152804ed2edfc302c9a5218f62",
+          "sha256": "94d65887561017ab3ff6f5f69c5a0457a6a75dba46ce5f35bff66019fef9640b",
           "tint_rgba": [
             255,
             255,
@@ -532,7 +532,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_002/Btn_Item/Group_On/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,
@@ -540,15 +540,15 @@
           ]
         },
         "state_unselected": {
-          "template": "templates/battle/structural/auto_card_unselected_state.png",
+          "template": "templates/battle/structural/auto_card_unselected.png",
           "sprite": "WorldScan_auto_box_off",
           "path_id": -7825630842117981681,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "181d651689f42fe1125b3b4d5d1529b7af51d9d0c1ca75d4e64cfb825c7c6588",
+          "sha256": "6f881353f452dca759cf7bebb4e5bbe99daae2b7cb702546020d13191c367615",
           "tint_rgba": [
             0,
             0,
@@ -556,7 +556,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_002/Btn_Item/Group_Off/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,
@@ -646,15 +646,15 @@
           44
         ],
         "state_selected": {
-          "template": "templates/battle/structural/auto_card_selected_state.png",
+          "template": "templates/battle/structural/auto_card_selected.png",
           "sprite": "WorldScan_auto_box_on",
           "path_id": -3361355302520220279,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "e359e85329a334f23de5d107089a0798b013e4152804ed2edfc302c9a5218f62",
+          "sha256": "94d65887561017ab3ff6f5f69c5a0457a6a75dba46ce5f35bff66019fef9640b",
           "tint_rgba": [
             255,
             255,
@@ -662,7 +662,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_003/Btn_Item/Group_On/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,
@@ -670,15 +670,15 @@
           ]
         },
         "state_unselected": {
-          "template": "templates/battle/structural/auto_card_unselected_state.png",
+          "template": "templates/battle/structural/auto_card_unselected.png",
           "sprite": "WorldScan_auto_box_off",
           "path_id": -7825630842117981681,
           "bundle": "ui/activity/activityglobalbattle/images.asset",
           "size": [
-            50,
-            44
+            426,
+            54
           ],
-          "sha256": "181d651689f42fe1125b3b4d5d1529b7af51d9d0c1ca75d4e64cfb825c7c6588",
+          "sha256": "6f881353f452dca759cf7bebb4e5bbe99daae2b7cb702546020d13191c367615",
           "tint_rgba": [
             0,
             0,
@@ -686,7 +686,7 @@
             255
           ],
           "rect_source": "/WorldScan/Group_Auto/Group_List/StaticGrid_List/Group_Item_003/Btn_Item/Group_Off/Img_Bg",
-          "crop_from_background": [
+          "template_crop": [
             6,
             5,
             56,

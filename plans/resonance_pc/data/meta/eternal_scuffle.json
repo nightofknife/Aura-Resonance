@@ -12695,24 +12695,6 @@
       "source_image_sha256": "821e1c04cd87ff153757b1fec2be6f2d75584b0a03c762e16f4cd8f2a6bcf5a2",
       "label": "装备空槽：带边框候选"
     },
-    "D10": {
-      "template": "templates/battle/scuffle/controls/empty_slot_diagonal.png",
-      "source_box": [
-        426,
-        184,
-        44,
-        42
-      ],
-      "client_box": [
-        401,
-        128,
-        44,
-        42
-      ],
-      "source_image": 6,
-      "source_image_sha256": "821e1c04cd87ff153757b1fec2be6f2d75584b0a03c762e16f4cd8f2a6bcf5a2",
-      "label": "装备空槽：内部斜线候选"
-    },
     "B01": {
       "template": "templates/battle/scuffle/controls/start_button.png",
       "source_box": [
@@ -13390,15 +13372,6 @@
       ],
       "mode": "RGBA",
       "source_sha256": "ac465243ef50d25aa06cf4b0c4ce349a2063b603ee0292be75aad5261cc67062"
-    },
-    "templates/battle/scuffle/controls/empty_slot_diagonal.png": {
-      "sha256": "081ef5cc07877a2ff56a3146929f7fd054a43978dfe30e917c5501532f878d44",
-      "size": [
-        44,
-        42
-      ],
-      "mode": "RGBA",
-      "source_sha256": "081ef5cc07877a2ff56a3146929f7fd054a43978dfe30e917c5501532f878d44"
     },
     "templates/battle/scuffle/controls/start_button.png": {
       "sha256": "be654ccd654ca59d70392b62260f58ff07eeafed5fd11d8d826eded039e35e82",
