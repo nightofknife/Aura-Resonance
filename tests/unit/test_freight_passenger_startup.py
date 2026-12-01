@@ -14,7 +14,8 @@ from plans.resonance_pc.src.actions.passenger_pc_actions import PassengerPcError
 
 @pytest.mark.parametrize("name,text,confidence,expected", [
     ("seat_capacity", "１４ ／ ６４", 0.99, (14, 64)),
-    ("seat_capacity", "0/0", 0.99, None),
+    ("seat_capacity", "0/0", 0.99, (0, 0)),
+    ("seat_capacity", "1/0", 0.99, None),
     ("seat_capacity", "65/64", 0.99, None),
     ("seat_capacity", "0/64", 0.69, None),
     ("flyers", "455 / 475", 0.99, (455, 475)),
