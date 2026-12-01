@@ -2150,6 +2150,14 @@ exports:
     description: Open the battle pass, check and collect available rewards, then confirm
       return to main.
     parameters: []
+  - name: resonance_pc.run_commission_dispatch
+    module: plans.resonance_pc.src.actions.daily_reward_pc_actions
+    function: resonance_pc_run_commission_dispatch
+    public: true
+    read_only: false
+    timeout: null
+    description: 领取到期委托奖励，并通过委托报告按原配置再次派遣队伍。
+    parameters: []
   - name: resonance_pc.eternal_scuffle_initialize
     module: plans.resonance_pc.src.actions.eternal_scuffle_pc_actions
     function: initialize_eternal_scuffle
@@ -3794,7 +3802,7 @@ exports:
   - id: daily_rewards_pc/collect_rewards_pc
     title: 奖励领取
     source: tasks/daily_rewards_pc.yaml
-    description: 按选择依次执行每日奖励领取和通行证奖励领取。
+    description: 按选择依次执行每日奖励领取、通行证奖励领取和委托派遣。
     role: orchestration
     domain: 日常奖励
   - id: daily_rewards_pc/collect_daily_mission_rewards_pc
@@ -3987,4 +3995,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-01T12:08:03Z'
+  generated_at: '2026-12-01T13:58:15Z'

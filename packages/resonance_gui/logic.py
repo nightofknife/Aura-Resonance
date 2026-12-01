@@ -154,14 +154,28 @@ PC_REWARD_COLLECTION_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_rewards_pc"
 REWARD_COMPONENT_LABELS = {
     "daily_mission": "每日奖励领取",
     "battle_pass": "通行证奖励领取",
+    "commission_dispatch": "委托派遣",
 }
 AFFIX_REFRESH_PROGRESS_EVENT = "task.resonance_pc_affix_refresh_progress"
 AFFIX_REFRESH_PROGRESS_SCHEMA = "resonance_pc.affix_refresh_progress.v1"
 
 
+def selected_reward_components(disabled: object, legacy: object) -> set[str]:
+    """Read the opt-out setting, or migrate the two original opt-in components."""
+    available = set(REWARD_COMPONENT_LABELS)
+    value = disabled if disabled is not None else legacy
+    if value is None:
+        return available
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    stored = {str(item).strip() for item in items}
+    if disabled is not None:
+        return available - stored
+    return available - ({"daily_mission", "battle_pass"} - stored)
+
+
 def reward_continuation_detail(result: Mapping[str, Any], inputs: Mapping[str, Any]) -> tuple[str, str]:
     summaries = []
-    collected = False
+    completed = False
     for component, label in REWARD_COMPONENT_LABELS.items():
         if not inputs.get(component):
             continue
@@ -170,8 +184,16 @@ def reward_continuation_detail(result: Mapping[str, Any], inputs: Mapping[str, A
                 or receipt.get("component") != component or receipt.get("returned_to_main") is not True):
             raise ValueError(f"未确认{label}完成并返回主界面。")
         status = receipt.get("status")
-        if status == "collected":
-            collected = True
+        if component == "commission_dispatch":
+            if status == "dispatched":
+                completed = True
+                summaries.append("已领取委托奖励并按原配置续派")
+            elif status == "skipped_no_claimable":
+                summaries.append("委托无可领取奖励")
+            else:
+                raise ValueError("未确认委托队伍已按原配置续派。")
+        elif status == "collected":
+            completed = True
             summaries.append(f"{label}完成")
         elif status == "nothing_to_claim":
             summaries.append(f"{label}无可领取奖励")
@@ -180,8 +202,8 @@ def reward_continuation_detail(result: Mapping[str, Any], inputs: Mapping[str, A
         else:
             raise ValueError(f"{label}返回了未知状态。")
     if not summaries:
-        raise ValueError("请至少选择一项奖励。")
-    return ("success" if collected else "skipped"), "；".join(summaries)
+        raise ValueError("请至少勾选一个奖励领取环节。")
+    return ("success" if completed else "skipped"), "；".join(summaries)
 
 TERMINAL_STATUSES = {"success", "error", "failed", "timeout", "cancelled"}
 STATUS_LABELS = {

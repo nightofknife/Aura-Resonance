@@ -3,7 +3,7 @@ collect_rewards_pc:
     role: orchestration
     domain: 日常奖励
     title: 奖励领取
-    description: 按选择依次执行每日奖励领取和通行证奖励领取。
+    description: 按选择依次执行每日奖励领取、通行证奖励领取和委托派遣。
     entry_point: true
     concurrency: exclusive
     inputs:
@@ -12,6 +12,10 @@ collect_rewards_pc:
         required: false
         default: true
       - name: battle_pass
+        type: boolean
+        required: false
+        default: true
+      - name: commission_dispatch
         type: boolean
         required: false
         default: true
@@ -26,9 +30,19 @@ collect_rewards_pc:
         (nodes.daily_mission.output.success is sameas true and
         nodes.daily_mission.output.returned_to_main is sameas true)) }}
       action: resonance_pc.collect_battle_pass_rewards
+    commission_dispatch:
+      depends_on: {battle_pass: "success|skipped"}
+      when: >-
+        {{ inputs.commission_dispatch | default(true) and
+        (not inputs.daily_mission or (nodes.daily_mission.output.success is sameas true and
+        nodes.daily_mission.output.returned_to_main is sameas true)) and
+        (not inputs.battle_pass or (nodes.battle_pass.output.success is sameas true and
+        nodes.battle_pass.output.returned_to_main is sameas true)) }}
+      action: resonance_pc.run_commission_dispatch
   returns:
     daily_mission: "{{ nodes.daily_mission.output if inputs.daily_mission else none }}"
     battle_pass: "{{ nodes.battle_pass.output if inputs.battle_pass else none }}"
+    commission_dispatch: "{{ nodes.commission_dispatch.output if inputs.commission_dispatch | default(true) else none }}"
 
 collect_daily_mission_rewards_pc:
   meta:

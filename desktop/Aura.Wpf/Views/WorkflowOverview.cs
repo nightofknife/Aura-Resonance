@@ -237,10 +237,8 @@ public partial class WorkflowView
     {
         if (!loadedConfig) return;
         var executable = Path.GetFileName(gamePath.Replace('\\', '/'));
-        string[] rewards = [
-            .. new[] { dailyMission, battlePass }.Where(check => check.IsChecked == true)
-                .Select(check => ReferenceEquals(check, dailyMission) ? "每日奖励" : "通行证奖励")
-        ];
+        var rewards = rewardOptions.Where(option => option.Check.IsChecked == true)
+            .Select(option => option.Summary).ToArray();
         SetSummary("startup", autoLaunch.IsChecked == true
             ? $"{(executable.Length > 0 ? executable : "未设置游戏路径")} · 自动启动 · 等待 {windowTimeout.Text} 秒"
             : $"使用已打开的游戏 · 等待 {windowTimeout.Text} 秒");

@@ -85,6 +85,7 @@ from ..logic import (
     freight_planned_water_text,
     market_fallback_notice,
     REWARD_COMPONENT_LABELS,
+    selected_reward_components,
 )
 WORKFLOW_TASKS: tuple[tuple[str, str], ...] = (
     ("startup", "进入主界面"),
@@ -990,11 +991,13 @@ class WorkflowPage(QWidget):
         page = QWidget(self)
         layout = QVBoxLayout(page)
         layout.addLayout(self._page_heading(
-            "奖励领取", "选择要领取的奖励。两项都勾选时，先领每日奖励，再领通行证奖励。", page,
+            "奖励领取", "按下列顺序执行勾选的环节。", page,
         ))
         self.reward_checks: dict[str, QCheckBox] = {}
         for component, label in REWARD_COMPONENT_LABELS.items():
             check = QCheckBox(label, page)
+            if component == "commission_dispatch":
+                check.setToolTip("领取到期委托的奖励，再用原队员和时长派遣。")
             check.toggled.connect(self._save_reward_settings)
             self.reward_checks[component] = check
             layout.addWidget(check, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -2132,17 +2135,19 @@ class WorkflowPage(QWidget):
         enabled = set(enabled_values)
         for task_id, check in self._task_checks.items():
             check.setChecked(task_id in enabled)
-        default_rewards = ",".join(REWARD_COMPONENT_LABELS)
-        rewards_raw = str(self._settings.value("workflow/reward_components", default_rewards) or "")
+        selected = selected_reward_components(
+            self._settings.value("workflow/disabled_reward_components"),
+            self._settings.value("workflow/reward_components"),
+        )
         for component, check in self.reward_checks.items():
-            check.setChecked(component in rewards_raw.split(","))
+            check.setChecked(component in selected)
         self._rebuild_task_rows()
         self._loading_state = False
 
     def _save_reward_settings(self, *_args: object) -> None:
         if not self._loading_state:
-            selected = [component for component, checked in self.reward_inputs().items() if checked]
-            self._settings.set_value("workflow/reward_components", ",".join(selected))
+            disabled = [component for component, checked in self.reward_inputs().items() if not checked]
+            self._settings.set_value("workflow/disabled_reward_components", ",".join(disabled))
             self._sync_run_availability()
 
     def _save_state(self, *_args: object) -> None:
