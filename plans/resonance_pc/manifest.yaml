@@ -1896,6 +1896,10 @@ exports:
       type: Any
       required: false
       default: false
+    - name: strategy
+      type: Any
+      required: false
+      default: encounter_then_inspiration
   - name: resonance_pc.deep_dive_loop_begin
     module: plans.resonance_pc.src.actions.consciousness_deep_dive_loop_pc_actions
     function: begin_loop_run
@@ -4117,8 +4121,8 @@ exports:
   - id: consciousness_deep_dive_loop_pc/consciousness_deep_dive_loop_pc
     title: 识海深潜循环（PC）
     source: tasks/consciousness_deep_dive_loop_pc.yaml
-    description: 从活动首页按所选深度和开局策略下潜，通过桥接器执行规划，结算后返回活动首页。默认只计入成功局，可选择同时计入失败局。循环次数为 0
-      时持续运行。
+    description: 从活动首页按所选深度和开局策略下潜，使用刷灵感、刷分或速通策略执行规划，结算后返回活动首页。默认只计入成功局，可选择同时计入失败局。循环次数为
+      0 时持续运行。
     role: user_task
     domain: 活动玩法
   - id: consciousness_deep_dive_loop_pc/deep_dive_cycle_pc
@@ -4137,7 +4141,7 @@ exports:
   - id: consciousness_deep_dive_planned_run_pc/consciousness_deep_dive_planned_run_pc
     title: 识海深潜关卡内自动运行
     source: tasks/consciousness_deep_dive_planned_run_pc.yaml
-    description: 通过桥接器读取三至五阶棋盘，优先提高期限内遇到奇点的概率，概率相同时争取更多灵感。战前缺员时从候补补全，人数不足时结束下潜。
+    description: 通过桥接器读取三至五阶棋盘，按所选策略刷灵感、尽量多走回合或尽早遭遇奇点。战前缺员时从候补补全，人数不足时结束下潜。
     role: user_task
     domain: 活动玩法
   - id: consciousness_deep_dive_plan_pc/consciousness_deep_dive_plan_pc
@@ -4426,4 +4430,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-01T17:15:15Z'
+  generated_at: '2026-12-01T18:47:39Z'
