@@ -1,0 +1,15 @@
+<UserControl x:Class="Aura.Wpf.FreightEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <ResourceDictionary Source="WorkflowControls.xaml"/>
+    </UserControl.Resources>
+    <DockPanel>
+        <TextBlock x:Name="Notice" DockPanel.Dock="Top" Foreground="{DynamicResource ErrorBrush}"
+                   TextWrapping="Wrap" Margin="2,0,8,4" Visibility="Collapsed"
+                   AutomationProperties.LiveSetting="Polite"/>
+        <TabControl x:Name="ParameterTabs" IsEnabled="False"
+                    Style="{DynamicResource WorkflowTabsStyle}"
+                    AutomationProperties.Name="货运参数分类"/>
+    </DockPanel>
+</UserControl>

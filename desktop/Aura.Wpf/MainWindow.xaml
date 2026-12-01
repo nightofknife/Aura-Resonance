@@ -1,0 +1,281 @@
+<Window x:Class="Aura.Wpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Aura.Wpf"
+        Title="Aura 雷索纳斯控制台" Icon="Aura.ico"
+        Style="{DynamicResource {x:Type Window}}"
+        Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource ForegroundBrush}"
+        Width="1320" Height="820" MinWidth="760" MinHeight="480"
+        WindowStartupLocation="CenterScreen"
+        Loaded="WindowLoaded" SourceInitialized="WindowSourceInitialized"
+        StateChanged="WindowStateChanged" PreviewKeyDown="WindowKeyDown" PreviewKeyUp="WindowKeyUp"
+        Closing="WindowClosing" Closed="WindowClosed">
+    <Grid x:Name="ShellLayout" SizeChanged="ShellSizeChanged">
+      <Grid x:Name="ShellContent" Background="{DynamicResource ShellNavigationBrush}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Border x:Name="NavigationPane" Background="{DynamicResource ShellNavigationBrush}"
+                AutomationProperties.Name="主导航" KeyboardNavigation.DirectionalNavigation="Contained">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Width" Value="176" />
+                    <Setter Property="Padding" Value="10,18,10,10" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType={x:Type local:MainWindow}}}"
+                                     Value="True">
+                            <Setter Property="Width" Value="58" />
+                            <Setter Property="Padding" Value="7,18,7,10" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <StackPanel>
+                    <local:ShellNavigationButton x:Name="WorkflowNav" AutomationProperties.AutomationId="WorkflowNav"
+                                                 AutomationProperties.Name="工作流程" Content="工作流程" Glyph="&#xE9D5;"
+                                                 Tag="workflow" Style="{StaticResource ShellNavigationStyle}"
+                                                 NavigationRequested="SelectPage" />
+                    <local:ShellNavigationButton x:Name="RuntimeNav" AutomationProperties.AutomationId="RuntimeNav"
+                                                 AutomationProperties.Name="运行状态" Content="运行状态" Glyph="&#xE916;"
+                                                 Tag="runtime" Style="{StaticResource ShellNavigationStyle}"
+                                                 NavigationRequested="SelectPage" />
+                    <local:ShellNavigationButton x:Name="ToolsNav" AutomationProperties.AutomationId="ToolsNav"
+                                                 AutomationProperties.Name="独立功能" Content="独立功能" Glyph="&#xE90F;"
+                                                 Tag="tools" Style="{StaticResource ShellNavigationStyle}"
+                                                 NavigationRequested="SelectPage" />
+                    <local:ShellNavigationButton x:Name="HistoryNav" AutomationProperties.AutomationId="HistoryNav"
+                                                 AutomationProperties.Name="运行历史" Content="运行历史" Glyph="&#xE81C;"
+                                                 Tag="history" Style="{StaticResource ShellNavigationStyle}"
+                                                 NavigationRequested="SelectPage" />
+                </StackPanel>
+                <StackPanel Grid.Row="2">
+                    <local:ShellNavigationButton x:Name="SettingsNav" AutomationProperties.AutomationId="SettingsNav"
+                                                 AutomationProperties.Name="设置" Content="设置" Glyph="&#xE713;"
+                                                 Tag="settings" Style="{StaticResource ShellNavigationStyle}"
+                                                 NavigationRequested="SelectPage" />
+                    <local:ShellNavigationButton x:Name="HelpButton" AutomationProperties.AutomationId="HelpButton"
+                                                 AutomationProperties.Name="跑商教程" Content="跑商教程" Glyph="&#xE897;"
+                                                 AutomationProperties.AcceleratorKey="F1" ToolTip="跑商教程（F1）"
+                                                 Tag="tutorial" Style="{StaticResource ShellNavigationStyle}"
+                                                 NavigationRequested="SelectPage" />
+                    <TextBlock x:Name="VersionLabel" Margin="42,7,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource CaptionStyle}">
+                                <Style.Triggers>
+                                    <Trigger Property="Text" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </Trigger>
+                                    <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType={x:Type local:MainWindow}}}"
+                                                 Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Border Grid.Column="1" Background="{DynamicResource AppBackgroundBrush}" CornerRadius="12,0,0,0"
+                BorderBrush="{DynamicResource ShellDividerBrush}" BorderThickness="1,1,0,0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Border x:Name="Header">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Padding" Value="16,12,16,10" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType={x:Type local:MainWindow}}}"
+                                             Value="True">
+                                    <Setter Property="Padding" Value="12,10,12,8" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="1.2*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="BackButton" Width="36" MinHeight="36" Padding="0" Margin="0,0,8,0"
+                                Click="GoBackClicked" Style="{DynamicResource QuietButtonStyle}"
+                                AutomationProperties.Name="返回" AutomationProperties.AcceleratorKey="Alt+Left"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True" Visibility="Collapsed">
+                            <local:DecorativeNavigationGlyph Text="&#xE72B;" Style="{StaticResource ShellGlyphStyle}" />
+                        </Button>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="PageTitle" Style="{StaticResource PageTitleStyle}"
+                                       TextTrimming="CharacterEllipsis" Focusable="True" KeyboardNavigation.IsTabStop="False"
+                                       FocusVisualStyle="{DynamicResource DefaultControlFocusVisualStyle}"
+                                       AutomationProperties.HeadingLevel="Level1" />
+                        </StackPanel>
+                        <TextBlock x:Name="TargetLabel" Grid.Column="2" Text="尚未检查游戏窗口"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,8,0"
+                                   TextTrimming="CharacterEllipsis" FontSize="{DynamicResource Aura.FontSize.12}"
+                                   Foreground="{DynamicResource CaptionBrush}" AutomationProperties.LiveSetting="Polite" />
+                        <Button x:Name="RefreshTargetButton" Grid.Column="3" Width="38" MinHeight="38" Padding="0"
+                                AutomationProperties.Name="刷新目标" AutomationProperties.HelpText="检测当前游戏窗口"
+                                Click="RefreshTargetClicked" VerticalAlignment="Center" ToolTip="刷新游戏窗口"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True" Style="{DynamicResource QuietButtonStyle}">
+                            <local:DecorativeNavigationGlyph Text="&#xE72C;" Style="{StaticResource ShellGlyphStyle}" />
+                        </Button>
+                        <Button x:Name="PickerButton" Grid.Column="4" MinHeight="38" Margin="10,0,0,0"
+                                VerticalAlignment="Center" Click="OpenPickerClicked" Style="{StaticResource ShellSearchStyle}"
+                                AutomationProperties.Name="快速跳转" AutomationProperties.AutomationId="QuickJumpButton"
+                                AutomationProperties.AcceleratorKey="Ctrl+K" ToolTip="快速跳转（Ctrl+K）"
+                                ToolTipService.ShowsToolTipOnKeyboardFocus="True">
+                            <StackPanel Orientation="Horizontal">
+                                <local:DecorativeNavigationGlyph Text="&#xE721;" Style="{StaticResource ShellGlyphStyle}" />
+                                <TextBlock Text="快速跳转" Margin="7,0,9,0" VerticalAlignment="Center" />
+                                <Border Background="{DynamicResource HoverBrush}" CornerRadius="4" Padding="5,2">
+                                    <TextBlock Text="Ctrl+K" FontSize="{DynamicResource Aura.FontSize.11}" Foreground="{DynamicResource CaptionBrush}" />
+                                </Border>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="1" ClipToBounds="True">
+                    <ContentControl x:Name="PageHost" Focusable="False" AutomationProperties.AutomationId="PageHost"
+                                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+                </Grid>
+
+                <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
+                        Padding="16,3,12,3" MinHeight="36">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="RuntimeStatusButton" Click="OpenRuntimeStatus" MinHeight="28" Padding="6,2"
+                                Margin="-6,0,6,0" VerticalAlignment="Center" Style="{DynamicResource QuietButtonStyle}"
+                                AutomationProperties.AutomationId="RuntimeStatusButton" AutomationProperties.Name="打开运行状态"
+                                AutomationProperties.HelpText="正在连接执行端"
+                                ToolTip="打开运行状态" ToolTipService.ShowsToolTipOnKeyboardFocus="True">
+                            <StackPanel Orientation="Horizontal">
+                                <Border Width="6" Height="6" Margin="0,0,7,0" CornerRadius="3" VerticalAlignment="Center"
+                                        Background="{Binding Foreground, ElementName=RunStateLabel}" />
+                                <TextBlock x:Name="RunStateLabel" Text="正在连接执行端" FontSize="{DynamicResource Aura.FontSize.12}" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock x:Name="StatusLabel" Grid.Column="1" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource CaptionBrush}" FontSize="{DynamicResource Aura.FontSize.12}"
+                                   TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+                        <Button x:Name="FailureButton" Grid.Column="2" Content="排查信息…" Click="OpenFailure"
+                                Style="{DynamicResource QuietButtonStyle}" Margin="8,0,0,0" Padding="8,3"
+                                Visibility="Collapsed" />
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+      </Grid>
+
+      <Grid x:Name="PickerOverlay" Visibility="Collapsed" Panel.ZIndex="10"
+            KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle"
+            FocusManager.IsFocusScope="True">
+        <Border Background="{DynamicResource ShellScrimBrush}" MouseLeftButtonUp="PickerScrimClicked" />
+        <GroupBox x:Name="PickerSurface" MaxWidth="540" Margin="48,44,48,28" VerticalAlignment="Top"
+                  Focusable="False" IsTabStop="False" Template="{StaticResource ShellPickerTemplate}"
+                  AutomationProperties.Name="快速跳转" AutomationProperties.AutomationId="QuickJump">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid Margin="4,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="32" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <local:DecorativeNavigationGlyph Text="&#xE721;" Style="{StaticResource ShellGlyphStyle}" />
+                    <TextBox x:Name="PickerQuery" Grid.Column="1" FontSize="{DynamicResource Aura.FontSize.16}" MinHeight="42" Padding="10,6"
+                             VerticalContentAlignment="Center" TextChanged="PickerQueryChanged"
+                             AutomationProperties.Name="搜索页面和功能" AutomationProperties.AutomationId="QuickJumpQuery"
+                             AutomationProperties.HelpText="输入名称筛选。用上下方向键选择，回车打开。" />
+                    <local:DecorativeNavigationGlyph Grid.Column="1" Text="搜索页面和功能" FontSize="{DynamicResource Aura.FontSize.16}" Margin="11,0,0,0"
+                                                     VerticalAlignment="Center" IsHitTestVisible="False"
+                                                     Foreground="{DynamicResource CaptionBrush}">
+                        <local:DecorativeNavigationGlyph.Style>
+                            <Style TargetType="{x:Type local:DecorativeNavigationGlyph}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=PickerQuery}" Value="">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </local:DecorativeNavigationGlyph.Style>
+                    </local:DecorativeNavigationGlyph>
+                    <Button x:Name="PickerCloseButton" Grid.Column="2" Width="38" MinHeight="38" Margin="6,0,0,0" Padding="0"
+                            VerticalAlignment="Center" Click="ClosePickerClicked" Style="{DynamicResource QuietButtonStyle}"
+                            AutomationProperties.Name="关闭快速跳转" AutomationProperties.AcceleratorKey="Escape"
+                            AutomationProperties.AutomationId="QuickJumpClose" ToolTip="关闭（Esc）"
+                            ToolTipService.ShowsToolTipOnKeyboardFocus="True">
+                        <local:DecorativeNavigationGlyph Text="&#xE8BB;" Style="{StaticResource ShellGlyphStyle}" />
+                    </Button>
+                </Grid>
+
+                <ListBox x:Name="PickerResults" Grid.Row="1" MaxHeight="276" MinHeight="72"
+                         Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch"
+                         KeyboardNavigation.TabNavigation="Once" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ItemContainerStyle="{StaticResource ShellPickerResultStyle}"
+                         AutomationProperties.Name="跳转结果" AutomationProperties.AutomationId="QuickJumpResults"
+                         PreviewMouseLeftButtonDown="PickerResultPressed" PreviewMouseLeftButtonUp="PickerResultReleased"
+                         SelectionChanged="PickerSelectionChanged">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="34" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <local:DecorativeNavigationGlyph Text="{Binding Glyph}" Style="{StaticResource ShellGlyphStyle}" />
+                                <TextBlock Grid.Column="1" Text="{Binding Title}" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="2" Text="{Binding Area}" Margin="12,0,5,0" VerticalAlignment="Center"
+                                           FontSize="{DynamicResource Aura.FontSize.12}" Foreground="{DynamicResource CaptionBrush}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="PickerEmpty" Grid.Row="1" Visibility="Collapsed" Margin="12,0"
+                           VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.LiveSetting="Polite"
+                           Style="{DynamicResource CaptionStyle}" />
+
+                <Border Grid.Row="2" BorderBrush="{DynamicResource ShellDividerBrush}" BorderThickness="0,1,0,0"
+                        Margin="0,8,0,0" Padding="7,7,0,0">
+                    <DockPanel LastChildFill="True">
+                        <Button x:Name="PickerOpenButton" DockPanel.Dock="Right" Content="打开" MinWidth="68" MinHeight="36"
+                                Style="{DynamicResource PrimaryButtonStyle}" Click="OpenPickerResultClicked" IsEnabled="False"
+                                AutomationProperties.Name="打开所选页面或功能" AutomationProperties.AutomationId="QuickJumpOpen" />
+                        <TextBlock Text="↑ ↓ 选择　 Enter 打开　 Esc 关闭" VerticalAlignment="Center"
+                                   Style="{DynamicResource CaptionStyle}" />
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </GroupBox>
+      </Grid>
+    </Grid>
+</Window>

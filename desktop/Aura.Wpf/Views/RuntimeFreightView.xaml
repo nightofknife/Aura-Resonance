@@ -1,0 +1,91 @@
+<UserControl x:Class="Aura.Wpf.RuntimeFreightView"
+             x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Aura.Wpf"
+             Focusable="False" ClipToBounds="True"
+             Foreground="{DynamicResource ForegroundBrush}">
+    <UserControl.Resources>
+        <Geometry x:Key="FreightRailVehicleGeometry">
+            M 5,2 H 11 C 12.66,2 14,3.34 14,5 V 10 C 14,11.66 12.66,13 11,13 H 5 C 3.34,13 2,11.66 2,10 V 5 C 2,3.34 3.34,2 5,2 Z
+            M 2,7 H 14 M 8,2 V 7 M 5,10 H 5.5 M 10.5,10 H 11 M 5,13 L 3,16 M 11,13 L 13,16
+        </Geometry>
+    </UserControl.Resources>
+    <StackPanel x:Name="FreightSurface" Visibility="Collapsed">
+        <Border x:Name="RouteCard" Style="{DynamicResource InsetStyle}" CornerRadius="10" Padding="14,11">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="RouteHeading" FontWeight="SemiBold" Text="路线"
+                               VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <TextBlock x:Name="RouteState" Grid.Column="1" Style="{DynamicResource CaptionStyle}"
+                               TextAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+                <StackPanel x:Name="RouteLeadBlock" Margin="0,21,0,16">
+                    <TextBlock x:Name="RouteLead" FontSize="{DynamicResource Aura.FontSize.21}"
+                               FontWeight="SemiBold" TextWrapping="Wrap"
+                               AutomationProperties.HeadingLevel="Level3" />
+                    <TextBlock x:Name="RouteNote" Style="{DynamicResource CaptionStyle}" Margin="0,5,0,0" />
+                </StackPanel>
+                <Grid x:Name="RouteTrack" Margin="0,9,0,0">
+                    <Grid x:Name="RouteVehicleAnchor" Grid.ColumnSpan="2" Panel.ZIndex="1"
+                          VerticalAlignment="Top" Visibility="Collapsed" IsHitTestVisible="False">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="2*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Viewbox x:Name="RouteVehicleFit" Grid.Column="1" StretchDirection="DownOnly"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Border Width="34" Height="24" CornerRadius="8" BorderThickness="1"
+                                    Background="{DynamicResource InsetBrush}" BorderBrush="{DynamicResource ShellCueBrush}">
+                                <Border CornerRadius="7" Background="{DynamicResource ShellSelectionBrush}">
+                                    <Path x:Name="RouteVehicleGlyph" Width="15" Height="15" Stretch="Uniform"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{DynamicResource FreightRailVehicleGeometry}" Stroke="{DynamicResource ShellCueBrush}"
+                                          StrokeThickness="1.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                </Border>
+                            </Border>
+                        </Viewbox>
+                    </Grid>
+                </Grid>
+                <TextBlock x:Name="RouteRange" Style="{DynamicResource CaptionStyle}" Margin="0,6,0,0"
+                           TextAlignment="Right" />
+            </StackPanel>
+        </Border>
+
+        <StackPanel x:Name="CityBlock" Margin="0,16,0,0">
+            <TextBlock x:Name="CityCaption" Style="{DynamicResource CaptionStyle}" />
+            <TextBlock x:Name="CityName" FontSize="{DynamicResource Aura.FontSize.22}" FontWeight="SemiBold" TextWrapping="Wrap"
+                       Margin="0,2,0,4" AutomationProperties.HeadingLevel="Level3" />
+            <TextBlock x:Name="CitySubhead" Style="{DynamicResource CaptionStyle}" Text="站内环节" />
+            <Grid x:Name="PhaseTrack" Margin="0,7,0,0" />
+        </StackPanel>
+
+        <Border x:Name="OperationCard" Style="{DynamicResource InsetStyle}" CornerRadius="10"
+                Margin="0,12,0,0" Padding="11" ClipToBounds="True">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border x:Name="OperationIconPlate" Width="48" Height="48" CornerRadius="8" BorderThickness="1"
+                        Background="{DynamicResource ShellSelectionBrush}" BorderBrush="{DynamicResource ShellSelectionStrokeBrush}"
+                        VerticalAlignment="Top" Margin="0,0,11,0">
+                    <local:DecorativeNavigationGlyph x:Name="OperationIcon" FontFamily="{DynamicResource ShellIconFontFamily}"
+                                                    FontSize="21" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <StackPanel Grid.Column="1">
+                    <TextBlock x:Name="OperationCaption" Style="{DynamicResource CaptionStyle}" FontWeight="SemiBold" />
+                    <TextBlock x:Name="OperationTitle" FontSize="{DynamicResource Aura.FontSize.17}"
+                               FontWeight="SemiBold" TextWrapping="Wrap"
+                               Margin="0,2,0,0" AutomationProperties.HeadingLevel="Level3" />
+                    <TextBlock x:Name="OperationDetail" Style="{DynamicResource CaptionStyle}" Margin="0,4,0,0" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </StackPanel>
+</UserControl>

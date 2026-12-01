@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Aura.Wpf</RootNamespace>
+    <ApplicationIcon>../../packaging/assets/aura_resonance_chibi_icon-optimized.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="../../packaging/assets/aura_resonance_chibi_icon-optimized.ico" Link="Aura.ico" />
+  </ItemGroup>
+</Project>
