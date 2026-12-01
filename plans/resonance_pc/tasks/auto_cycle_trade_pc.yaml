@@ -12,6 +12,13 @@ auto_cycle_trade_pc:
         default: automatic
         enum: [automatic, columba, mirror]
         description: 行情来源（自动、科伦巴直连或蜜瓜转接）。
+      - name: market_refresh_interval_minutes
+        type: number
+        required: false
+        default: 10
+        strict_integer: true
+        min: 1
+        description: 商品价格刷新间隔（分钟）。规划前复用有效期内的行情，到期重新获取。
       - name: market_proxy_mode
         type: string
         required: false
@@ -1485,6 +1492,7 @@ auto_cycle_trade_pc:
       depends_on: preflight
       params:
         market_source_mode: "{{ inputs.market_source_mode | default('automatic') }}"
+        market_refresh_interval_minutes: "{{ inputs.market_refresh_interval_minutes | default(10) }}"
         market_proxy_mode: "{{ inputs.market_proxy_mode | default('automatic') }}"
         market_proxy_port: "{{ inputs.market_proxy_port | default(none) }}"
         auto_passenger: "{{ inputs.auto_passenger | default(false) }}"
