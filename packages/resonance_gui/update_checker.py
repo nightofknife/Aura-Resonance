@@ -4,14 +4,9 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 from typing import Any, Callable
-import urllib.request
 
-from packages.aura_core.release_manifest import (
-    LATEST_CHECKSUMS_URL,
-    MAX_CHECKSUM_BYTES,
-    parse_cpu_manifest,
-    release_version_key,
-)
+from packages.aura_core.release_manifest import release_version_key
+from packages.aura_core.update_route import NoChannelRelease, UpdateChannel, UpdateRoute, is_newer_release
 
 from . import __version__
 from .paths import resolve_application_root
@@ -62,48 +57,28 @@ def current_version_label(*, base_path: Path | None = None) -> str:
     return _canonical_version(__version__)
 
 
-def _read_latest_tag(contents: bytes) -> str:
-    try:
-        tag, _ = parse_cpu_manifest(contents)
-    except ValueError:
-        return ""
-    version = release_version_key(tag)
-    return tag if version is not None and version.stable else ""
-
-
 def check_for_update(
     *,
     base_path: Path | None = None,
     opener: Callable[..., Any] | None = None,
     timeout_sec: float = 5.0,
+    channel: UpdateChannel | None = None,
 ) -> UpdateCheckResult | None:
     root = Path(base_path).resolve() if base_path is not None else resolve_application_root()
-    current_tag = _read_current_tag(root)
-    current_version = release_version_key(current_tag, allow_unprefixed=True)
+    current_tag = _canonical_version(_read_current_tag(root))
+    current_version = release_version_key(current_tag)
     if current_version is None:
         return None
 
-    request = urllib.request.Request(
-        LATEST_CHECKSUMS_URL,
-        headers={
-            "Accept": "text/plain",
-            "User-Agent": f"AuraResonance/{current_tag}",
-        },
-    )
-    open_url = opener or urllib.request.urlopen
-    with open_url(request, timeout=max(float(timeout_sec), 0.1)) as response:
-        contents = response.read(MAX_CHECKSUM_BYTES + 1)
-
-    if len(contents) > MAX_CHECKSUM_BYTES:
-        return None
-    latest_tag = _read_latest_tag(contents)
-    latest_version = release_version_key(latest_tag)
-    if latest_version is None:
+    selected_channel = channel or ("stable" if current_version.stable else "experimental")
+    try:
+        latest = UpdateRoute(selected_channel, opener=opener, timeout_sec=timeout_sec).latest()
+    except NoChannelRelease:
         return None
     return UpdateCheckResult(
-        current_tag=_canonical_version(current_tag),
-        latest_tag=_canonical_version(latest_tag),
-        update_available=latest_version > current_version,
+        current_tag=current_tag,
+        latest_tag=latest.tag,
+        update_available=is_newer_release(current_tag, latest.tag, selected_channel),
     )
 
 

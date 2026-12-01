@@ -133,10 +133,12 @@ if base_path is not None:
     if resolved not in sys.path:
         sys.path.insert(0, resolved)
 
-if os.environ.get("AURA_PKG_DEBUG_IMPORT", "").strip().lower() in {"1", "true", "yes", "on"}:
+if sys.stderr is not None and os.environ.get("AURA_PKG_DEBUG_IMPORT", "").strip().lower() in {
+    "1", "true", "yes", "on",
+}:
     try:
         module = importlib.import_module("plans.aura_base.src.services.app_provider_service")
-        print(f"[aura-pkg-debug] external plan import ok: {getattr(module, '__file__', '<frozen>')}")
+        print(f"[aura-pkg-debug] external plan import ok: {getattr(module, '__file__', '<frozen>')}", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001
-        print(f"[aura-pkg-debug] external plan import failed: {exc!r}")
+        print(f"[aura-pkg-debug] external plan import failed: {exc!r}", file=sys.stderr)
         traceback.print_exc()

@@ -314,27 +314,29 @@ jobs:
           name: release-full-cpu
           path: .runtime-artifacts
 
-      - name: Verify CPU release artifact and write checksum
+      - name: Verify CPU release artifacts against package checksums
         shell: pwsh
         env:
           RELEASE_LABEL: ${{ needs.scope.outputs.release_label }}
         run: |
-          $expected = "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu.zip"
-          $archives = @(Get-ChildItem .runtime-artifacts -File -Filter "*.zip")
-          if ($archives.Count -ne 1 -or $archives[0].Name -ne $expected) {
-            throw "Expected only CPU release archive '$expected'."
+          $stem = "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu"
+          $payloads = @("${stem}.zip", "${stem}.files.json.gz")
+          $expectedAssets = $payloads + @("SHA256SUMS.txt")
+          $assets = @(Get-ChildItem .runtime-artifacts -File)
+          if ($assets.Count -ne $expectedAssets.Count -or
+              @($assets | Where-Object { $_.Name -cnotin $expectedAssets -or $_.Length -le 0 }).Count -ne 0) {
+            throw "Expected exactly these non-empty CPU release assets: $($expectedAssets -join ', ')."
           }
-          $hash = (Get-FileHash -LiteralPath $archives[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath ".runtime-artifacts\SHA256SUMS.txt" `
-            -Value "$hash  $expected" `
-            -Encoding ascii
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-checksums
-          path: .runtime-artifacts/SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 14
+          $expectedChecksums = foreach ($filename in $payloads) {
+            $filePath = Join-Path .runtime-artifacts $filename
+            $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $filename"
+          }
+          $providedChecksums = @(Get-Content -LiteralPath ".runtime-artifacts\SHA256SUMS.txt")
+          if ($providedChecksums.Count -ne $expectedChecksums.Count -or
+              (Compare-Object -ReferenceObject $expectedChecksums -DifferenceObject $providedChecksums -CaseSensitive)) {
+            throw "SHA256SUMS.txt does not match the CPU release archive and file manifest."
+          }
 
   publish:
     runs-on: windows-2022
@@ -356,9 +358,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          name: release-full-cpu
           path: .runtime-artifacts
-          merge-multiple: true
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -377,14 +378,13 @@ jobs:
           $prereleaseFlag = "--prerelease=$($isExperimental.ToString().ToLowerInvariant())"
           $expectedAssets = @(
             "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu.zip",
+            "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu.files.json.gz",
             "SHA256SUMS.txt"
           )
-          $assets = @(Get-ChildItem .runtime-artifacts -File | Where-Object {
-            $_.Extension -eq ".zip" -or $_.Name -eq "SHA256SUMS.txt"
-          })
-          $unexpected = @($assets | Where-Object { $_.Name -notin $expectedAssets })
-          if ($assets.Count -ne 2 -or $unexpected.Count -ne 0) {
-            throw "Expected CPU release archive and SHA256SUMS.txt; found $($assets.Count) release assets."
+          $assets = @(Get-ChildItem .runtime-artifacts -File)
+          $unexpected = @($assets | Where-Object { $_.Name -cnotin $expectedAssets })
+          if ($assets.Count -ne $expectedAssets.Count -or $unexpected.Count -ne 0) {
+            throw "Expected the CPU release archive, CPU file manifest, and SHA256SUMS.txt."
           }
 
           $existing = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft 2>$null
@@ -402,7 +402,7 @@ jobs:
           }
 
           if ($isDraft) {
-            # Keep both downloads private until the release is ready.
+            # Keep all assets private until the release is ready.
             foreach ($asset in $assets) {
               gh release upload $tag $asset.FullName --repo $env:GITHUB_REPOSITORY --clobber
               if ($LASTEXITCODE -ne 0) { throw "Failed to upload $($asset.Name)." }

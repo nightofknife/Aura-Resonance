@@ -77,20 +77,28 @@ CPU 构建和产物校验成功。每份 CPU 包都执行冻结运行时、GUI�
 时选择 `scope=full` 和 `publish_release=false`，并通过 `test_scope` 指定
 源码测试范围。每次作业的摘要列出比较提交、选组原因和实际测试耗时。
 
-启用 VPS 下载源时，将 HTTPS 站点地址保存在仓库的 Actions secret
+更新器优先使用 GitHub 检查所选通道和下载更新。GitHub 源不可用时，
+更新器会尝试对应通道的 VPS 镜像。GitHub 沿用系统默认信任和代理。
+
+启用 VPS 镜像时，将 HTTPS 站点地址保存在仓库的 Actions secret
 `AURA_UPDATE_VPS_URL` 中。允许发布的构建会将地址编码到 `更新.exe` 的资源里。
 使用专用 CA 时，把 CA 的公开 PEM 证书保存为 Actions secret `AURA_UPDATE_VPS_CA_PEM`。
-更新器直连 VPS，并仅在这条连接使用专用 CA。GitHub 回退沿用系统默认信任和代理。
+更新器直连 VPS，并仅在这条连接使用专用 CA。
 本地构建或试跑可通过同名环境变量指定地址。没有配置地址的构建直接使用 GitHub。
 地址编码用于避免源码扫描，发行包中仍可还原该地址。
 
 VPS 上用 `python -m scripts.release.serve_update_mirror` 启动下载服务。
-服务读取镜像目录中的 `channels/stable.json` 和 `channels/experimental.json`，
-索引包含 `tag`、`size`（字节）和 `sha256`。先下载并核对 GitHub 的校验清单，
-再发布 `releases/download/<tag>/AuraResonance-<tag>-win-x64-cpu.zip` 和对应索引。
-两个通道使用同一个服务进程，安装包通过下载队列交付。
+正式版和测试版分别读取镜像目录中的 `channels/stable.json` 和
+`channels/experimental.json`。索引保留 CPU ZIP 的 `tag`、`size`（字节）和
+`sha256`。两个通道使用同一个服务进程，安装包通过下载队列交付。
+ZIP 可以用 HTTP `Range` 和 `If-Range` 下载指定字节段或断点续传，
+校验标识 `ETag` 基于 ZIP 的 SHA-256。
+
 用 `python -m scripts.release.sync_update_mirror --mirror <镜像目录>` 同步两个通道。
-各通道校验新包成功后才切换索引，并清理该通道的旧 ZIP。
+同步从该版本的 GitHub `SHA256SUMS.txt` 取 CPU ZIP 的校验值。如果同一清单列出
+`AuraResonance-<tag>-win-x64-cpu.files.json.gz`，同步也按清单校验这份文件索引。
+每个通道分别同步，确认要发布的文件可用后才原子替换该通道索引。
+文件索引随对应版本一起公布。只有 CPU ZIP 的历史版本仍可通过镜像整包更新。
 
 行为单元套件输出最慢的 15 项耗时，后续优化以实际慢项和重复断言为依据。
 已合并跨文件的同一几何搜索、原生眼睛素材直角遍历，以及已有精确场景断言覆盖的

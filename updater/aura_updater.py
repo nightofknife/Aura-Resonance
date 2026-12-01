@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import ctypes
 from ctypes import wintypes
-from dataclasses import dataclass
 import hashlib
 import json
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
@@ -18,11 +16,15 @@ import sys
 import subprocess
 import time
 import uuid
-from typing import Any, Callable, Iterable, Literal
-import urllib.parse
-import urllib.request
-import urllib.error
+from typing import Any, Callable, Iterable, Mapping
+from urllib.error import HTTPError
 import zipfile
+
+
+if not getattr(sys, "frozen", False) and "--desktop-mode" in sys.argv[1:]:
+    sys.dont_write_bytecode = True
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 from packages.aura_core.release_manifest import (
@@ -30,23 +32,40 @@ from packages.aura_core.release_manifest import (
     LATEST_CHECKSUMS_URL,
     MAX_CHECKSUM_BYTES,
     RELEASES_URL,
-    parse_cpu_manifest,
     release_version_key,
 )
 from packages.aura_core.update_mirror import (
     MIRROR_CA_FILE_ENV, MIRROR_URL_ENV, NETWORK_ERRORS, MirrorClient, MirrorError, MirrorRelease,
 )
+from packages.aura_core.update_route import (
+    MIRROR_CA_RESOURCE,
+    MIRROR_ENDPOINT_RESOURCE,
+    AssetVerificationError,
+    BothSourcesUnavailable,
+    GitHubUnavailable,
+    LatestRelease,
+    NoChannelRelease,
+    ReleaseAsset,
+    UpdateChannel,
+    UpdateError,
+    UpdatePurpose as UpdateMethod,
+    UpdateRoute,
+    _configured_mirror_ca,
+    _configured_mirror_url,
+    _open_url,
+    _request,
+    fetch_latest_release,
+    is_newer_release,
+    require_channel_tag,
+)
 
 
-UpdateChannel = Literal["stable", "experimental"]
 CHANNEL_LABELS = {"stable": "正式版", "experimental": "测试版"}
 FAILURE_MESSAGE = "更新失败，请前往 GitHub Releases 手动下载最新版本。"
-MIRROR_ENDPOINT_RESOURCE = "aura-update-endpoint.dat"
-MIRROR_CA_RESOURCE = "aura-update-ca.pem"
-MAX_INDEX_BYTES = 4096
 MAX_ARCHIVE_ENTRIES = 200_000
 MAX_EXTRACTED_BYTES = 16 * 1024 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
+DOWNLOAD_PROGRESS_BYTES = 16 * 1024 * 1024
 MIRROR_DOWNLOAD_ATTEMPTS = 3
 WINDOWS_DIRECTORY_PATH_LIMIT = 248
 LOG = logging.getLogger("AuraUpdater")
@@ -78,32 +97,15 @@ REQUIRED_RELEASE_PATHS = (
     "BUILD-INFO.json",
     "BUILD-INFO.txt",
 )
+WPF_EXECUTABLE = "runtime/wpf/Aura.Wpf.exe"
+WPF_HOST_EXECUTABLE = "runtime/AuraDesktopHost.exe"
 MANAGED_PROCESS_PATHS = (
     "AuraResonanceGui.exe",
     "runtime/AuraResonanceRuntime.exe",
     "runtime/aura.exe",
+    WPF_EXECUTABLE,
+    WPF_HOST_EXECUTABLE,
 )
-
-
-class UpdateError(RuntimeError):
-    pass
-
-
-class AssetVerificationError(UpdateError):
-    pass
-
-
-@dataclass(frozen=True)
-class ReleaseAsset:
-    name: str
-    url: str
-
-
-@dataclass(frozen=True)
-class LatestRelease:
-    tag: str
-    assets: tuple[ReleaseAsset, ...]
-    checksums: dict[str, str]
 
 
 def parse_version(value: Any) -> tuple[int, int, int] | None:
@@ -148,107 +150,6 @@ def application_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def _request(url: str, *, accept: str) -> urllib.request.Request:
-    return urllib.request.Request(
-        url,
-        headers={
-            "Accept": accept,
-            "User-Agent": "AuraResonanceUpdater/1",
-        },
-    )
-
-
-def _open_url(
-    request: urllib.request.Request,
-    *,
-    opener: Callable[..., Any] | None,
-    timeout_sec: float,
-):
-    open_url = opener or urllib.request.urlopen
-    for attempt in range(3):
-        try:
-            return open_url(request, timeout=max(float(timeout_sec), 0.1))
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            if attempt == 2 or (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
-                raise
-            LOG.warning("phase=network_retry attempt=%s reason=%s", attempt + 1, exc)
-            time.sleep(0.5 * (attempt + 1))
-
-
-def _fetch_experimental_tag(
-    *, opener: Callable[..., Any] | None, timeout_sec: float,
-) -> str:
-    request = _request(EXPERIMENTAL_INDEX_URL, accept="application/json")
-    try:
-        with _open_url(request, opener=opener, timeout_sec=timeout_sec) as response:
-            contents = response.read(MAX_INDEX_BYTES + 1)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise UpdateError("暂时没有可用的测试版。可以重新运行更新器选择正式版。") from exc
-        raise
-
-    if len(contents) > MAX_INDEX_BYTES:
-        raise UpdateError("测试版索引过大")
-    try:
-        index = json.loads(contents)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise UpdateError("测试版索引无效") from exc
-    tag = index.get("tag") if isinstance(index, dict) else None
-    version = release_version_key(tag)
-    if (
-        not isinstance(tag, str)
-        or tag != tag.strip()
-        or version is None
-        or version.stable
-    ):
-        raise UpdateError("测试版索引缺少有效的 vX.X.X-E.编号 标签")
-    return tag
-
-
-def fetch_latest_release(
-    *,
-    channel: UpdateChannel = "stable",
-    opener: Callable[..., Any] | None = None,
-    timeout_sec: float = 15.0,
-    pinned_tag: str | None = None,
-) -> LatestRelease:
-    expected_tag = pinned_tag
-    checksums_url = LATEST_CHECKSUMS_URL
-    if expected_tag is None and channel == "experimental":
-        expected_tag = _fetch_experimental_tag(opener=opener, timeout_sec=timeout_sec)
-    if expected_tag is not None:
-        encoded_tag = urllib.parse.quote(expected_tag, safe="")
-        checksums_url = f"{RELEASES_URL}/download/{encoded_tag}/SHA256SUMS.txt"
-
-    request = _request(checksums_url, accept="text/plain")
-    with _open_url(request, opener=opener, timeout_sec=timeout_sec) as response:
-        raw = response.read(MAX_CHECKSUM_BYTES + 1)
-    if len(raw) > MAX_CHECKSUM_BYTES:
-        raise UpdateError("最新版本校验文件过大")
-
-    try:
-        tag, checksums = parse_cpu_manifest(raw)
-    except ValueError as exc:
-        raise UpdateError(str(exc)) from exc
-    if expected_tag is not None and tag != expected_tag:
-        raise UpdateError(f"预期版本为 {expected_tag}，但校验清单列出的是 {tag}")
-    version = release_version_key(tag)
-    if channel == "stable" and (version is None or not version.stable):
-        raise UpdateError("正式版通道返回了测试版清单")
-
-    name = f"AuraResonance-{tag}-win-x64-cpu.zip"
-    encoded_tag = urllib.parse.quote(tag, safe="")
-    asset = ReleaseAsset(
-        name=name,
-        url=f"{RELEASES_URL}/download/{encoded_tag}/{urllib.parse.quote(name, safe='')}",
-    )
-    return LatestRelease(
-        tag=tag,
-        assets=(asset,),
-        checksums=checksums,
-    )
-
-
 def select_asset(release: LatestRelease, suffix: str, *, exact: bool = False) -> ReleaseAsset:
     expected = suffix.casefold()
     matches = [
@@ -269,44 +170,75 @@ def download_asset(
     timeout_sec: float = 60.0,
     max_bytes: int | None = None,
     progress: Callable[[int, int | None], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> str:
+    if check_cancelled is not None:
+        check_cancelled()
     destination = _filesystem_path(_resolve_path(destination))
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = _filesystem_path(destination.with_name(destination.name + ".part"))
-    if partial.exists():
-        partial.unlink()
+    partial.unlink(missing_ok=True)
 
     digest = hashlib.sha256()
     size = 0
     request = _request(asset.url, accept="application/octet-stream")
+    request.add_header("Accept-Encoding", "identity")
     try:
-        with _open_url(request, opener=opener, timeout_sec=timeout_sec) as response:
-            total = None
+        try:
+            response = _open_url(request, opener=opener, timeout_sec=timeout_sec)
+        except (OSError, *NETWORK_ERRORS) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            raise GitHubUnavailable("无法从 GitHub 下载 CPU 完整包") from None
+        with response:
+            if getattr(response, "status", None) not in (None, 200):
+                raise AssetVerificationError(f"Unexpected download status for {asset.name}")
+            expected_size = asset.size
+            headers = getattr(response, "headers", None) or {}
+            length_header = headers.get("Content-Length")
+            if length_header is not None:
+                if not isinstance(length_header, str) or re.fullmatch(r"[0-9]{1,19}", length_header) is None:
+                    raise AssetVerificationError(f"Invalid download size for {asset.name}")
+                declared_size = int(length_header)
+                if declared_size == 0:
+                    raise AssetVerificationError(f"Invalid download size for {asset.name}")
+                if expected_size is not None and declared_size != expected_size:
+                    raise AssetVerificationError(f"Download size does not match {asset.name}")
+                expected_size = declared_size
+            if expected_size is not None and max_bytes is not None and expected_size > max_bytes:
+                raise AssetVerificationError(f"Release asset is too large: {asset.name}")
             if progress is not None:
-                headers = getattr(response, "headers", {})
-                try:
-                    length = int(headers.get("Content-Length", 0))
-                except (TypeError, ValueError):
-                    length = 0
-                total = length if length > 0 else None
-                progress(0, total)
-            with partial.open("wb") as handle:
+                progress(0, expected_size)
+            with partial.open("xb") as handle:
                 while True:
-                    chunk = response.read(1024 * 1024)
+                    if check_cancelled is not None:
+                        check_cancelled()
+                    try:
+                        chunk = response.read(1024 * 1024)
+                    except (OSError, *NETWORK_ERRORS):
+                        raise GitHubUnavailable("从 GitHub 下载 CPU 完整包时连接中断") from None
                     if not chunk:
                         break
                     size += len(chunk)
-                    if max_bytes is not None and size > max_bytes:
+                    if ((max_bytes is not None and size > max_bytes)
+                            or (expected_size is not None and size > expected_size)):
                         raise AssetVerificationError(f"Release asset is too large: {asset.name}")
                     digest.update(chunk)
                     handle.write(chunk)
                     if progress is not None:
-                        progress(size, total)
-            if progress is not None and total is None and size:
-                progress(size, size)
+                        progress(size, expected_size)
+            if expected_size is not None and size != expected_size:
+                raise AssetVerificationError(f"Download size does not match {asset.name}")
+        if check_cancelled is not None:
+            check_cancelled()
+        if progress is not None and expected_size is None and size:
+            progress(size, size)
         os.replace(partial, destination)
     except (Exception, KeyboardInterrupt):
-        partial.unlink(missing_ok=True)
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            LOG.warning("phase=download_partial_cleanup_deferred path=%s", partial)
         raise
     return digest.hexdigest()
 
@@ -352,8 +284,11 @@ def extract_release_archive(
     destination: Path,
     *,
     expected_top_level: str | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
     """Extract the validated wrapper's contents directly into destination."""
+    if check_cancelled is not None:
+        check_cancelled()
     archive_path = _filesystem_path(_resolve_path(archive_path))
     destination = _resolve_path(destination)
     staging = _filesystem_path(destination, recursive=True)
@@ -367,6 +302,8 @@ def extract_release_archive(
         if not infos or len(infos) > MAX_ARCHIVE_ENTRIES:
             raise UpdateError("Release ZIP has an invalid number of entries")
         for info in infos:
+            if check_cancelled is not None:
+                check_cancelled()
             parts = _validate_zip_member(info)
             key = "/".join(parts).rstrip("/").casefold()
             if key in seen:
@@ -390,6 +327,8 @@ def extract_release_archive(
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
         for info, parts in members:
+            if check_cancelled is not None:
+                check_cancelled()
             # The archive wrapper is validated above. Stage its contents directly.
             if len(parts) == 1:
                 continue
@@ -399,8 +338,13 @@ def extract_release_archive(
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(info, "r") as source, target.open("wb") as output:
-                shutil.copyfileobj(source, output, length=1024 * 1024)
+                while chunk := source.read(1024 * 1024):
+                    if check_cancelled is not None:
+                        check_cancelled()
+                    output.write(chunk)
 
+    if check_cancelled is not None:
+        check_cancelled()
     return destination
 
 
@@ -465,14 +409,14 @@ def managed_process_targets(root: Path) -> set[str]:
     }
 
 
-def _iter_windows_process_paths() -> Iterable[tuple[int, str]]:
+def _iter_windows_process_paths(*, strict_names: Iterable[str] = ()) -> Iterable[tuple[int, str]]:
     if os.name != "nt":
         return ()
 
     TH32CS_SNAPPROCESS = 0x00000002
-    PROCESS_TERMINATE = 0x0001
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    strict_names = {name.casefold() for name in strict_names}
 
     class PROCESSENTRY32W(ctypes.Structure):
         _fields_ = (
@@ -518,6 +462,7 @@ def _iter_windows_process_paths() -> Iterable[tuple[int, str]]:
         while has_entry:
             pid = int(entry.th32ProcessID)
             if pid and pid != os.getpid():
+                strict = entry.szExeFile.casefold() in strict_names
                 process = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
                 if process:
                     try:
@@ -525,9 +470,15 @@ def _iter_windows_process_paths() -> Iterable[tuple[int, str]]:
                         buffer = ctypes.create_unicode_buffer(size.value)
                         if kernel32.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(size)):
                             records.append((pid, buffer.value))
+                        elif strict:
+                            raise UpdateError(f"无法确认正在运行的 {entry.szExeFile}（PID {pid}）的路径")
                     finally:
                         kernel32.CloseHandle(process)
+                elif strict and ctypes.get_last_error() != 87:  # ERROR_INVALID_PARAMETER: process exited.
+                    raise UpdateError(f"无法检查正在运行的 {entry.szExeFile}（PID {pid}）")
             has_entry = bool(kernel32.Process32NextW(snapshot, ctypes.byref(entry)))
+        if strict_names and ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise UpdateError("无法完整检查正在运行的进程")
     finally:
         kernel32.CloseHandle(snapshot)
     return records
@@ -579,18 +530,27 @@ def terminate_installed_processes(
     terminator: Callable[[int], None] | None = None,
 ) -> list[int]:
     targets = managed_process_targets(root)
-    provide = process_provider or _iter_windows_process_paths
-    terminated: list[int] = []
-    for pid, image_path in provide():
+    desktop_targets = {_normalize_windows_path(root / relative) for relative in (WPF_EXECUTABLE, WPF_HOST_EXECUTABLE)}
+    running = process_provider() if process_provider is not None else _iter_windows_process_paths(
+        strict_names=(Path(WPF_EXECUTABLE).name, Path(WPF_HOST_EXECUTABLE).name),
+    )
+    matches = []
+    for pid, image_path in running:
         if int(pid) == os.getpid():
             continue
-        if _normalize_windows_path(image_path) in targets:
-            if terminator is None:
-                _terminate_windows_pid(int(pid), _normalize_windows_path(image_path))
-            else:
-                terminator(int(pid))
-            LOG.info("phase=process_stopped pid=%s path=%s", pid, image_path)
-            terminated.append(int(pid))
+        normalized = _normalize_windows_path(image_path)
+        if normalized in desktop_targets:
+            raise UpdateError("请先正常退出此安装目录的 Aura 桌面客户端和后台任务，再运行独立更新器")
+        if normalized in targets:
+            matches.append((int(pid), image_path, normalized))
+    terminated: list[int] = []
+    for pid, image_path, normalized in matches:
+        if terminator is None:
+            _terminate_windows_pid(pid, normalized)
+        else:
+            terminator(pid)
+        LOG.info("phase=process_stopped pid=%s path=%s", pid, image_path)
+        terminated.append(pid)
     if process_provider is None:
         remaining = [(pid, path) for pid, path in _iter_windows_process_paths()
                      if _normalize_windows_path(path) in targets]
@@ -705,17 +665,32 @@ def recover_pending_updates(root: Path) -> bool:
     return recovered
 
 
-def install_staged_release(staged_root: Path, install_root: Path) -> None:
+def install_staged_release(
+    staged_root: Path,
+    install_root: Path,
+    *,
+    before_install: Callable[[], None] | None = None,
+    expected_hashes: Mapping[str, Mapping[str, str]] | None = None,
+) -> None:
     staged_root, install_root = _resolve_path(staged_root), _resolve_path(install_root)
-    hashes = {}
+    if expected_hashes is not None and set(expected_hashes) != set(MANAGED_PATHS):
+        raise UpdateError("安装文件校验范围与受管路径不一致")
+    hashes: dict[str, dict[str, str]] = {}
     entries = []
     for name in MANAGED_PATHS:
         source = _filesystem_path(_confined_child(staged_root, name))
         target = _filesystem_path(_confined_child(install_root, name))
         if not source.exists():
             raise UpdateError(f"Downloaded release is missing managed path {name}")
-        hashes[name] = _tree_hash(source)
+        actual_hashes = _tree_hash(source)
+        if expected_hashes is None:
+            hashes[name] = actual_hashes
+        elif actual_hashes != expected_hashes[name]:
+            raise UpdateError(f"安装前文件校验失败：{name}")
         entries.append({"name": name, "had_old": target.exists(), "state": "pending"})
+    verification_hashes = hashes if expected_hashes is None else expected_hashes
+    if before_install is not None:
+        before_install()
     transaction = _confined_child(install_root, ".update-work", "transactions", uuid.uuid4().hex)
     _filesystem_path(transaction / "backup").mkdir(parents=True)
     journal = transaction / "transaction.json"
@@ -747,8 +722,8 @@ def install_staged_release(staged_root: Path, install_root: Path) -> None:
             entry["state"] = "installed"
             _journal_write(journal, state)
             LOG.info("phase=installed path=%s", name)
-        for name, expected in hashes.items():
-            if _tree_hash(install_root / name) != expected:
+        for name in MANAGED_PATHS:
+            if _tree_hash(install_root / name) != verification_hashes[name]:
                 raise UpdateError(f"安装后文件校验失败：{name}")
         state["status"] = "completed"
         _journal_write(journal, state)
@@ -782,12 +757,16 @@ def _download_and_verify(
     *,
     opener: Callable[..., Any] | None,
     max_bytes: int = MAX_DOWNLOAD_BYTES,
+    progress: Callable[[int, int | None], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
     LOG.info("phase=download asset=%s", asset.name)
-    _write_console_line("正在从 GitHub 下载更新包……", "Downloading the update from GitHub...")
-    with _console_download_progress() as report:
-        actual = download_asset(asset, destination, opener=opener, max_bytes=max_bytes, progress=report)
-    if actual.lower() != expected_checksum(checksums, asset):
+    expected = expected_checksum(checksums, asset)
+    actual = download_asset(
+        asset, destination, opener=opener, max_bytes=max_bytes, progress=progress,
+        check_cancelled=check_cancelled,
+    )
+    if actual.lower() != expected:
         _filesystem_path(destination).unlink(missing_ok=True)
         raise AssetVerificationError(f"SHA-256 verification failed for {asset.name}")
     return destination
@@ -807,18 +786,26 @@ def _mirror_partial_path(root: Path, channel: UpdateChannel, release: MirrorRele
     return partial
 
 
+class _MirrorDownloadInterrupted(MirrorError):
+    pass
+
+
 def _download_from_mirror(
     client: MirrorClient, release: MirrorRelease, destination: Path, partial: Path,
+    *, progress: Callable[[int, int], None] | None = None,
+    on_wait: Callable[[int | None], None] | None = None,
+    on_start: Callable[[int, int], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
     def waiting(ahead: int | None) -> None:
-        if ahead is None:
-            _write_console_line("VPS 下载队列已满，正在等待入队。", "The VPS queue is full. Waiting to join.")
-        else:
-            _write_console_line(f"下载排队中，前面还有 {ahead} 位。按 Ctrl+C 取消。",
-                                f"Waiting to download. {ahead} ahead. Press Ctrl+C to cancel.")
+        LOG.info("phase=mirror_queue_wait ahead=%s", ahead)
+        if on_wait is not None:
+            on_wait(ahead)
 
     LOG.info("phase=download asset=%s", release.filename)
     for attempt in range(MIRROR_DOWNLOAD_ATTEMPTS):
+        if check_cancelled is not None:
+            check_cancelled()
         offset = partial.stat().st_size if partial.exists() else 0
         if offset > release.size:
             partial.unlink()
@@ -827,75 +814,162 @@ def _download_from_mirror(
             break
         downloaded = offset
         try:
-            with client.stream(release, offset=offset, on_wait=waiting, timeout=60) as (response, start):
+            with client.stream(
+                release, offset=offset, on_wait=waiting, timeout=60, check_cancelled=check_cancelled,
+            ) as (response, start):
                 downloaded = start
-                percent = start * 100 // release.size
-                if start:
-                    _write_console_line(f"正在从 VPS 续传 {release.tag}（{percent}%）……",
-                                        f"Resuming {release.tag} from the VPS at {percent}%...")
-                else:
-                    _write_console_line(f"正在从 VPS 下载 {release.tag}……",
-                                        f"Downloading {release.tag} from the VPS...")
-                with _console_download_progress() as report, partial.open("ab" if start else "wb") as handle:
-                    report(downloaded, release.size)
+                LOG.info("phase=mirror_download_started tag=%s offset=%s size=%s", release.tag, start, release.size)
+                if on_start is not None:
+                    on_start(start, release.size)
+                if progress is not None:
+                    progress(downloaded, release.size)
+                with partial.open("ab" if start else "wb") as handle:
                     while downloaded < release.size:
-                        chunk = response.read(min(1024 * 1024, release.size - downloaded))
+                        if check_cancelled is not None:
+                            check_cancelled()
+                        remaining = release.size - downloaded
+                        try:
+                            chunk = response.read(min(1024 * 1024, remaining))
+                        except (OSError, *NETWORK_ERRORS) as exc:
+                            raise _MirrorDownloadInterrupted(type(exc).__name__) from None
                         if not chunk:
-                            raise ConnectionError(f"VPS download ended at {downloaded}/{release.size} bytes")
+                            raise _MirrorDownloadInterrupted("unexpected_eof")
+                        if len(chunk) > remaining:
+                            raise MirrorError("VPS 安装包大小与索引不符")
                         downloaded += handle.write(chunk)
-                        report(downloaded, release.size)
-        except NETWORK_ERRORS as exc:
+                        if progress is not None:
+                            progress(downloaded, release.size)
+        except _MirrorDownloadInterrupted as exc:
             LOG.warning("phase=mirror_download_interrupted tag=%s attempt=%s received=%s size=%s reason=%s",
-                        release.tag, attempt + 1, downloaded, release.size, type(exc).__name__)
+                        release.tag, attempt + 1, downloaded, release.size, exc)
             if attempt + 1 == MIRROR_DOWNLOAD_ATTEMPTS:
                 raise
             time.sleep(0.5 * (attempt + 1))
         else:
             break
 
+    digest = hashlib.sha256()
     with partial.open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-    if digest != release.sha256:
+        while True:
+            if check_cancelled is not None:
+                check_cancelled()
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    if digest.hexdigest() != release.sha256:
         partial.unlink()
         raise AssetVerificationError(f"SHA-256 verification failed for {release.filename}")
+    if progress is not None:
+        progress(release.size, release.size)
+    if check_cancelled is not None:
+        check_cancelled()
     filesystem_destination = _filesystem_path(destination)
     filesystem_destination.parent.mkdir(parents=True, exist_ok=True)
     os.replace(partial, filesystem_destination)
     return destination
 
 
-def _report_mirror_fallback(error: Exception) -> None:
-    LOG.warning("phase=mirror_fallback reason=%s", str(error) if isinstance(error, MirrorError) else type(error).__name__)
-    _write_console_line("VPS 更新服务暂时不可用，正在切换到 GitHub。",
-                        "The VPS update service is unavailable. Switching to GitHub.")
+def _report_github_fallback() -> None:
+    LOG.info("phase=github_fallback source=vps")
 
 
-def _configured_mirror_url() -> str:
-    override = os.environ.get(MIRROR_URL_ENV, "").strip()
-    bundle = getattr(sys, "_MEIPASS", None)
-    if override or bundle is None:
-        return override
+def stage_full_package(
+    root: Path, work: Path, stage: Path, release: LatestRelease, route: UpdateRoute,
+    *, progress: Callable[[int, int], None] | None = None,
+    on_mirror_wait: Callable[[int | None], None] | None = None,
+    on_mirror_start: Callable[[int, int], None] | None = None,
+    on_verified: Callable[[], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None, opener: Callable[..., Any] | None = None,
+) -> None:
+    """Verify a CPU ZIP and place its contents into fresh staging under work."""
+    if check_cancelled is not None:
+        check_cancelled()
+    require_channel_tag(release.tag, route.channel)
+    asset = select_asset(release, f"AuraResonance-{release.tag}-win-x64-cpu.zip", exact=True)
+
+    root = _resolve_path(root)
+    work, stage = (Path(os.path.abspath(_plain_path(path))) for path in (work, stage))
     try:
-        with (Path(bundle) / MIRROR_ENDPOINT_RESOURCE).open("rb") as resource:
-            encoded = resource.read(4097)
-        if len(encoded) > 4096:
-            raise ValueError("Invalid endpoint resource size")
-        return base64.b64decode(encoded, validate=True).decode("utf-8").strip()
-    except FileNotFoundError:
-        return ""
-    except (OSError, ValueError):
-        raise MirrorError("更新器内置的 VPS 地址无法读取") from None
+        work_parts = work.relative_to(root / ".update-work").parts
+        stage_parts = stage.relative_to(work).parts
+    except ValueError as exc:
+        raise UpdateError("整包暂存路径不在安装目录的更新工作目录内") from exc
+    if not work_parts or not stage_parts:
+        raise UpdateError("整包下载和解压需要独立的工作及暂存目录")
+    work = _confined_child(root, ".update-work", *work_parts)
+    stage = _confined_child(work, *stage_parts)
+    archive = _confined_child(work, asset.name)
+    staged_path = _filesystem_path(stage, recursive=True)
+    if stage.is_relative_to(archive) or os.path.lexists(staged_path):
+        raise UpdateError("整包暂存目录必须是新的目录")
+
+    previous_step: tuple[int, int] | None = None
+
+    def report(done: int, total: int | None) -> None:
+        nonlocal previous_step
+        total = -1 if total is None else total
+        step = (total, done * 100 // total if total > 0 else done // DOWNLOAD_PROGRESS_BYTES)
+        if progress is not None and step != previous_step:
+            previous_step = step
+            progress(done, total)
+
+    report_progress = report if progress is not None else None
+    use_mirror = route.using_mirror
+    if not use_mirror:
+        try:
+            _download_and_verify(
+                asset, archive, release.checksums, opener=opener, progress=report_progress,
+                check_cancelled=check_cancelled,
+            )
+        except (GitHubUnavailable, AssetVerificationError) as exc:
+            LOG.warning("phase=github_download_failed reason=%s", type(exc).__name__)
+            use_mirror = True
+    if use_mirror:
+        if check_cancelled is not None:
+            check_cancelled()
+        _report_github_fallback()
+        mirror, mirrored = route.mirror_for(release, purpose="full")
+        if check_cancelled is not None:
+            check_cancelled()
+        partial = _mirror_partial_path(root, route.channel, mirrored)
+        try:
+            _download_from_mirror(
+                mirror, mirrored, archive, partial, progress=report_progress,
+                on_wait=on_mirror_wait, on_start=on_mirror_start, check_cancelled=check_cancelled,
+            )
+        except (MirrorError, AssetVerificationError) as exc:
+            LOG.warning("phase=mirror_download_failed reason=%s", type(exc).__name__)
+            raise BothSourcesUnavailable("下载或校验所选版本的 CPU 完整包") from None
+
+    if on_verified is not None:
+        on_verified()
+    unpack = _confined_child(work, f"unpack-{uuid.uuid4().hex}")
+    try:
+        extract_release_archive(archive, unpack, expected_top_level=archive.stem, check_cancelled=check_cancelled)
+        validate_staged_release(unpack, tag=release.tag, profile="cpu")
+        if check_cancelled is not None:
+            check_cancelled()
+        staged_path.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(_filesystem_path(unpack, recursive=True), staged_path)
+    except (Exception, KeyboardInterrupt):
+        shutil.rmtree(_filesystem_path(unpack, recursive=True), ignore_errors=True)
+        raise
+    LOG.info("phase=staged tag=%s", release.tag)
 
 
-def _configured_mirror_ca() -> Path | None:
-    override = os.environ.get(MIRROR_CA_FILE_ENV, "").strip()
-    if override:
-        return Path(override)
-    bundle = getattr(sys, "_MEIPASS", None)
-    if bundle is None:
-        return None
-    ca_file = Path(bundle) / MIRROR_CA_RESOURCE
-    return ca_file if ca_file.is_file() else None
+def snapshot_staged_release(
+    stage: Path, *, check_cancelled: Callable[[], None] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Capture managed file hashes before an updater waits for apply approval."""
+    hashes = {}
+    for name in MANAGED_PATHS:
+        if check_cancelled is not None:
+            check_cancelled()
+        hashes[name] = _tree_hash(_confined_child(stage, name))
+    if check_cancelled is not None:
+        check_cancelled()
+    return hashes
 
 
 @contextmanager
@@ -926,6 +1000,8 @@ def perform_update(
     *,
     channel: UpdateChannel = "stable",
     opener: Callable[..., Any] | None = None,
+    update_method: UpdateMethod = "full",
+    report_status: Callable[[str, str], None] | None = None,
 ) -> bool:
     root = _resolve_path(root)
     with update_lock(root):
@@ -937,73 +1013,123 @@ def perform_update(
             terminate_installed_processes(root)
         if recover_pending_updates(root):
             raise UpdateError("已恢复上次中断的更新，请重新运行更新器检查新版")
-        return _perform_update_locked(root, channel=channel, opener=opener)
+        return _perform_update_locked(
+            root, channel=channel, opener=opener, update_method=update_method,
+            report_status=report_status if report_status is not None else _write_console_line,
+        )
 
 
 def _perform_update_locked(
     root: Path, *, channel: UpdateChannel, opener: Callable[..., Any] | None,
+    update_method: UpdateMethod = "full",
+    report_status: Callable[[str, str], None] | None = None,
 ) -> bool:
+    if update_method not in ("full", "incremental"):
+        raise UpdateError("更新方式无效")
     current_tag, profile = load_installed_release(root)
-    LOG.info("phase=check_version installed=%s profile=%s channel=%s", current_tag, profile, channel)
-    mirror, mirrored_release, release = None, None, None
-    try:
-        mirror_url = _configured_mirror_url()
-        if mirror_url:
-            mirror = MirrorClient(mirror_url, opener=opener, ca_file=_configured_mirror_ca())
-            mirrored_release = mirror.latest(channel)
-    except MirrorError as exc:
-        _report_mirror_fallback(exc)
-    if mirrored_release is None:
-        release = fetch_latest_release(channel=channel, opener=opener)
-    selected_tag = mirrored_release.tag if mirrored_release is not None else release.tag
-    current_version = release_version_key(current_tag)
-    latest_version = release_version_key(selected_tag)
-    if latest_version is None or current_version is None:
-        raise UpdateError("Release version is invalid")
-    same_base_channel_switch = (
-        channel == "experimental"
-        and current_version.stable
-        and not latest_version.stable
-        and latest_version[:3] == current_version[:3]
-    )
-    if latest_version <= current_version and not same_base_channel_switch:
+    LOG.info("phase=check_version installed=%s profile=%s channel=%s method=%s",
+             current_tag, profile, channel, update_method)
+    route = UpdateRoute(channel, opener=opener)
+    release = route.latest(purpose=update_method)
+    selected_tag = release.tag
+    if not is_newer_release(current_tag, selected_tag, channel):
         LOG.info("phase=already_current latest=%s", selected_tag)
         return False
+    if update_method == "incremental" and release.sidecar_sha256 is None:
+        raise UpdateError("所选版本没有增量文件索引，请重新运行更新器并选择完整包（--update-method full）")
 
-    work_root = _confined_child(root, ".update-work", "downloads", uuid.uuid4().hex)
-    main_archive = None
-    partial = None
-    if mirrored_release is not None:
-        assert mirror is not None
-        partial = _mirror_partial_path(root, channel, mirrored_release)
-        try:
-            main_archive = _download_from_mirror(
-                mirror, mirrored_release, work_root / mirrored_release.filename, partial,
-            )
-        except (MirrorError, AssetVerificationError, *NETWORK_ERRORS) as exc:
-            _report_mirror_fallback(exc)
-            release = fetch_latest_release(channel=channel, opener=opener, pinned_tag=selected_tag)
-    if main_archive is None:
-        assert release is not None
-        main_asset = select_asset(release, f"-win-x64-{profile}.zip")
-        main_archive = _download_and_verify(main_asset, work_root / main_asset.name, release.checksums, opener=opener)
-    _write_console_line("下载校验通过，正在解压更新包……", "Download verified. Extracting the update...")
-    staged_root = extract_release_archive(
-        main_archive,
-        work_root / "staging",
-        expected_top_level=main_archive.stem,
+    work = _confined_child(root, ".update-work", "downloads", uuid.uuid4().hex)
+    stage = work / "staging"
+    expected_hashes = None
+    progress_label, ascii_progress_label = (
+        ("完整包下载", "Full package download") if update_method == "full" else ("增量下载", "Incremental download")
     )
-    validate_staged_release(staged_root, tag=selected_tag, profile=profile)
-    LOG.info("phase=staged tag=%s", selected_tag)
-    _write_console_line("正在安装更新……", "Installing the update...")
-    terminate_installed_processes(root)
-    install_staged_release(staged_root, root)
-    if partial is not None:
+    reported_percent = 0
+    reported_byte_step = 0
+
+    def progress(done: int, total: int) -> None:
+        nonlocal reported_percent, reported_byte_step
+        if report_status is None:
+            return
+        if total > 0:
+            percent = done * 100 // total
+            if percent >= reported_percent + 10 or (percent == 100 and reported_percent != 100):
+                reported_percent = percent
+                report_status(f"{progress_label} {percent}%", f"{ascii_progress_label} {percent}%")
+        else:
+            byte_step = done // DOWNLOAD_PROGRESS_BYTES
+            if byte_step > reported_byte_step:
+                reported_byte_step = byte_step
+                report_status(f"{progress_label} {done:,} 字节", f"{ascii_progress_label} {done:,} bytes")
+
+    def mirror_waiting(ahead: int | None) -> None:
+        if report_status is None:
+            return
+        if ahead is None:
+            report_status("VPS 下载队列已满，正在等待入队。", "The VPS queue is full. Waiting to join.")
+        else:
+            report_status(
+                f"下载排队中，前面还有 {ahead} 位。按 Ctrl+C 取消。",
+                f"Waiting to download. {ahead} ahead. Press Ctrl+C to cancel.",
+            )
+
+    def mirror_started(offset: int, total: int) -> None:
+        nonlocal reported_percent
+        if report_status is None:
+            return
+        reported_percent = offset * 100 // total
+        if offset:
+            report_status(
+                f"正在从 VPS 续传 {selected_tag}（{reported_percent}%）……",
+                f"Resuming {selected_tag} from the VPS at {reported_percent}%...",
+            )
+        else:
+            report_status(f"正在从 VPS 下载 {selected_tag}……", f"Downloading {selected_tag} from the VPS...")
+
+    def before_install() -> None:
+        route.latest(expected=release, purpose=update_method)
+        LOG.info("phase=ready_to_install tag=%s method=%s", selected_tag, update_method)
+        if report_status is not None:
+            report_status("正在安装更新……", "Installing the update...")
+        terminate_installed_processes(root)
+
+    def download_verified() -> None:
+        if report_status is not None:
+            report_status("下载校验通过，正在解压更新包……", "Download verified. Extracting the update...")
+
+    try:
+        if update_method == "full":
+            if report_status is not None and not route.using_mirror:
+                report_status("正在从 GitHub 下载更新包……", "Downloading the update from GitHub...")
+            progress_output = _console_download_progress() if report_status is _write_console_line else nullcontext(progress)
+            with progress_output as report:
+                stage_full_package(
+                    root, work, stage, release, route, opener=opener, progress=report,
+                    on_mirror_wait=mirror_waiting, on_mirror_start=mirror_started, on_verified=download_verified,
+                )
+        else:
+            from updater.delta_files import stage_delta
+
+            def mirror_provider() -> tuple[MirrorClient, MirrorRelease]:
+                mirror = route.mirror_for(release, purpose="incremental")
+                _report_github_fallback()
+                return mirror
+
+            expected_hashes = stage_delta(
+                root, stage, release, progress,
+                mirror_provider=mirror_provider, prefer_mirror=route.using_mirror,
+            )
+
+        validate_staged_release(stage, tag=selected_tag, profile=profile)
+        install_staged_release(stage, root, before_install=before_install, expected_hashes=expected_hashes)
+    finally:
         try:
-            partial.unlink(missing_ok=True)
-        except OSError:
-            LOG.warning("phase=mirror_partial_cleanup_deferred path=%s", partial)
-    shutil.rmtree(_filesystem_path(work_root, recursive=True), ignore_errors=True)
+            cleanup = _confined_child(root, ".update-work", "downloads", work.name)
+            shutil.rmtree(_filesystem_path(cleanup, recursive=True))
+        except FileNotFoundError:
+            pass
+        except (OSError, UpdateError):
+            LOG.warning("phase=staging_cleanup_deferred path=%s", work)
     return True
 
 
@@ -1017,13 +1143,19 @@ def self_check() -> None:
         raise UpdateError("Portable-data preservation self-check failed")
 
 
-def _launch_helper(root: Path, *, channel: UpdateChannel = "stable") -> None:
+def _launch_helper(
+    root: Path, *, channel: UpdateChannel = "stable", update_method: UpdateMethod = "full",
+) -> None:
     # Start a standalone copy before downloading or modifying anything. Only
     # the helper acquires the install lock, so there is no lock handoff gap.
     directory = _confined_child(root, ".update-work", "helpers", uuid.uuid4().hex)
     _filesystem_path(directory).mkdir(parents=True)
     helper = directory / "AuraUpdateHelper.exe"
-    shutil.copy2(_filesystem_path(Path(sys.executable)), _filesystem_path(helper))
+    try:
+        shutil.copy2(_filesystem_path(Path(sys.executable)), _filesystem_path(helper))
+    except (Exception, KeyboardInterrupt):
+        shutil.rmtree(_filesystem_path(directory, recursive=True), ignore_errors=True)
+        raise
     env = os.environ.copy()
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(directory)
@@ -1031,7 +1163,7 @@ def _launch_helper(root: Path, *, channel: UpdateChannel = "stable") -> None:
         close_session, make_resume_descriptor, session_environment, start_session,
     )
     from packages.aura_core.observability.logging.stream_capture import install_capture, uninstall_capture
-    LOG.info("phase=helper_staged channel=%s path=%s", channel, helper)
+    LOG.info("phase=helper_staged channel=%s method=%s path=%s", channel, update_method, helper)
     descriptor = make_resume_descriptor()
     env.update(session_environment(descriptor))
     # Transfer file ownership before spawning. The original executable must
@@ -1039,9 +1171,12 @@ def _launch_helper(root: Path, *, channel: UpdateChannel = "stable") -> None:
     uninstall_capture()
     close_session()
     try:
-        subprocess.Popen([str(helper), "--apply-root", str(root), "--channel", channel], cwd=root, env=env,
-                         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0), close_fds=True)
+        subprocess.Popen(
+            [str(helper), "--apply-root", str(root), "--channel", channel, "--update-method", update_method],
+            cwd=root, env=env, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0), close_fds=True,
+        )
     except Exception:
+        shutil.rmtree(_filesystem_path(directory, recursive=True), ignore_errors=True)
         start_session(descriptor["log_root"], descriptor=descriptor, cleanup=False, role="updater")
         install_capture(native_stderr=True, capture_stdout=False)
         raise
@@ -1111,6 +1246,8 @@ def _console_download_progress():
 
     def report(received: int, total: int | None) -> None:
         nonlocal next_frame, next_log_percent, displayed
+        if total is not None and total <= 0:
+            total = None
         now = time.monotonic()
         if displayed and now < next_frame and (total is None or received < total):
             return
@@ -1127,8 +1264,11 @@ def _console_download_progress():
                 LOG.info("phase=download_progress received=%s total=%s percent=%s", received, total, percent)
                 next_log_percent = (percent // 10 + 1) * 10
         stream.write(f"\r{line}" if interactive else f"{line}\n")
-        stream.flush()
         displayed = True
+        if interactive and total is not None and received >= total:
+            stream.write("\n")
+            displayed = False
+        stream.flush()
 
     try:
         yield report
@@ -1171,7 +1311,9 @@ def _report_failure(error: BaseException, *, wait_for_enter: bool) -> None:
         _wait_for_enter_after_failure()
 
 
-def choose_update_channel() -> UpdateChannel | None:
+def choose_update_channel(
+    *, include_method: bool = False,
+) -> UpdateChannel | tuple[UpdateChannel, UpdateMethod] | None:
     import tkinter as tk
     from tkinter import ttk
 
@@ -1180,11 +1322,17 @@ def choose_update_channel() -> UpdateChannel | None:
     window.title("Aura 更新")
     window.resizable(False, False)
     channel = tk.StringVar(master=window, value="stable")
-    selection: UpdateChannel | None = None
+    method = tk.StringVar(master=window, value="full") if include_method else None
+    selection: UpdateChannel | tuple[UpdateChannel, UpdateMethod] | None = None
 
     def confirm(_event: object = None) -> None:
         nonlocal selection
-        selection = "experimental" if channel.get() == "experimental" else "stable"
+        selected_channel: UpdateChannel = "experimental" if channel.get() == "experimental" else "stable"
+        if method is None:
+            selection = selected_channel
+        else:
+            selected_method: UpdateMethod = "incremental" if method.get() == "incremental" else "full"
+            selection = (selected_channel, selected_method)
         window.destroy()
 
     content = ttk.Frame(window, padding=20)
@@ -1195,6 +1343,13 @@ def choose_update_channel() -> UpdateChannel | None:
         sticky="w", pady=(8, 0),
     )
     ttk.Label(content, text="测试版可提前体验新功能，可能不稳定。").grid(sticky="w", pady=(6, 16))
+
+    if method is not None:
+        ttk.Label(content, text="选择更新方式").grid(sticky="w", pady=(0, 12))
+        ttk.Radiobutton(content, text="完整包更新", variable=method, value="full").grid(sticky="w")
+        ttk.Radiobutton(content, text="增量更新", variable=method, value="incremental").grid(
+            sticky="w", pady=(8, 16),
+        )
 
     buttons = ttk.Frame(content)
     buttons.grid(sticky="e")
@@ -1218,13 +1373,38 @@ def choose_update_channel() -> UpdateChannel | None:
 
 def main(
     argv: list[str] | None = None,
-    *, channel_picker: Callable[[], UpdateChannel | None] | None = None,
+    *, channel_picker: Callable[[], UpdateChannel | tuple[UpdateChannel, UpdateMethod] | None] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description="Aura 独立更新器")
     parser.add_argument("--self-check", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--apply-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--channel", choices=CHANNEL_LABELS, help="指定更新通道并跳过选择窗口")
+    parser.add_argument("--update-method", choices=("full", "incremental"), help="指定更新方式并跳过选择窗口")
+    parser.add_argument("--desktop-mode", choices=("check", "update"), help=argparse.SUPPRESS)
+    parser.add_argument("--target-tag", help=argparse.SUPPRESS)
+    parser.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--expected-tag", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-channel", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-cpu-sha256", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-sidecar-sha256", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.desktop_mode != "update" and any(value is not None for value in (
+        args.expected_tag, args.expected_channel, args.expected_cpu_sha256, args.expected_sidecar_sha256,
+    )):
+        parser.error("Expected release identity arguments require --desktop-mode update")
+    if args.desktop_mode:
+        from updater.desktop_update import run_desktop_update
+
+        if args.desktop_mode == "check":
+            return run_desktop_update(args.desktop_mode, args.apply_root, args.channel, args.target_tag, args.parent_pid)
+        return run_desktop_update(
+            args.desktop_mode, args.apply_root, args.channel, args.target_tag, args.parent_pid,
+            expected_tag=args.expected_tag, expected_channel=args.expected_channel,
+            expected_cpu_sha256=args.expected_cpu_sha256, expected_sidecar_sha256=args.expected_sidecar_sha256,
+            update_method=args.update_method or "incremental",
+        )
+    if args.target_tag is not None or args.parent_pid is not None:
+        parser.error("--target-tag and --parent-pid require --desktop-mode")
     if args.self_check:
         check_logging = bool(str(os.environ.get("AURA_LOG_ROOT") or "").strip())
         try:
@@ -1255,22 +1435,32 @@ def main(
     log_path = None
     try:
         channel = args.channel or "stable"
-        if args.channel is None and args.apply_root is None and channel_picker is not None:
-            channel = channel_picker()
-            if channel is None:
+        update_method = args.update_method
+        if args.channel is None and update_method is None and args.apply_root is None and channel_picker is not None:
+            selection = channel_picker()
+            if selection is None:
                 return 0
+            if isinstance(selection, tuple):
+                channel, update_method = selection
+            else:
+                channel = selection
+        method_option = {} if update_method is None else {"update_method": update_method}
         log_path = _setup_log(root, resume=bool(args.apply_root))
         if getattr(sys, "frozen", False) and args.apply_root is None:
-            _launch_helper(root, channel=channel)
+            _launch_helper(root, channel=channel, **method_option)
             return 0
         if args.apply_root:
             _wait_for_updater_exit(root)
         _write_console_line(f"正在检查最新{CHANNEL_LABELS[channel]}……", f"Checking the {channel} channel...")
-        updated = perform_update(root, channel=channel)
-        if updated:
-            _write_console_line("更新完成。", "Update completed.")
+        try:
+            updated = perform_update(root, channel=channel, report_status=_write_console_line, **method_option)
+        except NoChannelRelease:
+            _write_console_line("所选通道暂时没有可用版本。", "No release is currently available on the selected channel.")
         else:
-            _write_console_line("所选通道没有比当前版本更新的版本。", "No newer release on the selected channel.")
+            if updated:
+                _write_console_line("更新完成。", "Update completed.")
+            else:
+                _write_console_line("所选通道没有比当前版本更新的版本。", "No newer release on the selected channel.")
         if args.apply_root:
             _wait_for_enter_after_failure()
         return 0
@@ -1291,4 +1481,4 @@ def main(
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(channel_picker=choose_update_channel))
+    raise SystemExit(main(channel_picker=lambda: choose_update_channel(include_method=True)))
