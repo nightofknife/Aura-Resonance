@@ -17,6 +17,7 @@ from packages.aura_core.observability.logging.core_logger import logger
 
 from ..contracts import CaptureResult, TargetRuntimeError
 from ..runtime_config import windows_build_number
+from .dpi import physical_pixel_context, window_pixel_context
 from .window_target import WindowTarget
 from .wgc_session import PersistentWgcSession
 
@@ -123,13 +124,38 @@ class BaseWindowsCaptureBackend:
         raise NotImplementedError
 
 
-class WindowsGdiCaptureBackend(BaseWindowsCaptureBackend):
+def _client_pixel_frame(image: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    width, height = size
+    if image.shape[:2] == (height, width):
+        return image.copy()
+    # Downsample the composited client after removing the non-client frame.
+    interpolation = cv2.INTER_AREA if width <= image.shape[1] and height <= image.shape[0] else cv2.INTER_LINEAR
+    return cv2.resize(image, size, interpolation=interpolation)
+
+
+class _DesktopCaptureBackend(BaseWindowsCaptureBackend):
+    """Desktop grabbers take a physical screen box; tasks take client pixels."""
+
+    @physical_pixel_context()
+    def _capture_roi(self, roi: tuple[int, int, int, int]) -> np.ndarray:
+        left, top, screen_width, screen_height = self.target.get_client_rect_screen()
+        client_size = self.target.get_client_rect()[2:]
+        x, y, width, height = roi
+        if (screen_width, screen_height) == client_size:
+            return self._grab_screen_box((left + x, top + y, left + x + width, top + y + height))
+        # Use the same sampling grid for a single pixel, an ROI, and a full frame.
+        image = self._grab_screen_box((left, top, left + screen_width, top + screen_height))
+        frame = _client_pixel_frame(image, client_size)
+        return frame[y : y + height, x : x + width].copy()
+
+    def _grab_screen_box(self, bbox: tuple[int, int, int, int]) -> np.ndarray:
+        raise NotImplementedError
+
+
+class WindowsGdiCaptureBackend(_DesktopCaptureBackend):
     backend_name = "gdi"
 
-    def _capture_roi(self, roi: tuple[int, int, int, int]) -> np.ndarray:
-        left, top, _, _ = self.target.get_client_rect_screen()
-        x, y, width, height = roi
-        bbox = (left + x, top + y, left + x + width, top + y + height)
+    def _grab_screen_box(self, bbox: tuple[int, int, int, int]) -> np.ndarray:
         try:
             image = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
         except Exception as exc:
@@ -352,24 +378,30 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
         return self._crop_wgc_frame_to_client(rgb)
 
     def _crop_wgc_frame_to_client(self, frame: np.ndarray) -> np.ndarray:
-        _, _, client_width, client_height = self.target.get_client_rect()
+        client_size = self.target.get_client_rect()[2:]
+        client_left, client_top, screen_width, screen_height = self.target.get_client_rect_screen()
         frame_height, frame_width = frame.shape[:2]
-        if frame_width == client_width and frame_height == client_height:
-            return frame.copy()
+        if (frame_width, frame_height) == (screen_width, screen_height):
+            return _client_pixel_frame(frame, client_size)
 
-        client_left, client_top, _, _ = self.target.get_client_rect_screen()
-        frame_bounds = _get_dwm_extended_frame_bounds(self.target.hwnd) or self.target.get_window_rect_screen()
+        # A cached texture from before a DPI/geometry change may still be larger
+        # than the new client. Only use an origin for the frame we actually have.
+        frame_bounds = _get_dwm_extended_frame_bounds(self.target.hwnd)
+        if frame_bounds is None or frame_bounds[2:] != (frame_width, frame_height):
+            frame_bounds = self.target.get_window_rect_screen()
         frame_left, frame_top, _, _ = frame_bounds
         offset_x = int(client_left) - int(frame_left)
         offset_y = int(client_top) - int(frame_top)
 
         if (
-            offset_x >= 0
+            frame_bounds[2:] == (frame_width, frame_height)
+            and offset_x >= 0
             and offset_y >= 0
-            and offset_x + client_width <= frame_width
-            and offset_y + client_height <= frame_height
+            and offset_x + screen_width <= frame_width
+            and offset_y + screen_height <= frame_height
         ):
-            return frame[offset_y : offset_y + client_height, offset_x : offset_x + client_width].copy()
+            client = frame[offset_y : offset_y + screen_height, offset_x : offset_x + screen_width]
+            return _client_pixel_frame(client, client_size)
 
         raise TargetRuntimeError(
             "windows_capture_failed",
@@ -377,7 +409,8 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
             {
                 "backend": self.backend_name,
                 "frame_shape": list(frame.shape),
-                "client_rect_screen": [int(client_left), int(client_top), int(client_width), int(client_height)],
+                "client_rect_screen": [int(client_left), int(client_top), int(screen_width), int(screen_height)],
+                "client_size": list(client_size),
                 "frame_bounds_screen": list(frame_bounds),
                 "client_offset": [int(offset_x), int(offset_y)],
             },
@@ -480,9 +513,10 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
         }
 
 
-class WindowsDxgiCaptureBackend(BaseWindowsCaptureBackend):
+class WindowsDxgiCaptureBackend(_DesktopCaptureBackend):
     backend_name = "dxgi"
 
+    @physical_pixel_context()
     def __init__(self, target: WindowTarget, config: dict[str, Any] | None = None):
         super().__init__(target, config)
         module_name = str(self.config.get("module_name") or "dxcam")
@@ -520,10 +554,13 @@ class WindowsDxgiCaptureBackend(BaseWindowsCaptureBackend):
             except Exception:
                 pass
 
-    def _capture_roi(self, roi: tuple[int, int, int, int]) -> np.ndarray:
-        left, top, _, _ = self.target.get_client_rect_screen()
-        x, y, width, height = roi
-        region = (left + x, top + y, left + x + width, top + y + height)
+    def _grab_screen_box(self, bbox: tuple[int, int, int, int]) -> np.ndarray:
+        # dxcam 0.3 grabs from a single output, whose origin can be negative.
+        output = getattr(self._camera, "_output", None)
+        desktop = getattr(getattr(output, "desc", None), "DesktopCoordinates", None)
+        origin_x, origin_y = (int(desktop.left), int(desktop.top)) if desktop is not None else (0, 0)
+        left, top, right, bottom = bbox
+        region = (left - origin_x, top - origin_y, right - origin_x, bottom - origin_y)
         try:
             frame = self._camera.grab(region=region)
         except Exception as exc:
@@ -545,6 +582,11 @@ class WindowsPrintWindowCaptureBackend(BaseWindowsCaptureBackend):
     backend_name = "printwindow"
 
     def _capture_roi(self, roi: tuple[int, int, int, int]) -> np.ndarray:
+        # The target paints WM_PRINTCLIENT into the bitmap in its own client units.
+        with window_pixel_context(self.target.hwnd):
+            return self._print_client(roi)
+
+    def _print_client(self, roi: tuple[int, int, int, int]) -> np.ndarray:
         _, _, client_width, client_height = self.target.get_client_rect()
         hwnd = self.target.hwnd
 

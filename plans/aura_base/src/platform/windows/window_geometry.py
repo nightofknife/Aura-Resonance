@@ -12,6 +12,7 @@ from packages.aura_core.observability.logging.core_logger import logger
 
 from ..contracts import TargetRuntimeError
 from ..runtime_config import RuntimeWindowSpecConfig
+from .dpi import physical_pixel_context
 from .window_target import WindowRecoveryResult, WindowTarget
 
 
@@ -43,6 +44,15 @@ def _covered_by_displays(rect: ScreenRect, displays: Sequence[ScreenRect]) -> bo
     return False
 
 
+def physical_client_size(target: WindowTarget, requested: tuple[int, int]) -> tuple[int, int]:
+    _, _, width, height = target.get_client_rect()
+    _, _, screen_width, screen_height = target.get_client_rect_screen()
+    if min(width, height, screen_width, screen_height) <= 0:
+        raise TargetRuntimeError("window_geometry_unavailable", "Cannot measure the scale of an empty client area.")
+    return round(requested[0] * screen_width / width), round(requested[1] * screen_height / height)
+
+
+@physical_pixel_context()
 def validate_window_position(target: WindowTarget, spec: RuntimeWindowSpecConfig) -> None:
     """Reject an explicitly clipped position before applying a window spec."""
     if (spec.mode == "off" or spec.position is None
@@ -50,7 +60,8 @@ def validate_window_position(target: WindowTarget, spec: RuntimeWindowSpecConfig
         return
     left, top, width, height = target.get_client_rect_screen()
     window_left, window_top, _, _ = target.get_window_rect_screen()
-    width, height = spec.client_size or (width, height)
+    if spec.client_size is not None:
+        width, height = physical_client_size(target, spec.client_size)
     client_left = spec.position[0] + left - window_left
     client_top = spec.position[1] + top - window_top
     expected = (client_left, client_top, client_left + width, client_top + height)
@@ -73,6 +84,7 @@ def validate_window_position(target: WindowTarget, spec: RuntimeWindowSpecConfig
         )
 
 
+@physical_pixel_context()
 def ensure_client_on_screen(
     target: WindowTarget,
     operation: str,
@@ -116,6 +128,7 @@ def ensure_client_on_screen(
         detail["configured_position"] = list(locked_position)
         fail("window_position_spec_conflict", "The configured window position clips the client area; remove or correct runtime.window_spec.position.")
 
+    original_client_size = target.get_client_rect()[2:]
     try:
         if monitor_index is not None:
             if not 0 <= monitor_index < len(monitors):
@@ -158,18 +171,18 @@ def ensure_client_on_screen(
         target.ensure_valid()
         after = target.get_client_rect_screen()
         detail["client_rect_after"] = list(after)
-        if after[2:] != before[2:]:
+        if target.get_client_rect()[2:] != original_client_size:
             fail("window_resolution_changed", "The game client resolution changed during window movement; stopping instead of continuing with altered coordinates.")
-        rect = (after[0], after[1], after[0] + width, after[1] + height)
+        rect = (after[0], after[1], after[0] + after[2], after[1] + after[3])
         if _covered_by_displays(rect, [screen]):
             # Let the game redraw before the adapter discards its old WGC session.
             time.sleep(0.2)
             target.ensure_valid()
             settled = target.get_client_rect_screen()
             detail["client_rect_after"] = list(settled)
-            if settled[2:] != before[2:]:
+            if target.get_client_rect()[2:] != original_client_size:
                 fail("window_resolution_changed", "The game client resolution changed after window movement.")
-            settled_rect = (settled[0], settled[1], settled[0] + width, settled[1] + height)
+            settled_rect = (settled[0], settled[1], settled[0] + settled[2], settled[1] + settled[3])
             if _covered_by_displays(settled_rect, [screen]):
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 result = WindowRecoveryResult(

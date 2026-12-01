@@ -24,6 +24,7 @@ from packages.aura_core.observability.runtime_trace import (
 from packages.aura_core.scheduler.operation_scope import target_operation_guard
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ....aura_base.src.platform.runtime_config import resolve_runtime_config
+from ....aura_base.src.platform.windows.dpi import native_client_rect
 from ....aura_base.src.platform.windows.window_selector import resolve_window_candidate
 from ..bridge.client import BridgeClient
 from ..bridge.frame_stream import BridgeFrameStream
@@ -638,8 +639,7 @@ class ResonancePcInputBridgeService:
         if self._identity is not None:
             _, hwnd = self._bridge_target()
             if not win32gui.IsIconic(hwnd):
-                left, top, right, bottom = win32gui.GetClientRect(hwnd)
-                size = (right - left, bottom - top)
+                size = native_client_rect(hwnd)[2:]
         return self._identity, viewport, size
 
     def validate_frame_cache(self, stream):

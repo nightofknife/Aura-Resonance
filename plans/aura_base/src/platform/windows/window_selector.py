@@ -12,6 +12,7 @@ import win32process
 
 from ..contracts import TargetRuntimeError
 from ..runtime_config import RuntimeTargetConfig
+from .dpi import native_client_rect, physical_client_rect, physical_window_rect
 
 
 @dataclass(frozen=True)
@@ -275,9 +276,9 @@ def _candidate_from_hwnd(hwnd: int) -> WindowCandidate:
             process_create_time = process.create_time()
     except Exception:
         pid = None
-    client_rect = _safe_client_rect(hwnd)
-    client_rect_screen = _safe_client_rect_screen(hwnd)
-    window_rect_screen = _safe_window_rect_screen(hwnd)
+    client_rect = _safe_get(lambda: native_client_rect(hwnd))
+    client_rect_screen = _safe_get(lambda: physical_client_rect(hwnd))
+    window_rect_screen = _safe_get(lambda: physical_window_rect(hwnd))
     foreground = int(win32gui.GetForegroundWindow() or 0) == int(hwnd)
     monitor_index = _safe_monitor_index(hwnd)
     return WindowCandidate(
@@ -298,35 +299,6 @@ def _candidate_from_hwnd(hwnd: int) -> WindowCandidate:
         monitor_index=monitor_index,
         process_create_time=process_create_time,
     )
-
-
-def _safe_client_rect(hwnd: int) -> tuple[int, int, int, int] | None:
-    try:
-        rect = win32gui.GetClientRect(hwnd)
-        width = max(int(rect[2] - rect[0]), 0)
-        height = max(int(rect[3] - rect[1]), 0)
-        return 0, 0, width, height
-    except Exception:
-        return None
-
-
-def _safe_client_rect_screen(hwnd: int) -> tuple[int, int, int, int] | None:
-    try:
-        left_top = win32gui.ClientToScreen(hwnd, (0, 0))
-        rect = win32gui.GetClientRect(hwnd)
-        width = max(int(rect[2] - rect[0]), 0)
-        height = max(int(rect[3] - rect[1]), 0)
-        return int(left_top[0]), int(left_top[1]), width, height
-    except Exception:
-        return None
-
-
-def _safe_window_rect_screen(hwnd: int) -> tuple[int, int, int, int] | None:
-    try:
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-        return int(left), int(top), int(right - left), int(bottom - top)
-    except Exception:
-        return None
 
 
 def _safe_monitor_index(hwnd: int) -> int | None:

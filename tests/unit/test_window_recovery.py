@@ -47,6 +47,7 @@ def minimized_window(monkeypatch):
     monkeypatch.setattr(target, "ensure_alive", lambda: None)
     monkeypatch.setattr(target, "is_foreground", lambda: False)
     monkeypatch.setattr(target, "get_client_rect_screen", lambda: (100, 100, 1280, 720))
+    monkeypatch.setattr(target, "get_client_rect", lambda: (0, 0, 1280, 720))
     monkeypatch.setattr(windows.win32gui, "IsWindowVisible", lambda _: state.visible)
     monkeypatch.setattr(windows.win32gui, "IsIconic", lambda _: state.iconic)
 
@@ -130,6 +131,9 @@ class GeometryTarget:
 
     def get_client_rect_screen(self):
         return self.client
+
+    def get_client_rect(self):
+        return 0, 0, *self.client[2:]
 
     def get_window_rect_screen(self):
         x, y, width, height = self.client
@@ -237,6 +241,14 @@ def test_unexpected_dpi_resize_stops_operation(display):
     with pytest.raises(TargetRuntimeError) as error:
         geometry.ensure_client_on_screen(target, "capture")
     assert error.value.code == "window_resolution_changed"
+
+
+def test_display_scale_change_preserves_game_resolution_during_recovery(display):
+    state, _ = display
+    target = state.target = GeometryTarget((1800, 100, 1280, 720))
+    target.get_client_rect = lambda: (0, 0, 1280, 720)
+    state.move_effect = lambda obj, x, y: setattr(obj, "client", (x + 8, y + 31, 1600, 900))
+    assert geometry.ensure_client_on_screen(target, "capture").recovered
 
 
 def test_failed_move_has_bounded_wait(display):
