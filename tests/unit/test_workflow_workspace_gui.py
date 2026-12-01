@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QMessa
 
 from packages.resonance_gui.config_repository import ResonanceConfigRepository
 from packages.resonance_gui.app import _light_application_palette
-from packages.resonance_gui.logic import PC_REWARD_COLLECTION_TASK_REF
+from packages.resonance_gui.logic import PC_PRISON_MANAGEMENT_TASK_REF, PC_REWARD_COLLECTION_TASK_REF
 from packages.resonance_gui.main_window import ResonanceMainWindow
 from packages.resonance_gui.widgets.toggle_button import ToggleButton
 from packages.resonance_gui.widgets.workflow_page import WORKFLOW_TASKS, WorkflowPage
@@ -53,7 +53,7 @@ def test_retired_commerce_key_is_ignored_and_canonical_order_restored(repository
     repository.set_value("workflow/enabled", "startup,commerce")
     repository.set_value("workflow/commerce_enabled", "passenger")
     page = WorkflowPage(repository)
-    assert page._task_order == ["rewards", "close", "startup", "battle", "trade"]
+    assert page._task_order == ["rewards", "prison_management", "close", "startup", "battle", "trade"]
     assert page.workflow_steps() == ["startup"]
     assert list(page._task_checks) == [task for task, _ in WORKFLOW_TASKS]
     assert "commerce" not in page._task_checks
@@ -76,6 +76,98 @@ def test_disabled_legacy_commerce_does_not_enable_business_tasks(repository):
     assert page.workflow_steps() == ["startup", "close"]
     page.close()
     page.deleteLater()
+
+
+@pytest.mark.parametrize("safe", [True, False])
+def test_prison_workflow_keeps_edited_stock_and_checks_page_before_next_task(window, safe):
+    page = window.workflow_page
+    assert not page._task_checks["prison_management"].isChecked()
+    for key, check in page._task_checks.items():
+        check.setChecked(key in {"prison_management", "rewards"})
+    page._task_order = ["prison_management", "rewards", "startup", "trade", "battle", "close"]
+    panel = page.prison_management_panel
+    item = next(panel.products.item(i, 0) for i in range(panel.products.rowCount())
+                if panel.products.item(i, 0).text() == "宇航服")
+    item.setCheckState(Qt.CheckState.Checked)
+    panel.products.item(item.row(), 1).setText("30")
+    panel.limit.setValue(2)
+    dispatched = []
+    window.requestRunPcTask.connect(lambda ref, inputs, _label, _timeout: dispatched.append((ref, inputs)))
+    window._start_workflow()
+    policy = window._settings.load_prison_management()
+    assert policy["allowed_products"] == ["宇航服"] and policy["reserve_quantities"] == {"宇航服": 30}
+    assert dispatched == [(PC_PRISON_MANAGEMENT_TASK_REF, {"start_page": "main", "management": policy})]
+    window._on_task_finished({
+        "status": "success", "gui_item": {"task_ref": PC_PRISON_MANAGEMENT_TASK_REF},
+        "user_data": {"status": "partial", "success": False, "continue_workflow": True,
+                      "returned_to_start": True, "page_after": "main" if safe else "unknown",
+                      "results": [], "reason": "仓库已满"}})
+    window._on_busy_changed(False)
+    assert [ref for ref, _ in dispatched] == (
+        [PC_PRISON_MANAGEMENT_TASK_REF, PC_REWARD_COLLECTION_TASK_REF] if safe else [PC_PRISON_MANAGEMENT_TASK_REF])
+
+
+def test_qt_custom_prison_steps_are_persisted_and_dispatched_without_daily_goals(window):
+    import json
+
+    page = window.workflow_page
+    for key, check in page._task_checks.items():
+        check.setChecked(key == "prison_management")
+    panel = page.prison_management_panel
+    panel.goals["inventory"].setChecked(False)
+    panel.mode.setCurrentIndex(panel.mode.findData("custom"))
+    panel.stages_editor.setPlainText("[]")
+    assert not page.run_button.isEnabled()
+    panel.operation.setCurrentIndex(panel.operation.findData("inspect_people"))
+    panel.add_stage.click()
+    panel.operation.setCurrentIndex(panel.operation.findData("inventory"))
+    panel.add_stage.click()
+    ordered = [{"operation": "inspect_people"}, {"operation": "inventory"}]
+    assert json.loads(panel.stages_editor.toPlainText()) == ordered
+    assert page.run_button.isEnabled()
+    dispatched = []
+    window.requestRunPcTask.connect(lambda ref, values, *_: dispatched.append((ref, values)))
+    window._start_workflow()
+    assert dispatched == [(PC_PRISON_MANAGEMENT_TASK_REF, {"start_page": "main", "stages": ordered})]
+    saved = window._settings.load_prison_workflow()
+    assert saved["prison_mode"] == "custom" and saved["prison_stages"] == ordered
+    assert saved["prison_management"]["inventory"] is False
+
+
+def test_invalid_hidden_custom_draft_cannot_replace_previous_saved_steps(window):
+    page = window.workflow_page
+    panel = page.prison_management_panel
+    previous = [{"operation": "inspect_people"}]
+    window._settings.save_prison_workflow({"prison_mode": "custom", "prison_stages": previous})
+    panel.load(window._settings.load_prison_workflow())
+    panel.stages_editor.setPlainText('[{"operation":"inventory","operation":"admit"}]')
+    with pytest.raises(ValueError, match="重复字段"):
+        panel.task_inputs()
+    panel.mode.setCurrentIndex(panel.mode.findData("management"))
+    panel.goals["read_orders"].setChecked(False)
+    window._settings.save_prison_workflow(panel.settings_patch())
+    saved = window._settings.load_prison_workflow()
+    assert saved["prison_mode"] == "management" and saved["prison_stages"] == previous
+    assert saved["prison_management"]["read_orders"] is False
+
+
+def test_qt_failed_prison_receipt_shows_recorded_reason_and_stops(window, monkeypatch):
+    page = window.workflow_page
+    for key, check in page._task_checks.items():
+        check.setChecked(key in {"prison_management", "rewards"})
+    page._task_order = ["prison_management", "rewards", "startup", "trade", "battle", "close"]
+    calls, reports = [], []
+    window.requestRunPcTask.connect(lambda ref, *_: calls.append(ref))
+    monkeypatch.setattr(window.run_detail, "show_text", reports.append)
+    window._start_workflow()
+    partial = {"success": False, "status": "failed", "stopped_at": "enter", "reason": "focus_before_input failed",
+               "returned_to_start": False, "page_after": "unknown", "continue_workflow": False, "results": []}
+    window._on_task_finished({"status": "failed", "gui_item": {"task_ref": PC_PRISON_MANAGEMENT_TASK_REF},
+                              "final_result": {"status": "FAILED", "user_data": None, "error": "StopTaskException",
+                                               "framework_data": {"prison_management_result": partial}}})
+    window._on_busy_changed(False)
+    assert calls == [PC_PRISON_MANAGEMENT_TASK_REF]
+    assert partial["reason"] in reports[-1] and partial["stopped_at"] in reports[-1]
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
@@ -89,7 +181,7 @@ def test_drop_event_reorders_tasks_and_persists_numbers(window):
                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     page.task_rows_host.dropEvent(event)
     assert event.isAccepted()
-    assert page._task_order == ["close", "startup", "trade", "battle", "rewards"]
+    assert page._task_order == ["close", "startup", "trade", "battle", "rewards", "prison_management"]
     assert [page._task_rows[key].number_label.text() for key in page._task_order] == [
         str(index) for index in range(1, len(page._task_order) + 1)
     ]

@@ -183,6 +183,8 @@ public partial class ToolsView
             }
             case Trade:
                 return TradeResult(run, result, framework, failure);
+            case Prison:
+                return PrisonReport(data["task_result"] as JsonObject ?? result, framework, failure);
             case Carriages:
             {
                 var receipt = data["task_result"] as JsonObject ?? result;

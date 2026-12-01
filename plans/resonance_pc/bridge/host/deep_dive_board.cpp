@@ -597,7 +597,7 @@ Json perform_choice(LuaState *state, const Json &args) {
                          (kind == "replacement" && command == "discard") ||
                          (direct_confirm && command == "confirm");
   if (!read && (revision < 1 || subject < 1 || index < 1 ||
-                index > (service ? service_limit : 4) || id < 1 ||
+                index > (service || kind == "cards" ? service_limit : 4) || id < 1 ||
                 !supported))
     throw Error("deep_dive_choice_invalid", "Invalid Deep Dive choice target");
 
@@ -714,7 +714,7 @@ Json perform_choice(LuaState *state, const Json &args) {
   const bool observed_service = observed_kind == "shop" || observed_kind == "opening" ||
                                 observed_kind.rfind("rest_", 0) == 0;
   if (!observed_revision || !observed_subject || count == 0 ||
-      count > (observed_service ? size_t(service_limit) : 4))
+      count > (observed_service || observed_kind == "cards" ? size_t(service_limit) : 4))
     throw Error("deep_dive_choice_failed", "Invalid Deep Dive choice list");
   snapshot["revision"] = observed_revision;
   snapshot["subject_id"] = observed_subject;

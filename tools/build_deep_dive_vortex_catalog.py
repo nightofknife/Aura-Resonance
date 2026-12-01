@@ -1,4 +1,4 @@
-"""Build the isolated vortex allowlist/resources from reviewed local exports."""
+"""Build the PC vortex catalog from game factories or an expanded export."""
 import argparse
 import json
 import re
@@ -63,6 +63,7 @@ def _effect_signature(effect):
 
 
 def option_policy(effects, single=False, recurring=False):
+    """Classify paths supported by the original visual event reader."""
     if not effects:
         return dict(group='End',blocked=False,supported=True,
                     unsupported_reasons=[],priority=-10)
@@ -108,23 +109,122 @@ def option_policy(effects, single=False, recurring=False):
 
 
 def reviewed_option_policy(event_id, option_id, effects, single=False, recurring=False):
-    policy = option_policy(effects, single, recurring)
-    if policy['blocked']:
-        return policy
-
+    visual = option_policy(effects, single, recurring)
     key = event_id, option_id
-    battle_level = NATIVE_BATTLE_LEVELS.get(key)
-    if (battle_level is not None and len(effects) == 1
-            and effects[0]['orderType'] == 'Level' and effects[0].get('levelId') == battle_level):
-        policy['battle_level'] = battle_level
+    previously_supported = (visual['supported'] and not visual['blocked']
+                            or tuple(map(_effect_signature, effects)) == _NATIVE_OPTION_EFFECTS.get(key))
+    policy = dict(group=visual['group'], blocked=False, supported=True, unsupported_reasons=[],
+                  priority=visual['priority'])
+    if visual['blocked'] or not visual['supported']:
+        policy['native_only'] = True
 
-    expected = _NATIVE_OPTION_EFFECTS.get(key)
-    if expected is not None and tuple(map(_effect_signature, effects)) == expected:
-        policy.update(supported=True, native_only=True, unsupported_reasons=[])
-        for kind, *values in expected:
-            if kind == 'Event':
-                policy['next_event_id'] = values[0]
+    for effect in effects:
+        kind = effect['orderType']
+        if kind in {'Level', 'Event'}:
+            field, source = ('battle_level', 'levelId') if kind == 'Level' else ('next_event_id', 'eventId')
+            target = effect.get(source)
+            if type(target) is not int or target <= 0 or field in policy:
+                raise ValueError(f'Invalid {kind} effect for option {option_id}: {effect}')
+            policy[field] = target
+        elif kind == 'Reward':
+            _validate_reward(effect)
+        elif kind not in {'Recover', 'LoseBuff', 'LoseEquip', 'Intensify', 'Discard', 'Action', 'StepNum', 'SpinNum'}:
+            raise ValueError(f'Unknown vortex effect {kind!r} on option {option_id}')
+
+    if not (previously_supported or (key in NATIVE_BATTLE_LEVELS and
+                                     NATIVE_BATTLE_LEVELS[key] == policy.get('battle_level'))):
+        policy['default_fallback'] = True
     return policy
+
+
+def _validate_reward(effect):
+    refs = effect['rewardList']
+    packages = effect['packages']
+    if not refs or [p['id'] for p in packages] != [r['id'] for r in refs]:
+        raise ValueError(f"Missing reward definition for {effect['id']}")
+    for ref, package in zip(refs, packages):
+        if not (0 < ref['numMin'] <= ref['numMax']):
+            raise ValueError(f"Invalid reward quantity on {effect['id']}")
+        if ref['id'] == 11400607:
+            continue
+        mode = package.get('func'), package.get('refreshNum'), package.get('selectNum')
+        if package.get('packageType') not in {'Buff', 'Equip'} or mode not in {
+                ('Random', 1, 1), ('Random', 2, 2), ('Select', 3, 1)}:
+            raise ValueError(f"Unknown reward package {ref['id']} on {effect['id']}")
+
+
+def expand_game_factories(config, previous_events):
+    # The template builder is also executable directly from tools/.
+    if __package__:
+        from .build_deep_dive_event_templates import decode_factory
+    else:
+        from build_deep_dive_event_templates import decode_factory
+
+    factories, hashes = {}, {}
+    for name in ('RogueEventFactory', 'ActivityListFactory', 'RogueOrderFactory'):
+        records, hashes[name] = decode_factory(config, name)
+        factories[name] = {row['id']: row for row in records}
+    pages = {id_: row for id_, row in factories['RogueEventFactory'].items()
+             if row.get('func') == 'Options' and row.get('typeId') == 12601616 and not row.get('isInformalData')}
+    # Keep the display order of known pages across game updates.
+    ordered_ids = dict.fromkeys([event['id'] for event in previous_events] + list(pages))
+    activity = factories['ActivityListFactory']
+    expanded = []
+    for event_id in ordered_ids:
+        if event_id not in pages:
+            continue
+        event = dict(pages[event_id], options_expanded=[])
+        for ref in event['optionList']:
+            option = dict(activity[ref['id']], effects=[])
+            for order in option['optionFuncList']:
+                effect = dict(factories['RogueOrderFactory'][order['id']])
+                if effect['orderType'] == 'Reward':
+                    effect['packages'] = [activity.get(r['id'], r) for r in effect['rewardList']]
+                option['effects'].append(effect)
+            event['options_expanded'].append(option)
+        expanded.append(event)
+    return expanded, hashes
+
+
+def build_catalog(source, refs, hashes, previous=None):
+    previous = previous or {}
+    old_pages = {page['id']: page for page in previous.get('events', [])}
+    old_options = {opt['id']: opt for opt in previous.get('options', [])}
+    ids = {event['id'] for event in source}
+    events, options = [], {}
+    for event in source:
+        choices = event['options_expanded']
+        recurring = '/多次触发/' in event['idCN']
+        page = dict(id=event['id'], name=event['name'], variant=event['idCN'],
+                    options=[o['id'] for o in choices])
+        old_page = old_pages.get(event['id'], {})
+        if recurring:
+            next_id = event.get('nextEvent')
+            if 'nextEvent' not in event and old_page.get('next_encounter_id') in ids:
+                next_id = old_page['next_encounter_id']
+            if next_id is not None and next_id > 0:
+                page['next_encounter_id'] = next_id
+        events.append(page)
+        for option in choices:
+            option_id = option['id']
+            effects = option['effects']
+            policy = reviewed_option_policy(
+                event['id'], option_id, effects, single=len(choices) == 1, recurring=recurring,
+            )
+            if recurring:
+                finished = option.get('isFinishEvent')
+                if 'isFinishEvent' not in option and option_id in old_page.get('options', []):
+                    finished = old_options.get(option_id, {}).get('finishes_encounter_chain')
+                if finished is not None:
+                    policy['finishes_encounter_chain'] = finished
+            options[option_id] = dict(id=option_id, title=option['optionName'],
+                                      description=re.sub('<[^>]+>', '', option['optionDes']),
+                                      effects=effects, text_key=refs[option_id]['text_key'], **policy)
+    targets = {o['next_event_id'] for o in options.values() if 'next_event_id' in o}
+    targets.update(e['next_encounter_id'] for e in events if 'next_encounter_id' in e)
+    if targets - ids:
+        raise ValueError(f'Unknown next vortex page(s): {sorted(targets - ids)}')
+    return dict(source_hashes=hashes, events=events, options=list(options.values()))
 
 
 def publish_option_templates(plan: Path, review: Path, keys: set[str]) -> None:
@@ -159,35 +259,30 @@ def publish_option_templates(plan: Path, review: Path, keys: set[str]) -> None:
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--expanded',type=Path,required=True)
-    ap.add_argument('--review',type=Path,required=True)
-    ap.add_argument('--plan',type=Path,default=Path('plans/resonance_pc'))
-    args=ap.parse_args()
-    source=json.loads(args.expanded.read_text(encoding='utf8'))
-    review=json.loads((args.review/'catalog.json').read_text(encoding='utf8'))
-    refs={o['id']:o for o in review['options']}
-    events=[];options={}
-    for event in source:
-        es=event['options_expanded']
-        events.append({'id':event['id'],'name':event['name'],'variant':event['idCN'],
-                       'options':[o['id'] for o in es]})
-        for o in es:
-            effects = o['effects']
-            policy = reviewed_option_policy(
-                event['id'], o['id'], effects, single=len(es) == 1,
-                recurring='/多次触发/' in event['idCN'],
-            )
-            options[o['id']]={'id':o['id'],'title':o['optionName'],
-                'description':re.sub('<[^>]+>','',o['optionDes']),
-                'effects':effects,'text_key':refs[o['id']]['text_key'],**policy}
-    publish_option_templates(args.plan, args.review, {o['text_key'] for o in options.values()})
-    out=args.plan/'data/deep_dive_vortex';out.mkdir(parents=True,exist_ok=True)
-    data={'source_hashes':review['source_hashes'],'events':events,'options':list(options.values())}
-    (out/'catalog.json').write_text(json.dumps(data,ensure_ascii=False,indent=2) + '\n',encoding='utf8')
-    print(json.dumps({'events':len(events),'options':len(options),'supported_allowed':sum(o['supported'] and not o['blocked'] for o in options.values()),
-                      'blocked':sum(o['blocked'] for o in options.values()),
-                      'unsupported_allowed':sum(not o['supported'] and not o['blocked'] for o in options.values())}))
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--expanded', type=Path)
+    inputs.add_argument('--config', type=Path, help="Game's Patch/BinaryConfig directory")
+    parser.add_argument('--review', type=Path, help='Reviewed catalog and PNGs, when updating visual templates')
+    parser.add_argument('--plan', type=Path, default=Path('plans/resonance_pc'))
+    args = parser.parse_args()
+    output = args.plan / 'data/deep_dive_vortex/catalog.json'
+    review_file = args.review / 'catalog.json' if args.review else output
+    review = json.loads(review_file.read_text(encoding='utf8'))
+    if args.config:
+        source, hashes = expand_game_factories(args.config, review['events'])
+    else:
+        source = json.loads(args.expanded.read_text(encoding='utf8'))
+        hashes = review['source_hashes']
+    previous = review
+    if args.expanded and args.review and output.is_file():
+        previous = json.loads(output.read_text(encoding='utf8'))
+    data = build_catalog(source, {o['id']: o for o in review['options']}, hashes, previous)
+    if args.review:
+        publish_option_templates(args.plan, args.review, {o['text_key'] for o in data['options']})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf8', newline='\n')
+    print(f"{len(data['events'])} events, {len(data['options'])} options")
 
 
 if __name__=='__main__':main()

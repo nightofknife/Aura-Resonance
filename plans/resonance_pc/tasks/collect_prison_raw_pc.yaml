@@ -1,0 +1,21 @@
+collect_prison_raw_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 领取指定原料车间产物
+    concurrency: exclusive
+    inputs:
+      - {name: room_name, type: enum, enum: [植物纤维原料车间, 动物纤维原料车间, 缝纫工具原料车间, 人造纤维原料车间], required: true}
+  steps:
+    open:
+      action: aura.run_task
+      params:
+        task_ref: tasks:open_reforming_center_room_pc.yaml:open_reforming_center_room_pc
+        inputs: {room_name: "{{ inputs.room_name }}", max_search_steps: 24}
+    collect:
+      action: resonance_pc.collect_prison_raw
+      depends_on: open
+      params:
+        room_name: "{{ inputs.room_name }}"
+        navigation: "{{ nodes.open.output }}"
+  returns: "{{ nodes.collect.output }}"

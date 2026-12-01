@@ -15,6 +15,7 @@ from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.engine import ExecutionEngine
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.runtime_trace import tracked_to_thread
+from packages.resonance_shared.freight_parameters import normalize_cape_island_actions
 from ....aura_base.src.actions.vision_actions import find_best_template_in_set, find_image
 from ....aura_base.src.actions.wait_actions import (
     wait_for_image,
@@ -22,6 +23,8 @@ from ....aura_base.src.actions.wait_actions import (
 )
 
 from ..services.city_shop_data_pc_service import ResonancePcCityShopDataService
+from ._cape_island_income import collect_island_income
+from ._cape_island_garbage import collect_island_garbage
 from ._city_shop_entry import CityShopEntryError
 from ._navigation_templates import (
     MIRAGE_ISLAND_HOME, MIRAGE_ISLAND_INVESTMENT, MIRAGE_ISLAND_INVESTMENT_SUCCESS, MIRAGE_ISLAND_REVENUE,
@@ -578,7 +581,7 @@ async def _open_revenue_overview(
     name="resonance_pc.execute_cape_island_investment_from_city_panel",
     public=True,
     read_only=False,
-    description="Enter Mirage Island from the Cape City panel and perform the best available investment.",
+    description="Visit Mirage Island once to collect compressed garbage, claim income and/or invest.",
 )
 @requires_services(
     app="plans/aura_base/app",
@@ -601,7 +604,17 @@ async def resonance_pc_execute_cape_island_investment_from_city_panel(
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     engine: ExecutionEngine | None = None,
     interaction=None,
+    cape_island_action: str = "invest",
+    cape_island_actions: list[str] | None = None,
 ) -> Dict[str, Any]:
+    actions = normalize_cape_island_actions(cape_island_actions, cape_island_action)
+    visit = {
+        "success": True, "cape_island_actions": actions,
+        "cape_island_action": actions[0] if len(actions) == 1 else None,
+        "status": "skipped", "reason": "no_actions_selected", "page_state": "city_panel", "elapsed_ms": 0,
+    }
+    if not actions:
+        return visit
     if (
         app is None
         or ocr is None
@@ -610,9 +623,8 @@ async def resonance_pc_execute_cape_island_investment_from_city_panel(
         or engine is None
     ):
         raise RuntimeError("app/ocr/vision/resonance_pc_city_shop_data/engine are required")
-    effective_metric_sample_timeout_sec = float(metric_sample_timeout_sec)
     started_at = time.monotonic()
-    island_entry = await _enter_island(
+    visit["island_entry"] = await _enter_island(
         app,
         vision,
         resonance_pc_city_shop_data,
@@ -620,14 +632,49 @@ async def resonance_pc_execute_cape_island_investment_from_city_panel(
         transition_attempts=transition_attempts,
         interaction=interaction,
     )
-    revenue_overview = await _open_revenue_overview(
-        app,
-        vision,
-        engine,
-        page_timeout_sec=page_timeout_sec,
-        interval_sec=interval_sec,
-        transition_attempts=transition_attempts,
-    )
+    visit["page_state"] = "mirage_island_home"
+    receipts = {}
+    try:
+        if "collect_garbage" in actions:
+            receipts["garbage"] = await collect_island_garbage(app=app, ocr=ocr, vision=vision, engine=engine)
+        if "collect_income" in actions or "invest" in actions:
+            visit["revenue_overview"] = await _open_revenue_overview(
+                app, vision, engine, page_timeout_sec=page_timeout_sec, interval_sec=interval_sec,
+                transition_attempts=transition_attempts,
+            )
+            visit["page_state"] = "island_revenue_overview"
+        if "collect_income" in actions:
+            receipts["income"] = await collect_island_income(app=app, ocr=ocr, vision=vision, engine=engine)
+        if "invest" in actions:
+            investment = await _invest_from_overview(
+                app, ocr, vision, engine, page_timeout_sec=page_timeout_sec, interval_sec=interval_sec,
+                metric_sample_timeout_sec=metric_sample_timeout_sec, metric_max_rounds=metric_max_rounds,
+                metric_total_timeout_sec=metric_total_timeout_sec,
+            )
+            receipts["investment"] = investment
+            visit.update(investment)
+    except Exception as exc:
+        detail = dict(getattr(exc, "detail", {}) or {})
+        if "garbage" in detail:
+            receipts["garbage"] = detail["garbage"]
+        exc.detail = {**detail, "cape_island_visit": {"triggered": True, "cape_island_actions": actions,
+                                                     "status": "failed", **receipts}}
+        raise
+    visit.update(receipts)
+    if len(actions) == 1:
+        receipt = next(iter(receipts.values()))
+        visit.update(status=receipt["status"], reason=receipt.get("reason"))
+    elif all(receipt["status"] == "skipped" for receipt in receipts.values()):
+        visit.update(status="skipped", reason="all_selected_actions_skipped")
+    else:
+        visit.update(status="completed", reason=None)
+    visit["elapsed_ms"] = int((time.monotonic() - started_at) * 1000)
+    return visit
+
+
+async def _invest_from_overview(app, ocr, vision, engine, *, page_timeout_sec, interval_sec,
+                                metric_sample_timeout_sec, metric_max_rounds, metric_total_timeout_sec):
+    started_at = time.monotonic()
     investment_tab = await _click_template_required(
         app,
         vision,
@@ -663,7 +710,7 @@ async def resonance_pc_execute_cape_island_investment_from_city_panel(
         _read_investment_metrics,
         app,
         ocr,
-        sample_timeout_sec=effective_metric_sample_timeout_sec,
+        sample_timeout_sec=float(metric_sample_timeout_sec),
         max_rounds=metric_max_rounds,
         total_timeout_sec=metric_total_timeout_sec,
         interval_sec=interval_sec,
@@ -676,8 +723,6 @@ async def resonance_pc_execute_cape_island_investment_from_city_panel(
         "success": True,
         "metrics": metrics,
         "capped": capped,
-        "island_entry": island_entry,
-        "revenue_overview": revenue_overview,
         "investment_tab": investment_tab,
         "investment_page": investment_page,
         "ocr_history": metric_result["ocr_history"],

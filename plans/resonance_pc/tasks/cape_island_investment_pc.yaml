@@ -3,8 +3,24 @@ cape_island_investment_pc:
     role: internal
     domain: 商贸运输
     title: Cape Island Investment (PC)
-    description: Enter Mirage Island from the Cape City main screen, invest once when possible, and return.
+    description: 在海角城一次进入蜃息岛，执行勾选的垃圾收取、收益领取和投资，再返回城市。
     entry_point: false
+    inputs:
+      - name: cape_island_action
+        type: enum
+        required: false
+        default: invest
+        enum: [invest, collect_income]
+      - name: cape_island_actions
+        type: list
+        required: false
+        nullable: true
+        default: null
+        item:
+          name: island_action
+          type: enum
+          enum: [collect_garbage, collect_income, invest]
+          required: true
   steps:
     require_resolution:
       action: resonance_pc.require_client_resolution
@@ -16,6 +32,9 @@ cape_island_investment_pc:
     invest:
       action: resonance_pc.execute_cape_island_investment_from_city_panel
       depends_on: open_city
+      params:
+        cape_island_action: "{{ inputs.cape_island_action | default('invest') }}"
+        cape_island_actions: "{{ inputs.cape_island_actions | default(none) }}"
 
     return_main:
       action: resonance_pc.go_city_main_direct
@@ -24,9 +43,14 @@ cape_island_investment_pc:
     success: "{{ nodes.return_main.output.success }}"
     status: "{{ nodes.invest.output.status }}"
     reason: "{{ nodes.invest.output.reason }}"
-    metrics: "{{ nodes.invest.output.metrics }}"
-    capped: "{{ nodes.invest.output.capped }}"
-    selected_option: "{{ nodes.invest.output.selected_option }}"
-    options: "{{ nodes.invest.output.options }}"
+    cape_island_action: "{{ nodes.invest.output.cape_island_action }}"
+    cape_island_actions: "{{ nodes.invest.output.cape_island_actions }}"
+    garbage: "{{ nodes.invest.output.garbage | default(none) }}"
+    investment: "{{ nodes.invest.output.investment | default(none) }}"
+    income: "{{ nodes.invest.output.income | default(none) }}"
+    metrics: "{{ nodes.invest.output.metrics | default(none) }}"
+    capped: "{{ nodes.invest.output.capped | default(none) }}"
+    selected_option: "{{ nodes.invest.output.selected_option | default(none) }}"
+    options: "{{ nodes.invest.output.options | default([]) }}"
     elapsed_ms: "{{ nodes.invest.output.elapsed_ms }}"
     page_state: "{{ nodes.return_main.output.page_state }}"

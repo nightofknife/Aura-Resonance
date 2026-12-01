@@ -26,7 +26,7 @@ from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SET
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
-    validate_book_limit_per_stop,
+    DEFAULT_CAPE_ISLAND_ACTION, normalize_cape_island_actions, validate_book_limit_per_stop,
 )
 from packages.resonance_shared.market_proxy import (
     DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
@@ -100,7 +100,6 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "passenger_options": DEFAULT_PASSENGER_SETTINGS,
     "auto_sparkling_water": False,
     "auto_bento": False,
-    "prison_product_goods": [],
     "bento_priority": ["work_meals", "love_bentos"],
     **DEFAULT_RECOVERY_THRESHOLDS,
     "auto_pickup": False,
@@ -114,6 +113,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "fatigue_medicine_limits": normalize_fatigue_medicine_limits(None),
     "arrival_timeout_seconds": 3600,
     "auto_cape_island_investment": True,
+    "cape_island_actions": [DEFAULT_CAPE_ISLAND_ACTION],
     "auto_trade_goods_investment": False,
     "trade_goods_investment_mode": 10,
     "auto_rubbish_recycling": True,
@@ -272,6 +272,61 @@ class ResonanceConfigRepository:
             self.settings.sync()
             raise
 
+    def load_prison_management(self) -> dict[str, Any]:
+        from packages.resonance_shared.prison_management import normalize_prison_management
+
+        raw = self.settings.value("workflow/prison_management", "{}")
+        return normalize_prison_management(json.loads(str(raw)))
+
+    def save_prison_management(self, management: dict[str, Any]) -> None:
+        from packages.resonance_shared.prison_management import normalize_prison_management
+
+        self._save_inputs_json("workflow/prison_management", normalize_prison_management(management))
+
+    def load_prison_workflow(self) -> dict[str, Any]:
+        from packages.resonance_shared.prison_management import DEFAULT_PRISON_STAGES
+
+        mode = self.settings.value("workflow/prison_mode", "management")
+        if mode not in {"management", "custom"}:
+            raise ValueError("整顿中心经营模式无效。")
+        raw = self.settings.value("workflow/prison_stages", None)
+        stages = json.loads(str(raw)) if raw is not None else [dict(stage) for stage in DEFAULT_PRISON_STAGES]
+        return {"prison_mode": mode, "prison_stages": stages, "prison_management": self.load_prison_management()}
+
+    def prison_workflow_updates(self, patch: dict[str, Any]) -> dict[str, str]:
+        from packages.resonance_shared.prison_management import normalize_prison_management, normalize_prison_stages
+
+        updates = {}
+        mode = patch.get("prison_mode", self.settings.value("workflow/prison_mode", "management"))
+        if mode not in ("management", "custom"):
+            raise ValueError("整顿中心经营模式无效。")
+        if "prison_mode" in patch:
+            updates["prison_mode"] = mode
+        if "prison_management" in patch:
+            updates["prison_management"] = json.dumps(normalize_prison_management(patch["prison_management"]), ensure_ascii=False)
+        if "prison_stages" in patch:
+            normalized = normalize_prison_stages(patch["prison_stages"], allow_empty=mode != "custom")
+            updates["prison_stages"] = json.dumps(normalized, ensure_ascii=False)
+        elif mode == "custom":
+            normalize_prison_stages(self.load_prison_workflow()["prison_stages"])
+        return updates
+
+    def save_prison_workflow(self, patch: dict[str, Any]) -> None:
+        values = {f"workflow/{key}": value for key, value in self.prison_workflow_updates(patch).items()}
+        previous = {key: self.settings.value(key) for key in values}
+        try:
+            for key, value in values.items():
+                self.settings.setValue(key, value)
+            self.sync_checked()
+        except OSError:
+            for key, old in previous.items():
+                if old is None:
+                    self.settings.remove(key)
+                else:
+                    self.settings.setValue(key, old)
+            self.settings.sync()
+            raise
+
     def load_trade_inputs(self) -> dict[str, Any]:
         raw = self.settings.value(TRADE_INPUTS_KEY, "")
         if raw:
@@ -286,6 +341,9 @@ class ResonanceConfigRepository:
                 normalize_black_moon_settings(parsed)
                 validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
                 validate_allow_stale_market(parsed.get("allow_stale_market", False))
+                normalize_cape_island_actions(
+                    parsed.get("cape_island_actions"), parsed.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
+                )
                 try:
                     return _merge_trade_inputs(parsed)
                 except (TypeError, ValueError):
@@ -296,6 +354,13 @@ class ResonanceConfigRepository:
         normalized = _merge_trade_inputs(inputs)
         keys = (TRADE_INPUTS_KEY, "trade/city_defaults_version")
         previous = {key: self.settings.value(key) for key in keys}
+        # Keep the retired selector in pre-existing settings only.
+        try:
+            old = json.loads(str(previous[TRADE_INPUTS_KEY] or "{}"))
+        except (TypeError, ValueError):
+            old = None
+        if isinstance(old, dict) and "prison_product_goods" in old:
+            normalized["prison_product_goods"] = old["prison_product_goods"]
         self.settings.setValue(TRADE_INPUTS_KEY, json.dumps(normalized, ensure_ascii=False))
         self.settings.setValue("trade/city_defaults_version", _CITY_DEFAULTS_VERSION)
         try:
@@ -316,7 +381,7 @@ class ResonanceConfigRepository:
         current.update(normalized)
         self.save_trade_inputs(current)
 
-    def _save_freight_inputs_json(self, key: str, values: dict[str, Any]) -> None:
+    def _save_inputs_json(self, key: str, values: dict[str, Any]) -> None:
         previous = self.settings.value(key)
         self.settings.setValue(key, json.dumps(values, ensure_ascii=False))
         try:
@@ -368,7 +433,7 @@ class ResonanceConfigRepository:
             if "market_refresh_interval_minutes" in values
             else self.load_market_proxy()["market_refresh_interval_minutes"]
         )
-        self._save_freight_inputs_json(MARKET_PROXY_KEY, normalized)
+        self._save_inputs_json(MARKET_PROXY_KEY, normalized)
 
     def load_trade_preview_inputs(self) -> dict[str, Any]:
         """Load independent planning inputs, seeding normal trade inputs once."""
@@ -395,7 +460,7 @@ class ResonanceConfigRepository:
     def save_trade_preview_inputs(self, inputs: dict[str, Any]) -> None:
         """Persist only preview planning inputs without changing trade settings."""
         normalized = _merge_trade_preview_inputs(inputs)
-        self._save_freight_inputs_json(TRADE_PREVIEW_INPUTS_KEY, normalized)
+        self._save_inputs_json(TRADE_PREVIEW_INPUTS_KEY, normalized)
 
 
 
@@ -588,12 +653,14 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     merged["book_budget"] = (None if merged["books_unlimited"] else finite) if merged["books_enabled"] else 0
     merged["book_limit_per_stop"] = normalize_book_limit_preference(merged["book_limit_per_stop"])
     merged["auto_cape_island_investment"] = bool(merged["auto_cape_island_investment"])
+    merged["cape_island_actions"] = normalize_cape_island_actions(
+        values.get("cape_island_actions"), values.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
+    )
     merged["auto_trade_goods_investment"] = bool(merged["auto_trade_goods_investment"])
     merged["trade_goods_investment_mode"] = validate_trade_goods_investment_level(merged["trade_goods_investment_mode"])
     merged["auto_rubbish_recycling"] = bool(merged["auto_rubbish_recycling"])
     merged["auto_sparkling_water"] = bool(merged["auto_sparkling_water"])
     merged["auto_bento"] = bool(merged["auto_bento"])
-    merged["prison_product_goods"] = normalize_prison_product_goods(merged["prison_product_goods"])
     priority = merged["bento_priority"]
     if (
         not isinstance(priority, list)

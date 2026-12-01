@@ -114,3 +114,36 @@ collect_product_workshops_pc:
     returned_to_overview: "{{ nodes.finish.output.returned_to_overview }}"
     page_after: "{{ nodes.finish.output.page_after }}"
     stopped_room: "{{ nodes.finish.output.stopped_room }}"
+
+resume_product_collection_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 仓满取消后续领生产车间成品
+    description: 从普通整顿中心总览开始，核对上次仓满取消与返回记录，从当时中止的车间补领一次，再顺序处理未巡检车间。
+    entry_point: false
+    concurrency: exclusive
+    inputs:
+      - {name: prior, type: dict, required: true}
+      - {name: max_search_steps, type: number, default: 24, min: 1, max: 24}
+      - {name: settle_sec, type: number, default: 0.8, min: 0.05, max: 10}
+  steps:
+    resume:
+      action: resonance_pc.resume_product_collection
+      params:
+        prior: "{{ inputs.prior }}"
+        max_search_steps: "{{ inputs.max_search_steps }}"
+        settle_sec: "{{ inputs.settle_sec }}"
+  returns:
+    success: "{{ nodes.resume.output.success }}"
+    status: "{{ nodes.resume.output.status }}"
+    reason: "{{ nodes.resume.output.reason }}"
+    results: "{{ nodes.resume.output.results }}"
+    unlocks: "{{ nodes.resume.output.unlocks }}"
+    visited_count: "{{ nodes.resume.output.visited_count }}"
+    collected_count: "{{ nodes.resume.output.collected_count }}"
+    skipped_count: "{{ nodes.resume.output.skipped_count }}"
+    returned_to_overview: "{{ nodes.resume.output.returned_to_overview }}"
+    page_after: "{{ nodes.resume.output.page_after }}"
+    stopped_room: "{{ nodes.resume.output.stopped_room }}"
+    resumed_from: "{{ nodes.resume.output.resumed_from }}"

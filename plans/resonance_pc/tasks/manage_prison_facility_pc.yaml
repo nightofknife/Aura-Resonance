@@ -1,0 +1,30 @@
+manage_prison_facility_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 设施巡检与建设
+    concurrency: exclusive
+    inputs:
+      - {name: room_name, type: enum, enum: [安保中心, 放风场地, 餐厅, 探视室, 电力中心, 财务中心, 研发中心, 医务室, 禁闭室, 假释室, 转运中心], required: true}
+      - {name: operation, type: enum, enum: [inspect, upgrade, top_up, auto_on, auto_off], default: inspect}
+      - {name: target_level, type: number, strict_integer: true, min: 0, max: 60, default: 0}
+      - {name: coin_budget, type: number, strict_integer: true, min: 0, default: 0}
+  steps:
+    request:
+      action: resonance_pc.prison_facility_request
+      params:
+        room_name: "{{ inputs.room_name }}"
+        operation: "{{ inputs.operation }}"
+        target_level: "{{ inputs.target_level }}"
+        coin_budget: "{{ inputs.coin_budget }}"
+    open:
+      action: aura.run_task
+      depends_on: request
+      params:
+        task_ref: tasks:open_reforming_center_room_pc.yaml:open_reforming_center_room_pc
+        inputs: {room_name: "{{ inputs.room_name }}", max_search_steps: 24}
+    manage:
+      action: resonance_pc.manage_prison_facility
+      depends_on: open
+      params: {settings: "{{ nodes.request.output }}", navigation: "{{ nodes.open.output }}"}
+  returns: "{{ nodes.manage.output }}"

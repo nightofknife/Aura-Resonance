@@ -1,0 +1,34 @@
+schedule_prison_product_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 成品车间指定配方排产
+    description: 从整顿中心总览进入指定车间，给一个有人员的空闲工位安排指定配方和小时档，核对库存、电力和运行结果后返回总览。
+    entry_point: false
+    concurrency: exclusive
+    inputs:
+      - {name: room_name, type: string, required: true}
+      - {name: recipe, type: string, required: true}
+      - {name: duration_hours, type: number, required: true, min: 1}
+  steps:
+    schedule:
+      action: resonance_pc.schedule_prison_product
+      params:
+        room_name: "{{ inputs.room_name }}"
+        recipe: "{{ inputs.recipe }}"
+        duration_hours: "{{ inputs.duration_hours }}"
+  returns:
+    success: "{{ nodes.schedule.output.success }}"
+    status: "{{ nodes.schedule.output.status }}"
+    reason: "{{ nodes.schedule.output.reason }}"
+    room_name: "{{ nodes.schedule.output.room_name }}"
+    recipe: "{{ nodes.schedule.output.recipe }}"
+    duration_hours: "{{ nodes.schedule.output.duration_hours }}"
+    submission_attempted: "{{ nodes.schedule.output.submission_attempted }}"
+    production_verified: "{{ nodes.schedule.output.production_verified }}"
+    actual_product: "{{ nodes.schedule.output.actual_product }}"
+    remaining_seconds: "{{ nodes.schedule.output.remaining_seconds }}"
+    slot: "{{ nodes.schedule.output.slot }}"
+    returned_to_overview: "{{ nodes.schedule.output.returned_to_overview }}"
+    page_after: "{{ nodes.schedule.output.page_after }}"
+    data: "{{ nodes.schedule.output }}"

@@ -274,20 +274,6 @@ public partial class FreightEditor
         Edited();
     }
 
-    private async Task EditPrison()
-    {
-        var products = Catalog(session, "products.json");
-        var specs = Object(Catalog(session, "prison_warehouse_goods_templates_pc.json")["products"]);
-        var options = specs.Where(x => Flag(x.Value?["supported"]) && products.ContainsKey(x.Key))
-            .Select(x => new Choice(x.Key, Text(products[x.Key]))).ToArray();
-        var prior = Keys(draft["prison_product_goods"]).ToHashSet();
-        var selected = ChooseList("监狱成品读取范围",
-            "清空时读取全部当前可见的成品。不会滚动或取货。", options,
-            options.Where(x => prior.Contains(x.Key) || prior.Contains(x.Label)).Select(x => x.Key),
-            search: true);
-        if (selected != null) await CommitPatch(new JsonObject { ["prison_product_goods"] = Array(selected) });
-    }
-
     private async Task CommitPatch(JsonObject patch)
     {
         if (!editingEnabled || !IsEnabled) return;

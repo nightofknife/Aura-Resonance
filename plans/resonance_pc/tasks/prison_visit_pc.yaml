@@ -1,0 +1,50 @@
+prison_visit_enter_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 进入监狱经营总览
+    concurrency: exclusive
+    inputs:
+      - {name: start_page, type: enum, enum: [main, profile, overview, base_city], default: main}
+      - {name: require_base, type: boolean, default: false}
+  steps:
+    enter:
+      action: resonance_pc.prison_visit_enter
+      params:
+        start_page: "{{ inputs.start_page }}"
+        require_base: "{{ inputs.require_base }}"
+  returns: "{{ nodes.enter.output }}"
+
+prison_visit_exit_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 从监狱总览返回起始页
+    concurrency: exclusive
+    inputs:
+      - {name: start_page, type: enum, enum: [main, profile, overview, base_city], required: true}
+      - {name: via_city, type: boolean, required: true}
+  steps:
+    leave:
+      action: resonance_pc.prison_visit_exit
+      params:
+        start_page: "{{ inputs.start_page }}"
+        via_city: "{{ inputs.via_city }}"
+  returns: "{{ nodes.leave.output }}"
+
+prison_visit_inventory_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 从监狱总览盘点可见成品
+    concurrency: exclusive
+    inputs:
+      - name: goods
+        type: list
+        default: []
+        item: {name: goods, type: string}
+  steps:
+    inventory:
+      action: resonance_pc.prison_visit_inventory
+      params: {goods: "{{ inputs.goods }}"}
+  returns: "{{ nodes.inventory.output }}"

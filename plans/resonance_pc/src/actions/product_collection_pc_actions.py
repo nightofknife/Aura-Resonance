@@ -9,6 +9,8 @@ from packages.aura_core.scheduler.cancellation import is_current_task_cancel_req
 from . import _product_collection_ui as ui
 from . import _reforming_center_clicks as clicks
 from . import _raw_workshop_ui as overview_ui
+from . import _prison_admission_ui as admission_ui
+from . import _reforming_center_room_templates as room_templates
 from ._product_collection_matching import frame_observation, observe_frame
 from . import reforming_center_pc_actions as layout
 from .reforming_center_navigation_pc_actions import resonance_pc_open_reforming_center_room
@@ -313,3 +315,74 @@ def resonance_pc_product_collection_summarize(preflight=None, scan=None, results
             "collected_count": sum(row["status"] == "collected" for row in rows),
             "skipped_count": sum(row["status"] in {"locked", "no_collectable"} for row in rows),
             "returned_to_overview": returned, "page_after": last.get("page_after"), "stopped_room": stopped}
+
+
+def _resume_point(prior):
+    if not isinstance(prior, dict) or not (
+            prior.get("success") is False and prior.get("status") == "blocked"
+            and prior.get("reason") == "warehouse_capacity_blocked"
+            and prior.get("returned_to_overview") is True and prior.get("page_after") == OVERVIEW
+            and prior.get("stopped_room") in ROOMS):
+        raise ValueError("collection_resume_requires_confirmed_capacity_block")
+    start = ROOMS.index(prior["stopped_room"])
+    rows, unlocks = prior.get("results"), prior.get("unlocks")
+    if (not isinstance(rows, list) or len(rows) != len(ROOMS) or not isinstance(unlocks, dict)
+            or set(unlocks) != set(ROOMS) or any(v not in ("open", "locked") for v in unlocks.values())
+            or unlocks[ROOMS[start]] != "open"):
+        raise ValueError("collection_resume_incomplete_room_state")
+    states = [unlocks[room] for room in ROOMS]
+    if "locked" in states and "open" in states[states.index("locked"):]:
+        raise ValueError("collection_resume_unlock_order_inconsistent")
+    scan = {"success": True, "safe_to_continue": True, "unlocks": unlocks,
+            "returned_to_overview": True, "page_after": OVERVIEW}
+    # Reuse the public collector's gates for every returned and locked room.
+    checked = resonance_pc_product_collection_summarize({"success": True}, scan, rows)
+    if checked["stopped_room"] != ROOMS[start] or checked["status"] != "blocked" or checked["results"] != rows:
+        raise ValueError("collection_resume_invalid_room_history")
+    stop = rows[start]
+    log = stop.get("clicks")
+    nav = stop.get("navigation")
+    if (not isinstance(nav, dict) or nav.get("room_entered") is not True or nav.get("success") is not True
+            or stop.get("success") is not False or stop.get("safe_to_continue") is not False
+            or stop.get("reward_seen") is not False or not isinstance(log, list) or len(log) != 2
+            or not all(isinstance(item, dict) and item.get("effect_confirmed") is True
+                       and item.get("input_attempted") is True and item.get("call_returned") is True for item in log)
+            or log[0].get("control") != "collect_all" or log[0].get("effect_evidence") != "capacity_blocked"
+            or log[1].get("control") != "capacity_cancel" or log[1].get("transition_ready") is not True):
+        raise ValueError("collection_resume_cancel_unconfirmed")
+    return start, scan
+
+
+@action_info(name="resonance_pc.resume_product_collection", public=True, read_only=False,
+             description="验证仓满取消记录和当前总览；从上次停止的生产车间续领。")
+@requires_services(app="plans/aura_base/app", vision="plans/aura_base/vision")
+def resonance_pc_resume_product_collection(prior: dict, max_search_steps: int = 24, settle_sec: float = .8,
+                                          app: Any = None, vision: Any = None):
+    start, scan = _resume_point(prior)
+    resumed = ROOMS[start]
+    preflight = resonance_pc_product_collection_assets()
+    rows = list(prior["results"][:start]) + [None] * (len(ROOMS)-start)
+    previous = rows[start-1] if start else scan
+    with clicks.cancellation_checks(_cancelled):
+        try:
+            if not preflight["success"]:
+                raise clicks.CheckedClickError(preflight["reason"])
+            resonance_pc_require_client_resolution(app=app)
+            def ordinary_overview(image):
+                if not room_templates.selected_rectangles(image) and admission_ui.overview(image):
+                    return True
+                return None
+            clicks.wait_confirmed(app, ordinary_overview, timeout_sec=6, poll_sec=.4)
+        except (clicks.CheckedClickError, TimeoutError) as exc:
+            return {**prior, "success": False, "status": "failed",
+                    "reason": getattr(exc, "reason", "") or "collection_resume_overview_unconfirmed",
+                    "page_after": None, "returned_to_overview": False, "resumed_from": resumed}
+        for index in range(start, len(ROOMS)):
+            previous = resonance_pc_product_collection_collect_room(
+                ROOMS[index], scan["unlocks"], previous, max_search_steps=max_search_steps,
+                settle_sec=settle_sec, app=app, vision=vision)
+            rows[index] = previous
+            if previous.get("safe_to_continue") is not True:
+                break
+    result = resonance_pc_product_collection_summarize(preflight, scan, rows)
+    return {**result, "resumed_from": resumed}

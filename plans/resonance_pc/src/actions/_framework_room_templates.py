@@ -119,6 +119,9 @@ class RoomTemplateMatcher:
         return None
 
     def destination_confirmed(self, image, spec):
+        production = domain.numbered_production_destination(image, spec.get("room_key"))
+        if production is not None:
+            return production
         # Raw-workshop readiness includes polarity, color and production
         # semantics; it stays in its existing domain reader for this batch.
         if spec.get("room_key") in {

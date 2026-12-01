@@ -1,0 +1,29 @@
+read_reforming_normal_orders_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 读取黑月普通订单
+    description: 从整顿中心总览进入对应订单页面，按当前画面核对订单并返回总览。
+    entry_point: false
+    concurrency: exclusive
+    inputs: []
+  steps:
+    visit:
+      action: resonance_pc.reforming_order_visit
+      params:
+        mode: read
+        options: {}
+  returns:
+    delivery_recovery: "{{ nodes.visit.output.delivery_recovery }}"
+    attempted: "{{ nodes.visit.output.attempted }}"
+    success: "{{ nodes.visit.output.success }}"
+    status: "{{ nodes.visit.output.status }}"
+    reason: "{{ nodes.visit.output.reason }}"
+    page_after: "{{ nodes.visit.output.page_after }}"
+    returned_to_overview: "{{ nodes.visit.output.returned_to_overview }}"
+    orders: "{{ nodes.visit.output.orders }}"
+    delivered: "{{ nodes.visit.output.delivered }}"
+    started: "{{ nodes.visit.output.started }}"
+    accepted: "{{ nodes.visit.output.accepted }}"
+    claimed: "{{ nodes.visit.output.claimed }}"
+    skipped: "{{ nodes.visit.output.skipped }}"

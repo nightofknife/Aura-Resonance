@@ -30,9 +30,13 @@ def test_panel_loop_inputs_progress_and_cancel_controls():
     sent = []
     panel.runLoopRequested.connect(sent.append)
     assert [panel.dive_depth_combo.itemData(i) for i in range(panel.dive_depth_combo.count())] == list(range(1, 8))
+    assert [panel.run_strategy_combo.itemText(i) for i in range(panel.run_strategy_combo.count())] == [
+        "刷灵感", "刷分", "速通",
+    ]
 
     panel.loop_button.click()
     assert sent == [{"loop_count": 1, "count_failed_runs": False, "dive_depth": 1, "opening_strategy": "source",
+                     "strategy": "encounter_then_inspiration",
                      "interval_policy": default_interval_policy(), "battle_retry_limit": 0,
                      "shop_policy": {"enabled": True, "recommended_only": True, "order": "low", "limit": 0},
                      "event_option_policy": []}]
@@ -40,8 +44,10 @@ def test_panel_loop_inputs_progress_and_cancel_controls():
     panel.loop_count_spin.setValue(0)
     panel.dive_depth_combo.setCurrentIndex(panel.dive_depth_combo.findData(7))
     panel.opening_strategy_combo.setCurrentIndex(panel.opening_strategy_combo.findData("revival"))
+    panel.run_strategy_combo.setCurrentIndex(panel.run_strategy_combo.findData("score"))
     panel.loop_button.click()
     assert sent[-1] == {"loop_count": 0, "count_failed_runs": False, "dive_depth": 7, "opening_strategy": "revival",
+                        "strategy": "score",
                         "interval_policy": default_interval_policy(), "battle_retry_limit": 0,
                         "shop_policy": normalize_shop_policy(), "event_option_policy": []}
 
@@ -52,14 +58,15 @@ def test_panel_loop_inputs_progress_and_cancel_controls():
     assert not panel.count_failed_runs_check.isEnabled()
     assert not panel.dive_depth_combo.isEnabled()
     assert not panel.opening_strategy_combo.isEnabled()
+    assert not panel.run_strategy_combo.isEnabled()
     assert not panel.interval_settings.isEnabled()
     assert not panel.shop_settings.isEnabled()
     assert not panel.event_settings.isEnabled()
     assert not panel.battle_retry_limit_spin.isEnabled()
     panel.apply_loop_progress({"payload": {"completed_runs": 2, "run_index": 3, "stage": "single"}})
-    assert panel.summary_label.text() == "已计入 2 局 · 持续循环 · 深度Ⅶ · 回生之策"
+    assert panel.summary_label.text() == "已计入 2 局 · 持续循环 · 深度Ⅶ · 回生之策 · 刷分"
     panel.show_loop_error("已取消")
-    assert panel.summary_label.text() == "已计入 2 局 · 持续循环 · 深度Ⅶ · 回生之策"
+    assert panel.summary_label.text() == "已计入 2 局 · 持续循环 · 深度Ⅶ · 回生之策 · 刷分"
     assert "已取消" in panel.status_label.text()
     panel.set_runner_busy(False)
     assert panel.loop_button.isEnabled()

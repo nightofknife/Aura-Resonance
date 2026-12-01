@@ -19,6 +19,7 @@ from packages.resonance_gui import logic
 from packages.resonance_gui.bridge import RunnerBridge
 from packages.resonance_gui.independent_progress_controller import IndependentProgressController
 from packages.resonance_gui.update_checker import find_available_update
+from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA, battle_progress_summary
 
 from .settings import GAME_EXECUTABLE, GAME_NAME, Settings, object_value
 from .tasks import (
@@ -84,7 +85,7 @@ class DesktopHost(QObject):
         self._bridge.logMessage.connect(self._log_event)
         self._bridge.closeCompleted.connect(self._bridge_closed)
         self._bridge.closeFailed.connect(self._bridge_close_failed)
-        for signal in (self._bridge.tradeProgress, self._bridge.calculationRecordingProgress,
+        for signal in (self._bridge.battleProgress, self._bridge.tradeProgress, self._bridge.calculationRecordingProgress,
                        self._bridge.eternalScuffleProgress, self._bridge.affixRefreshProgress,
                        self._bridge.deepDiveLoopProgress, self._bridge.deepDivePlannedRunProgress):
             signal.connect(self._backend_progress)
@@ -188,8 +189,13 @@ class DesktopHost(QObject):
                 state["log_root"] = str(resolve_log_root(self._root, configured))
             except (OSError, TypeError, ValueError):
                 state["log_root"] = None
+        latest = self._latest_progress
+        if latest and latest.get("battle_progress"):
+            observed = self._bridge.battle_progress_snapshot(latest.get("cid", ""))
+            if observed:
+                latest = {**latest, "battle_progress": observed}
         return {**state, "target": self._target, "bridge_status": self._bridge_status,
-                "latest_progress": self._latest_progress, "last_result": self._last_result,
+                "latest_progress": latest, "last_result": self._last_result,
                 "workflow_results": self._workflow_results,
                 "root_path": str(self._root)}
 
@@ -412,6 +418,8 @@ class DesktopHost(QObject):
         if item.task_id:
             self._progress.progress(item.task_id, event)
         data = {**event, **self._route(), "phase": "event", **(self._inspector_view or {})}
+        if item.kind == "battle_run":
+            data["battle_progress"] = event["payload"]
         self._latest_progress = data
         self._emit("progress", data)
 
@@ -482,6 +490,12 @@ class DesktopHost(QObject):
         failure = failure_fields(payload, active.label)
         data = {**payload, **self._route(), **failure, "business": final,
                 "result_text": failure.get("failure_text") or logic.render_result_text(payload)}
+        if active.task_ref == logic.PC_PRISON_MANAGEMENT_TASK_REF:
+            data["business"] = logic.prison_business_result(payload, final)
+            if (logic.extract_status(payload) == "failed" and not payload.get("gui_timeout_cancelled")
+                    and not payload.get("gui_soft_stop_requested")):
+                data["failure_text"] = logic.prison_failure_detail(data["business"], data["result_text"])
+                data["result_text"] = data["failure_text"]
         if active.kind in {"trade_run", "trade_preview"}:
             summary = logic.trade_result_summary(payload)
             if active.kind == "trade_run":
@@ -490,7 +504,18 @@ class DesktopHost(QObject):
                     summary["passenger"] = passenger
             data["trade_summary"] = summary
         if active.kind == "battle_run":
-            data["battle_cleanup"] = logic.extract_battle_cleanup_evidence(payload, expected_cid=self._cid)
+            evidence = logic.extract_battle_cleanup_evidence(payload, expected_cid=self._cid)
+            data["battle_cleanup"] = evidence
+            # A run can finish before the UI queue delivers its final event. The
+            # durable root receipt supersedes that event and survives the next workflow step.
+            snapshot = logic.extract_battle_progress_snapshot(payload, expected_cid=self._cid)
+            latest = self._bridge.battle_progress_snapshot(self._cid)
+            if evidence:
+                header = {**latest, "schema": BATTLE_PROGRESS_SCHEMA, "cid": self._cid,
+                          "stage": evidence.get("status", ""), **snapshot}
+                data["battle_progress"] = battle_progress_summary(header, {**snapshot.get("result", {}), **evidence})
+            elif latest:
+                data["battle_progress"] = latest
         if active.task_id:
             self._complete_inspector(active, data, final)
             data.update(self._inspector_view or {})
@@ -507,7 +532,9 @@ class DesktopHost(QObject):
             business = dict(selected) if isinstance(selected, dict) else {}
         else:
             business = dict(data.get("trade_summary") if active.kind == "trade_preview" else result)
-        if reason:
+        if active.task_id == "prison_management":
+            business = logic.prison_business_result(data, business)
+        if reason and (active.task_id != "prison_management" or not business.get("reason")):
             business["reason"] = reason
         status = logic.extract_status(data)
         state = "success"
@@ -544,6 +571,11 @@ class DesktopHost(QObject):
                         or payload.get("gui_soft_stop_requested")):
                     raise ValueError(payload.get("failure_text") or "作战执行异常或被取消。")
                 state, detail = logic.battle_continuation_detail(result)
+            elif request.step == "prison_management":
+                if (logic.extract_status(payload) != "success" or payload.get("gui_timeout_cancelled")
+                        or payload.get("gui_soft_stop_requested")):
+                    raise ValueError(payload.get("failure_text") or "整顿中心经营被取消或执行异常。")
+                state, detail = logic.prison_continuation_detail(result)
             elif not successful_result(payload, result):
                 raise ValueError(payload.get("failure_text") or f"{request.label}未成功完成。")
             elif request.step == "refresh_recovery":
@@ -556,7 +588,7 @@ class DesktopHost(QObject):
             self._abort_workflow(str(exc), payload)
         else:
             self._mark_current(state, detail, payload)
-            if request.step in {"battle", "refresh_recovery"}:
+            if request.step in {"battle", "refresh_recovery", "prison_management"}:
                 self._log(detail)
 
     def _finish_recovery(self, result: dict[str, Any], sections: list[str]) -> tuple[str, str]:
@@ -588,6 +620,8 @@ class DesktopHost(QObject):
         else:
             status, message = "success", "全部启用任务已完成。"
         trade_summary = self._workflow_results.get("trade", {}).get("trade_summary", {})
+        if island_collections := logic.cape_island_collection_text(trade_summary):
+            message = f"{message} · {island_collections}"
         attention = logic.freight_passenger_attention(trade_summary.get("passenger"), cancelled=status != "success")
         if attention:
             message = f"{message} {attention}"

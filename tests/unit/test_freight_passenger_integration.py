@@ -418,18 +418,63 @@ def test_saved_recruitment_cities_filter_origins_without_changing_freight(attach
     assert "final_sale" in operations
 
 
-def test_settlement_precedes_arrival_investment(attached, monkeypatch):
+@pytest.mark.parametrize("cape_island_action", ["invest", "collect_income"])
+def test_settlement_precedes_selected_island_action(attached, monkeypatch, cape_island_action):
     operations, _ = attached
 
     async def investment(**kwargs):
-        operations.append("investment")
+        assert kwargs["cape_island_actions"] == [cape_island_action]
+        operations.append(cape_island_action)
+        if cape_island_action == "collect_income":
+            return {"success": True, "triggered": True, "status": "collected", "page_state": "city_main",
+                    "income": {"collected_amount": 2817976}}
         return {"success": True, "triggered": True, "status": "invested", "page_state": "city_main"}
 
     monkeypatch.setattr(trade, "_execute_cape_island_investment_after_arrival", investment)
-    result = run_attached(auto_cape_island_investment=True)
+    result = run_attached(auto_cape_island_investment=True, cape_island_action=cape_island_action)
 
     assert result["success"] is True
-    assert operations.index("passenger_settle") < operations.index("investment")
+    assert operations.index("passenger_settle") < operations.index(cape_island_action)
+    income_mode = cape_island_action == "collect_income"
+    assert result["execution"]["cape_island_collected_amount"] == (2817976 if income_mode else 0)
+    assert result["execution"]["cape_island_invested_count"] == (0 if income_mode else 1)
+
+
+@pytest.mark.parametrize("selected,enabled,expected_visits", [
+    ([], True, 0), (["invest", "collect_income", "collect_garbage"], False, 0),
+    (["invest", "collect_income", "collect_garbage"], True, 1),
+])
+def test_arrival_multiselect_visits_once_and_counts_each_receipt(attached, monkeypatch, selected, enabled,
+                                                                 expected_visits):
+    calls = []
+
+    async def visit(**kwargs):
+        calls.append(kwargs["cape_island_actions"])
+        return {"triggered": True, "status": "completed", "page_state": "city_main",
+                "income": {"status": "collected", "collected_amount": 230},
+                "garbage": {"status": "collected", "collected_count": 1120},
+                "investment": {"status": "skipped", "reason": "all_metrics_capped"}}
+
+    monkeypatch.setattr(trade, "_execute_cape_island_investment_after_arrival", visit)
+    result = run_attached(auto_cape_island_investment=enabled, cape_island_actions=selected)
+    assert result["success"] is True
+    assert calls == [["collect_garbage", "collect_income", "invest"]] * expected_visits
+    assert result["execution"]["cape_island_garbage_collected_count"] == 1120 * expected_visits
+    assert result["execution"]["cape_island_collected_amount"] == 230 * expected_visits
+    assert result["execution"]["cape_island_invested_count"] == 0
+
+
+def test_failed_second_island_operation_keeps_first_receipt_in_route_summary(attached, monkeypatch):
+    async def partial_visit(**kwargs):
+        raise trade.CityTradeFlowError("income_page_timeout", "timeout", {
+            "cape_island_visit": {"triggered": True, "status": "failed",
+                                  "garbage": {"status": "collected", "collected_count": 1120}},
+        })
+    monkeypatch.setattr(trade, "_execute_cape_island_investment_after_arrival", partial_visit)
+    result = run_attached(auto_cape_island_investment=True, cape_island_actions=["collect_garbage", "collect_income"])
+    assert result["success"] is False
+    assert result["execution"]["cape_island_garbage_collected_count"] == 1120
+    assert result["execution"]["cape_island_collected_amount"] == 0
 
 
 @pytest.mark.parametrize("failure", ["recruit_failure", "settlement_failure"])

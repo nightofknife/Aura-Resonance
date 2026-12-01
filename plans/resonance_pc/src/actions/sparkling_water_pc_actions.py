@@ -25,6 +25,7 @@ from ....aura_base.src.actions.input_actions import click as aura_click
 from ....aura_base.src.services.interaction_service import InteractionService
 from ....aura_base.src.services.observation_service import CaptureError, Frame, ObservationService
 from ._player_data_persistence import USER_INFO_FILE, load_pc_user_info
+from ._operation_progress import observe_operation
 from ._city_shop_entry import CityShopEntryError
 from ._recovery_assets import read_layout_json, resolve_plan_asset
 from .city_shop_navigation_pc_actions import enter_resolved_city_shop
@@ -430,6 +431,7 @@ async def _drink_sparkling_water_from_rest_menu(
     reason = None
     await session.enter_drink_menu()
     for cup_index in range(drink_count):
+        observe_operation("sparkling_water.consume", "饮用气泡水", "started", number=cup_index+1, requested=drink_count)
         await session.click_icon_until_gone(
             "sparkling_water", before_click=lambda: mark_cup_in_progress(persistent_data),
         )

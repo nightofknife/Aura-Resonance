@@ -92,6 +92,27 @@ def names(execution, name):
     return [row for row in execution.calls if row[1] == name]
 
 
+def test_progress_identifies_each_attempt_before_its_receipt(monkeypatch):
+    execution = Execution(["swept", "swept"])
+    context, engine = setup(monkeypatch, execution, count=2, structural=False)
+    events = []
+
+    async def publish(event):
+        assert event.name == "task.resonance_pc_battle_plan_progress"
+        events.append(deepcopy(event.payload))
+
+    asyncio.run(runtime.execute_battle_plan(context=context, engine=engine,
+                                            event_bus=SimpleNamespace(publish=publish)))
+    assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
+    assert events[0]["job_results"][0]["requested"] == 2
+    attempts = [(event["stage"], event["current"]["run_index"]) for event in events
+                if event["stage"] in {"ordinary_challenge", "ordinary_sweep", "battle_returned"}]
+    assert attempts == [("ordinary_challenge", 0), ("battle_returned", 0),
+                        ("ordinary_sweep", 1), ("battle_returned", 1)]
+    assert events[-1]["stage"] == "completed"
+    assert events[-1]["job_results"][0]["swept"] == 2
+
+
 def test_consecutive_sweeps_reuse_stage_and_forward_root_control_and_formation(monkeypatch):
     execution = Execution(["swept"] * 3)
     context, engine = setup(monkeypatch, execution, structural=False)

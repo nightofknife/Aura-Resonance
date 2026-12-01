@@ -1,0 +1,370 @@
+{
+  "reference_client": [
+    1280,
+    720
+  ],
+  "controls": {
+    "power_tab_live": {"image": "templates/workshop/management/power_tab_live.png", "search_region": [766, 12, 236, 60], "threshold": 0.93},
+    "power_title_live": {"image": "templates/workshop/management/power_title_live.png", "search_region": [58, 375, 182, 65], "threshold": 0.93},
+    "power_target_live": {"image": "templates/workshop/management/power_target_live.png", "search_region": [952, 89, 108, 38], "threshold": 0.93},
+    "power_build_live": {"image": "templates/workshop/management/power_build_live.png", "search_region": [877, 566, 254, 103], "threshold": 0.93},
+    "power_coin_live": {"image": "templates/workshop/management/power_coin_live.png", "search_region": [776, 434, 116, 95], "threshold": 0.94},
+    "raw_claim_live": {
+      "image": "templates/workshop/management/raw_claim_live.png",
+      "search_region": [200, 215, 160, 85],
+      "threshold": 0.93,
+      "source_capture": "3a7fed618a6d4d11.png"
+    },
+    "raw_claim": {
+      "image": "templates/workshop/management/raw_claim.png",
+      "search_region": [
+        223,
+        237,
+        119,
+        68
+      ],
+      "threshold": 0.93,
+      "source_prefab": "ui/prison/materialproduction/materialproductionedit.asset",
+      "source_preview": "raw_producing_claimable",
+      "bbox_xyxy": [
+        238,
+        252,
+        327,
+        290
+      ]
+    },
+    "finance_auto_off": {
+      "image": "templates/workshop/management/finance_auto_off.png",
+      "search_region": [
+        1010,
+        397,
+        79,
+        53
+      ],
+      "threshold": 0.93,
+      "source_prefab": "ui/prison/contract/prisoncontractmanage/prisoncontractmanage.asset",
+      "source_preview": "finance_auto_off",
+      "bbox_xyxy": [
+        1025,
+        412,
+        1074,
+        435
+      ]
+    },
+    "finance_auto_on": {
+      "image": "templates/workshop/management/finance_auto_on.png",
+      "search_region": [
+        1010,
+        397,
+        79,
+        53
+      ],
+      "threshold": 0.93,
+      "source_prefab": "ui/prison/contract/prisoncontractmanage/prisoncontractmanage.asset",
+      "source_preview": "finance_auto_on",
+      "bbox_xyxy": [
+        1025,
+        412,
+        1074,
+        435
+      ]
+    },
+    "building_upgrade_tab": {
+      "image": "templates/workshop/management/building_upgrade_tab.png",
+      "search_region": [
+        814,
+        14,
+        140,
+        56
+      ],
+      "threshold": 0.93,
+      "source_prefab": "ui/prison/prisonbuildingupgrade/prisonbuildingupgrade.asset",
+      "source_preview": "facility_next",
+      "bbox_xyxy": [
+        829,
+        29,
+        939,
+        55
+      ]
+    },
+    "building_level_label": {
+      "image": "templates/workshop/management/building_level_label.png",
+      "search_region": [
+        502,
+        470,
+        101,
+        60
+      ],
+      "threshold": 0.93,
+      "source_prefab": "ui/prison/prisonbuildingupgrade/prisonbuildingupgrade.asset",
+      "source_preview": "facility_next",
+      "bbox_xyxy": [
+        517,
+        485,
+        588,
+        515
+      ]
+    },
+    "building_start": {
+      "image": "templates/workshop/management/building_start.png",
+      "search_region": [
+        1049,
+        575,
+        147,
+        76
+      ],
+      "threshold": 0.93,
+      "source_prefab": "ui/prison/prisonbuildingupgrade/prisonbuildingupgrade.asset",
+      "source_preview": "facility_next",
+      "bbox_xyxy": [
+        1064,
+        590,
+        1181,
+        636
+      ]
+    },
+    "building_power": {
+      "image": "templates/workshop/management/building_power.png",
+      "search_region": [
+        106,
+        410,
+        117,
+        56
+      ],
+      "threshold": 0.93,
+      "source_prefab": "ui/prison/prisonbuildingupgrade/prisonbuildingupgrade.asset",
+      "source_preview": "facility_upgrade",
+      "bbox_xyxy": [
+        121,
+        425,
+        208,
+        451
+      ]
+    }
+  },
+  "facility_upgrade_coins": {
+    "安保中心": {
+      "1": 100000,
+      "2": 300000,
+      "3": 600000,
+      "4": 1000000,
+      "5": 1500000,
+      "6": 2100000,
+      "7": 2800000,
+      "8": 3600000,
+      "9": 4500000,
+      "10": 5500000
+    },
+    "电力中心": {
+      "1": 10000,
+      "2": 11000,
+      "3": 13000,
+      "4": 16000,
+      "5": 20000,
+      "6": 25000,
+      "7": 31000,
+      "8": 38000,
+      "9": 46000,
+      "10": 55000,
+      "11": 65000,
+      "12": 76000,
+      "13": 88000,
+      "14": 101000,
+      "15": 115000,
+      "16": 130000,
+      "17": 146000,
+      "18": 163000,
+      "19": 181000,
+      "20": 200000,
+      "21": 220000,
+      "22": 241000,
+      "23": 263000,
+      "24": 286000,
+      "25": 310000,
+      "26": 335000,
+      "27": 361000,
+      "28": 388000,
+      "29": 416000,
+      "30": 445000,
+      "31": 475000,
+      "32": 506000,
+      "33": 538000,
+      "34": 571000,
+      "35": 605000,
+      "36": 640000,
+      "37": 676000,
+      "38": 713000,
+      "39": 751000,
+      "40": 790000,
+      "41": 830000,
+      "42": 871000,
+      "43": 913000,
+      "44": 956000,
+      "45": 1000000,
+      "46": 1045000,
+      "47": 1091000,
+      "48": 1138000,
+      "49": 1186000,
+      "50": 1235000,
+      "51": 1285000,
+      "52": 1336000,
+      "53": 1388000,
+      "54": 1441000,
+      "55": 1495000,
+      "56": 1550000,
+      "57": 1606000,
+      "58": 1663000,
+      "60": 1780000,
+      "59": 1721000
+    },
+    "放风场地": {
+      "1": 100000,
+      "2": 300000,
+      "3": 600000,
+      "4": 1000000,
+      "5": 1500000,
+      "6": 2100000,
+      "7": 2800000,
+      "8": 3600000,
+      "9": 4500000,
+      "10": 5500000
+    },
+    "探视室": {
+      "1": 100000,
+      "2": 300000,
+      "3": 600000,
+      "4": 1000000,
+      "5": 1500000,
+      "6": 2100000,
+      "7": 2800000,
+      "8": 3600000,
+      "9": 4500000,
+      "10": 5500000
+    },
+    "餐厅": {
+      "1": 100000,
+      "2": 300000,
+      "3": 600000,
+      "4": 1000000,
+      "5": 1500000,
+      "6": 2100000,
+      "7": 2800000,
+      "8": 3600000,
+      "9": 4500000,
+      "10": 5500000
+    }
+  },
+  "room_cost_source_sha256": "885e140b70f5d36dae692bbcaa58b01b78fa21ae761fcc1385904752993d93e7",
+  "facility_level_names": {
+    "安保中心": {
+      "1": "栅栏",
+      "2": "保安巡逻",
+      "3": "荆棘栅栏",
+      "4": "猎犬巡逻",
+      "5": "电网",
+      "6": "监控设施",
+      "7": "强力电网",
+      "8": "警戒塔",
+      "9": "钛合金墙",
+      "10": "直升机巡逻"
+    },
+    "放风场地": {
+      "1": "塑胶步道",
+      "2": "广场绿化",
+      "3": "健身设施",
+      "4": "图书馆",
+      "5": "篮球场",
+      "6": "放映室",
+      "7": "心理疏导",
+      "8": "足球场",
+      "9": "手工室",
+      "10": "观景台"
+    },
+    "餐厅": {
+      "1": "传统炊具",
+      "2": "餐具清洁柜",
+      "3": "超声波水槽",
+      "4": "废物处理站",
+      "5": "保鲜冰箱",
+      "6": "自助饮料机",
+      "7": "自清洁餐桌",
+      "8": "电子化厨具",
+      "9": "分子料理机",
+      "10": "智能食谱"
+    },
+    "探视室": {
+      "1": "邮筒",
+      "2": "延时电报",
+      "3": "内线电话",
+      "4": "隔断会见室",
+      "5": "电子邮箱",
+      "6": "外部通讯",
+      "7": "家属休息区",
+      "8": "慰问品安检",
+      "9": "独立会见室",
+      "10": "家庭式会见室"
+    },
+    "电力中心": {
+      "1": "电力中心",
+      "2": "电力中心",
+      "3": "电力中心",
+      "4": "电力中心",
+      "5": "电力中心",
+      "6": "电力中心",
+      "7": "电力中心",
+      "8": "电力中心",
+      "9": "电力中心",
+      "10": "电力中心",
+      "11": "电力中心",
+      "12": "电力中心",
+      "13": "电力中心",
+      "14": "电力中心",
+      "15": "电力中心",
+      "16": "电力中心",
+      "17": "电力中心",
+      "18": "电力中心",
+      "19": "电力中心",
+      "20": "电力中心",
+      "21": "电力中心",
+      "22": "电力中心",
+      "23": "电力中心",
+      "24": "电力中心",
+      "25": "电力中心",
+      "26": "电力中心",
+      "27": "电力中心",
+      "28": "电力中心",
+      "29": "电力中心",
+      "30": "电力中心",
+      "31": "电力中心",
+      "32": "电力中心",
+      "33": "电力中心",
+      "34": "电力中心",
+      "35": "电力中心",
+      "36": "电力中心",
+      "37": "电力中心",
+      "38": "电力中心",
+      "39": "电力中心",
+      "40": "电力中心",
+      "41": "电力中心",
+      "42": "电力中心",
+      "43": "电力中心",
+      "44": "电力中心",
+      "45": "电力中心",
+      "46": "电力中心",
+      "47": "电力中心",
+      "48": "电力中心",
+      "49": "电力中心",
+      "50": "电力中心",
+      "51": "电力中心",
+      "52": "电力中心",
+      "53": "电力中心",
+      "54": "电力中心",
+      "55": "电力中心",
+      "56": "电力中心",
+      "57": "电力中心",
+      "58": "电力中心",
+      "60": "电力中心",
+      "59": "电力中心"
+    }
+  }
+}

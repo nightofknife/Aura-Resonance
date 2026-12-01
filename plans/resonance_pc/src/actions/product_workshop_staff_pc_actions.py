@@ -1,4 +1,4 @@
-"""One template-gated operation per DAG step; no OCR or gameplay API calls."""
+"""Staff the workshop through visible controls and re-read its production slots."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -7,7 +7,9 @@ import asyncio
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from . import _product_workshop_staff_ui as ui
+from . import _product_workshop_staff_readback as readback
 from . import _reforming_center_clicks as clicks
+from .reforming_center_navigation_pc_actions import resonance_pc_open_reforming_center_room
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 
 STEPS = ("edit", "quick", "select_all", "confirm", "request_save", "apply", "return_overview")
@@ -91,10 +93,10 @@ def _click(app, room, result, control, predicate, image):
 
 @action_info(name="resonance_pc.product_workshop_staff_step", public=True,
              description="Perform one production staffing step; wait 1 second and retry only its still-visible source button, at most 3 clicks.")
-@requires_services(app="plans/aura_base/app")
-def resonance_pc_product_workshop_staff_step(room_name: str, step: str, previous: dict, app=None):
+@requires_services(app="plans/aura_base/app", ocr="plans/aura_base/ocr", vision="plans/aura_base/vision")
+def resonance_pc_product_workshop_staff_step(room_name: str, step: str, previous: dict, app=None, ocr=None, vision=None):
     with clicks.cancellation_checks(_check_cancelled):
-        return _staff_step(room_name, step, previous, app)
+        return _staff_step(room_name, step, previous, app, ocr, vision)
 
 
 def _check_cancelled():
@@ -102,7 +104,7 @@ def _check_cancelled():
         raise asyncio.CancelledError("Production-workshop staffing cancelled")
 
 
-def _staff_step(room_name, step, previous, app):
+def _staff_step(room_name, step, previous, app, ocr, vision):
     if room_name not in ui.ROOMS or step not in STEPS:
         raise ValueError("Unsupported production workshop or staffing step")
     result = deepcopy(previous) if isinstance(previous, dict) else {}
@@ -130,7 +132,16 @@ def _staff_step(room_name, step, previous, app):
         if step == "edit":
             if before["page"] != "product_workshop":
                 raise clicks.CheckedClickError("staff_workshop_not_confirmed")
-            _click(app, room_name, result, "edit", lambda v: v["page"] == "editor", image)
+            initial = readback.inspect_from_room(app, ocr, room_name)
+            result["initial_staff"] = initial
+            if initial["assigned_count"] == initial["unlocked_count"] or initial["protected_positions"]:
+                result.update(selection_action="unchanged", preserve_layout=True, verified_staff=initial,
+                              save_verified=True)
+            else:
+                _click(app, room_name, result, "edit", lambda v: v["page"] == "editor", clicks.read_frame(app))
+        elif result.get("preserve_layout") and step != "return_overview":
+            if before["page"] != "product_workshop":
+                raise clicks.CheckedClickError("staff_unchanged_page_unconfirmed")
         elif step == "quick":
             if before["page"] != "editor":
                 raise clicks.CheckedClickError("staff_editor_not_confirmed")
@@ -154,8 +165,18 @@ def _staff_step(room_name, step, previous, app):
             elif result.get("selection_action") == "selected":
                 if before["button"] != "cancel_all":
                     raise clicks.CheckedClickError("staff_selection_button_changed")
-                _click(app, room_name, result, "confirm", lambda v: v["page"] == "editor", image)
-                result["confirmed"] = True
+                count = readback.selected_count(image,ocr)
+                initial = result["initial_staff"]
+                if not count or count[1] != initial["unlocked_count"] or not initial["assigned_count"] <= count[0] <= count[1]:
+                    raise clicks.CheckedClickError("staff_selected_count_unconfirmed")
+                if count[0] == initial["assigned_count"]:
+                    result.update(selection_action="unchanged", confirmed=False)
+                    _click(app, room_name, result, "back", lambda v: v["page"] in {
+                        "editor","product_workshop","reforming_center_overview"}, image)
+                else:
+                    result["expected_count"] = count[0]
+                    _click(app, room_name, result, "confirm", lambda v: v["page"] == "editor", image)
+                    result["confirmed"] = True
             else:
                 raise clicks.CheckedClickError("staff_selection_action_unknown")
         elif step == "request_save":
@@ -181,6 +202,26 @@ def _staff_step(room_name, step, previous, app):
             elif before["page"] not in {"product_workshop", "reforming_center_overview"}:
                 raise clicks.CheckedClickError("staff_no_change_exit_not_confirmed")
         elif step == "return_overview":
+            if not result.get("preserve_layout"):
+                if before["page"] == "editor":
+                    before = _click(app, room_name, result, "back",
+                                    lambda v: v["page"] in {"product_workshop","reforming_center_overview"}, image)
+                if before["page"] == "reforming_center_overview":
+                    entry = resonance_pc_open_reforming_center_room(room_name, app=app, vision=vision)
+                    if entry.get("room_entered") is not True or entry.get("success") is not True:
+                        raise clicks.CheckedClickError("staff_readback_room_not_confirmed")
+                snapshot = readback.inspect_from_room(app, ocr, room_name)
+                initial = result["initial_staff"]
+                expected = result.get("expected_count", initial["assigned_count"])
+                result["verified_staff"] = snapshot
+                result["save_verified"] = (
+                    snapshot["assigned_count"] > 0 and snapshot["assigned_count"] == expected
+                    and snapshot["facility"] == initial["facility"] and snapshot["unlocked_count"] == initial["unlocked_count"]
+                    and set(initial["assigned_positions"]).issubset(snapshot["assigned_positions"]))
+                image = clicks.read_frame(app)
+                before = ui.observe(image, room_name)
+                if not before or before["page"] != "product_workshop":
+                    raise clicks.CheckedClickError("staff_readback_return_not_confirmed")
             if before["page"] == "reforming_center_overview":
                 after = before
             elif before["page"] in {"product_workshop", "editor"}:
@@ -188,10 +229,12 @@ def _staff_step(room_name, step, previous, app):
             else:
                 raise clicks.CheckedClickError("staff_saved_page_not_confirmed")
             result.update(returned_to_overview=True, page_after=after["page"])
+            if result.get("save_verified") is not True:
+                raise clicks.CheckedClickError("staff_assignments_not_confirmed")
         result.update(status="ready", success=True, safe_to_continue=True)
-    except clicks.CheckedClickError as exc:
+    except (clicks.CheckedClickError, TimeoutError) as exc:
         # No fallback clicks after retries are exhausted or the page is unknown.
-        result.update(reason=exc.reason, error_data=exc.data)
+        result.update(reason=getattr(exc, "reason", "staff_readback_timeout"), error_data=getattr(exc, "data", {}))
         try:
             value = _read(app, room_name)
             result["page_after"] = value["page"] if value else None
@@ -201,7 +244,7 @@ def _staff_step(room_name, step, previous, app):
 
 
 @action_info(name="resonance_pc.product_workshop_staff_summarize", public=True, read_only=True,
-             description="Summarize button-based production staffing, save submission and final overview; no game input or headcount recognition.")
+             description="汇总编队结果及重新打开生产页后确认的工位、人数和设施。")
 def resonance_pc_product_workshop_staff_summarize(room_name: str, results: list, preflight: dict = None, navigation: dict = None):
     rows = [value for value in results if isinstance(value, dict)]
     last = rows[-1] if rows else {}
@@ -210,7 +253,15 @@ def resonance_pc_product_workshop_staff_summarize(room_name: str, results: list,
     complete_steps = len(results) == len(STEPS) and len(rows) == len(STEPS) and all(row.get("success") is True and row.get("safe_to_continue") is True and row.get("room_name") == room_name and row.get("step") == step for row, step in zip(rows, STEPS))
     submitted = (selection == "selected" and last.get("confirmed") is True and last.get("applied") is True)
     unchanged = selection == "unchanged" and last.get("confirmed") is not True and last.get("applied") is not True
-    if not complete_steps or not (submitted or unchanged) or not returned:
+    snapshot = last.get("verified_staff") or {}
+    positions = snapshot.get("assigned_positions")
+    count = snapshot.get("assigned_count")
+    verified = ((submitted or unchanged) and last.get("save_verified") is True and snapshot.get("room_name") == room_name
+                and isinstance(snapshot.get("facility"), str) and bool(snapshot["facility"])
+                and type(count) is int and count > 0 and isinstance(positions,list) and len(positions) == count
+                and type(snapshot.get("unlocked_count")) is int and all(type(p) is int and
+                    1 <= p <= snapshot["unlocked_count"] for p in positions) and len(set(positions)) == count)
+    if not complete_steps or not (submitted or unchanged) or not returned or not verified:
         status = "failed"
         reason = next((row.get("reason") for row in rows if row.get("reason")), "staff_completion_not_confirmed")
         if preflight is not None and preflight.get("success") is not True:
@@ -219,8 +270,11 @@ def resonance_pc_product_workshop_staff_summarize(room_name: str, results: list,
             reason = navigation.get("reason") or "staff_navigation_not_confirmed"
     else:
         status = "submitted" if submitted else "unchanged"
-        reason = "save_persistence_unverified" if submitted else ""
+        reason = ""
     return {"room_name": room_name, "success": status in {"unchanged", "submitted"}, "status": status, "reason": reason,
-            "selection_action": selection, "save_verified": False,
+            "selection_action": selection, "save_verified": verified,
+            "assigned_count":count, "assigned_positions":positions, "unlocked_count":snapshot.get("unlocked_count"),
+            "facility":snapshot.get("facility"), "protected_positions":snapshot.get("protected_positions"),
+            "workstations":snapshot.get("workstations"),
             "applied": last.get("applied") is True, "returned_to_overview": returned,
             "page_after": last.get("page_after"), "data": {"steps": rows, "clicks": last.get("clicks", []), "preflight": preflight, "navigation": navigation}}

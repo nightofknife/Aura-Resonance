@@ -15,6 +15,7 @@ from packages.resonance_shared.freight_parameters import FATIGUE_MEDICINES
 from .city_travel_pc_actions import _check_intercity_cancelled, _sleep_with_cancel
 from .player_data_pc_actions import _close_profile_panel_to_main, _open_profile_panel, _read_profile_fatigue
 from .player_recovery_pc_actions import RecoveryReader, load_recovery_layout
+from ._operation_progress import observe_operation
 
 
 _TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "templates/recovery/fatigue/medicine"
@@ -238,6 +239,8 @@ def consume_fatigue_medicine(*, current, start, stop, limits, app, ocr, vision):
             if not _click(reader, "confirm_button", frame):
                 raise RuntimeError("Could not find the verified replenish button")
             entry["submitted"] = True
+            observe_operation("fatigue_medicine.consume", "已提交疲劳药使用", "started",
+                              name=entry["name"], count=count, batch=len(result["items"]))
             stage = "verify_batch"
             after = _read_after_use(app, ocr, reader)
             entry["after"] = after

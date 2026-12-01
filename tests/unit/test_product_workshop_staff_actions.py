@@ -82,6 +82,16 @@ def scene(monkeypatch):
     monkeypatch.setattr(actions.ui,"observe",lambda image,room:deepcopy(app.observe()))
     monkeypatch.setattr(actions.ui,"point",lambda image,control:POINTS.get(control))
     monkeypatch.setattr(actions.ui,"edit_point",lambda image,room:POINTS["edit"])
+    def read_staff(app,ocr,room):
+        positions = [1,2] if app.applied or app.button == "cancel_all" else []
+        return {"room_name":ROOM, "facility":"缝纫机", "unlocked_count":6, "assigned_count":len(positions),
+                "assigned_positions":positions, "protected_positions":[]}
+    def reenter(*args,**kwargs):
+        app.page = "product_workshop"
+        return {"success":True, "room_entered":True}
+    monkeypatch.setattr(actions.readback,"inspect_from_room",read_staff)
+    monkeypatch.setattr(actions.readback,"selected_count",lambda frame,ocr:(2,6))
+    monkeypatch.setattr(actions,"resonance_pc_open_reforming_center_room", reenter)
     return app
 
 
@@ -96,13 +106,13 @@ def run(app,through=None):
     return rows,actions.resonance_pc_product_workshop_staff_summarize(ROOM,[*rows,*[None]*(7-len(rows))])
 
 
-def test_select_all_then_confirm_save_and_return_without_any_headcount(scene):
+def test_select_all_then_confirm_save_and_read_back_assigned_positions(scene):
     rows,result = run(scene)
     assert scene.clicked == ["edit","quick","select_all","confirm","back","apply","back"]
     assert result["success"] and result["status"] == "submitted"
     assert result["selection_action"] == "selected"
     assert result["applied"] and result["returned_to_overview"]
-    assert not result["save_verified"]
+    assert result["save_verified"] and result["assigned_positions"] == [1,2]
     assert rows[4]["page_after"] == "save_prompt"
     assert all(row["effect_confirmed"] for row in result["data"]["clicks"])
 
@@ -122,13 +132,52 @@ def test_unchanged_return_can_land_on_overview_without_more_clicks(scene):
     scene.selection_exit = "reforming_center_overview"
     _,result = run(scene)
     assert result["status"] == "unchanged" and result["returned_to_overview"]
-    assert scene.clicked == ["edit","quick","back"]
+    assert scene.clicked == ["edit","quick","back","back"]
 
 
 def test_cancel_all_after_select_still_confirms_and_saves(scene):
     _,result = run(scene)
     assert scene.button == "cancel_all"
     assert result["status"] == "submitted" and "confirm" in scene.clicked
+
+
+def _positions(assigned, protected=()):
+    return {"room_name":ROOM, "facility":"缝纫机", "unlocked_count":6,
+            "assigned_positions":list(assigned), "assigned_count":len(assigned),
+            "protected_positions":list(protected)}
+
+
+@pytest.mark.parametrize(("final","success"), [([1,3],True), ([3,4],False), ([1],False)])
+def test_partial_layout_adds_an_available_candidate_and_verifies_original_positions(scene,monkeypatch,final,success):
+    snapshots = iter([_positions([1]), _positions(final)])
+    monkeypatch.setattr(actions.readback,"inspect_from_room",lambda *args:next(snapshots))
+    rows,result = run(scene)
+    assert "select_all" in scene.clicked and "confirm" in scene.clicked and "apply" in scene.clicked
+    assert result["success"] is success and result["save_verified"] is success
+    assert result["returned_to_overview"] and result["assigned_positions"] == final
+    assert result["assigned_count"] == len(final)
+    if not success:
+        assert result["reason"] == "staff_assignments_not_confirmed"
+
+
+@pytest.mark.parametrize("protected", [[1],[1,2]])
+def test_staffed_room_with_running_plans_returns_verified_counts_without_rearranging(scene,monkeypatch,protected):
+    read = []
+    def existing(*_):
+        read.append(True)
+        return _positions([1,2],protected)
+    monkeypatch.setattr(actions.readback,"inspect_from_room",existing)
+    _,result = run(scene)
+    assert len(read) == 1 and scene.clicked == ["back"]
+    assert result["status"] == "unchanged" and result["success"] and result["save_verified"]
+    assert not result["applied"] and result["assigned_count"] == 2 and result["protected_positions"] == protected
+
+
+def test_partial_layout_with_no_new_selection_does_not_confirm_or_save(scene,monkeypatch):
+    monkeypatch.setattr(actions.readback,"inspect_from_room",lambda *_:_positions([1,2]))
+    _,result = run(scene)
+    assert result["status"] == "unchanged" and result["save_verified"] and not result["applied"]
+    assert "confirm" not in scene.clicked and "apply" not in scene.clicked
 
 
 def test_still_visible_select_all_retries_three_times_without_confirm(scene):

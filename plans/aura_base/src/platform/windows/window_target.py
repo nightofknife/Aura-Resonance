@@ -16,6 +16,7 @@ from packages.aura_core.observability.runtime_trace import log_event, request_di
 
 from ..contracts import TargetRuntimeError
 from ..runtime_config import RuntimeTargetConfig
+from .dpi import native_client_rect, physical_client_rect, physical_window_rect
 from .window_selector import resolve_window_candidate
 
 
@@ -196,21 +197,16 @@ class WindowTarget:
         )
 
     def get_client_rect(self) -> tuple[int, int, int, int]:
-        _, _, width, height = self.get_client_rect_screen()
-        return 0, 0, width, height
+        self.ensure_alive()
+        return native_client_rect(self.hwnd)
 
     def get_client_rect_screen(self) -> tuple[int, int, int, int]:
         self.ensure_alive()
-        left_top = win32gui.ClientToScreen(self.hwnd, (0, 0))
-        rect = win32gui.GetClientRect(self.hwnd)
-        width = max(int(rect[2] - rect[0]), 0)
-        height = max(int(rect[3] - rect[1]), 0)
-        return int(left_top[0]), int(left_top[1]), width, height
+        return physical_client_rect(self.hwnd)
 
     def get_window_rect_screen(self) -> tuple[int, int, int, int]:
         self.ensure_alive()
-        left, top, right, bottom = win32gui.GetWindowRect(self.hwnd)
-        return int(left), int(top), int(right - left), int(bottom - top)
+        return physical_window_rect(self.hwnd)
 
     def focus(self) -> bool:
         self.ensure_alive()

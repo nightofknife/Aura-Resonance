@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 import json
 from typing import Any
 
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.events import Event
 from packages.aura_core.scheduler.operation_scope import current_operation_scope
-from packages.resonance_shared.battle_schedule import resolve_battle_plan
+from packages.resonance_shared.battle_schedule import (
+    BATTLE_PROGRESS_EVENT, BATTLE_PROGRESS_SCHEMA, battle_progress_summary, resolve_battle_plan,
+)
 from packages.resonance_shared.battle_control import register_control, release_control, stop_requested
 
 from .battle_dispatch_pc_actions import _load_catalog
@@ -31,6 +34,7 @@ class _BattleProgress:
         self.context, self.engine = context, engine
         self.state_store, self.event_bus = state_store, event_bus
         self.sequence = 0
+        self.current = {}
         self.key = f"resonance_pc.battle_plan.{self.cid}"
 
     async def emit(self, result, stage, error=None):
@@ -39,11 +43,13 @@ class _BattleProgress:
             result["counts"]["planned"]-result["counts"]["started"]-result["counts"]["swept"]
         )
         terminal = stage in {"completed", "partial", "stopped", "failed", "cancelled", "skipped"}
+        if self.current and not terminal and stage not in {"battle_returned", "structural_returned"}:
+            self.current["stage"] = stage
         snapshot_result = deepcopy(result if terminal else {
             **result, "results": result["results"][-20:],
         })
         snapshot = {
-            "schema": "resonance_pc.battle_plan_progress.v1", "cid": self.cid,
+            "schema": BATTLE_PROGRESS_SCHEMA, "cid": self.cid, "current": dict(self.current),
             "sequence": self.sequence, "stage": stage,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "effective_date": result["effective_date"], "weekday": result["weekday"],
@@ -55,12 +61,10 @@ class _BattleProgress:
         # subscriber fails. Never suppress the source exception with telemetry.
         self.context.data["battle_plan_progress"] = snapshot
         self.engine.root_context.data["battle_plan_progress"] = snapshot
-        summary = {key: value for key, value in snapshot.items() if key != "result"}
-        summary.update(status=result["status"], counts=deepcopy(result["counts"]),
-                       cleanup=deepcopy(result["cleanup"]), latest_result=deepcopy(result["results"][-1:]))
+        summary = battle_progress_summary(snapshot, snapshot_result)
         latest = result["results"][-1] if result["results"] else {}
-        logger.info("[BattlePlanProgress] stage=%s status=%s route=%s outcome=%s counts=%s stop_reason=%s",
-                    stage, result["status"], latest.get("route_id"), latest.get("outcome"),
+        logger.info("[BattlePlanProgress] stage=%s status=%s route=%s latest_outcome=%s counts=%s stop_reason=%s",
+                    stage, result["status"], self.current.get("route_id"), latest.get("outcome"),
                     result["counts"], result.get("stop_reason"))
         if error is not None:
             logger.error("[BattlePlanProgress] %s", json.dumps(summary, ensure_ascii=False, default=str))
@@ -73,7 +77,7 @@ class _BattleProgress:
                 logger.exception("[BattlePlanProgress] Could not save %s", self.key)
         if self.event_bus is not None:
             try:
-                await self.event_bus.publish(Event(name="task.resonance_pc_battle_plan_progress", payload=summary))
+                await self.event_bus.publish(Event(name=BATTLE_PROGRESS_EVENT, payload=summary))
             except Exception:
                 logger.exception("[BattlePlanProgress] Could not publish progress for %s", self.cid)
 
@@ -119,8 +123,9 @@ async def _enter_route(execution: Any, category: str, subcategory: str) -> None:
     )
 
 
-async def _run_ordinary(execution: Any, job: dict, *, reuse_sweep_page=False, control_cid=None) -> dict:
+async def _run_ordinary(execution: Any, job: dict, *, report_stage, reuse_sweep_page=False, control_cid=None) -> dict:
     if reuse_sweep_page:
+        await report_stage("ordinary_sweep")
         sweep = await execution.call_action("resonance_pc.try_battle_sweep", {
             "route_id": job["route_id"],
             "capture_count": job.get("capture_count"),
@@ -137,12 +142,14 @@ async def _run_ordinary(execution: Any, job: dict, *, reuse_sweep_page=False, co
             raise RuntimeError("Unavailable sweep did not confirm its return page")
         # A changed availability state is not a completed sweep. Re-enter the
         # normal selected route before falling back to its actual combat path.
+        await report_stage("returning_to_main")
         await _return_to_main(execution)
         if control_cid and stop_requested(control_cid):
             return {"outcome": "cancelled", "battle_started": False,
                     "page_after": "main", "ready_for_next": True, "branch": "cancelled"}
     category = job["main_category"]
     subcategory = job.get("ct_subcategory") if category == "ct" else job.get("gp_subcategory")
+    await report_stage("ordinary_enter")
     await _enter_route(execution, category, subcategory)
     if category == "ct" and subcategory == "tie_an":
         task = "auto_battle_ct_tie_an_run_one_pc"
@@ -164,6 +171,7 @@ async def _run_ordinary(execution: Any, job: dict, *, reuse_sweep_page=False, co
     else:
         raise ValueError(f"Unsupported ordinary battle route: {job.get('route_id')}")
     inputs["control_cid"] = control_cid
+    await report_stage("ordinary_challenge")
     return await execution.run_task(_TASKS + task, inputs)
 
 
@@ -212,6 +220,7 @@ async def _execute_battle_plan(
         "schema": _RESULT_SCHEMA,
         "effective_date": plan["effective_date"],
         "weekday": plan["weekday"],
+        "structural_types": list(plan["structural_types"]),
         "status": "completed", "stop_reason": None,
         "counts": counts, "results": [], "structural": None,
         "job_results": [
@@ -224,6 +233,7 @@ async def _execute_battle_plan(
         "continue_workflow": False,
     }
     control_cid = str(context.data.get("cid") or "")
+    report_stage = partial(progress.emit, result)
     if stop_requested(control_cid):
         result.update(status="cancelled", stop_reason="cancelled")
         await progress.emit(result, "cancelled")
@@ -268,13 +278,16 @@ async def _execute_battle_plan(
                     scope.checkpoint()
                 touched_game = True
                 at_main = False
+                progress.current = {"phase": "ordinary", "job_index": job_index, "run_index": run_index,
+                                    "route_id": job["route_id"]}
                 logger.info(
                     "[BattlePlan] job=%s route=%s run=%s/%s started=%s won=%s lost=%s",
                     job_index + 1, job["route_id"], run_index + 1,
                     compact_jobs[job_index]["run_count"], counts["started"], counts["won"], counts["lost"],
                 )
                 battle = await _run_ordinary(
-                    execution, job, reuse_sweep_page=reuse_sweep_page, control_cid=control_cid,
+                    execution, job, report_stage=report_stage, reuse_sweep_page=reuse_sweep_page,
+                    control_cid=control_cid,
                 )
                 result["results"].append({
                     "phase": "ordinary", "job_index": job_index, "run_index": run_index,
@@ -316,6 +329,7 @@ async def _execute_battle_plan(
                     # current stage instead of navigating home between sweeps.
                     reuse_sweep_page = True
                     continue
+                await report_stage("returning_to_main")
                 await _return_to_main(execution)
                 at_main = True
                 if battle["outcome"] == "cancelled" or stop_requested(control_cid):
@@ -337,12 +351,16 @@ async def _execute_battle_plan(
             # A sweep can retain its confirmed detail page for the next run.
             # A stop arriving at that next loop boundary still owns ordinary
             # page cleanup, even though no new sweep or battle was started.
+            await report_stage("returning_to_main")
             await _return_to_main(execution)
             at_main = True
         if result["status"] == "completed" and plan["structural_types"]:
             touched_game = True
             at_main = False
+            progress.current = {"phase": "structural"}
+            await report_stage("structural_enter")
             await _enter_route(execution, "gp", "structural_exploration")
+            await report_stage("structural_running")
             structural_invoked = True
             structural = await execution.call_action(
                 "resonance_pc.run_structural_exploration", {
@@ -377,6 +395,7 @@ async def _execute_battle_plan(
                 raise RuntimeError("Structural exploration stop reason contradicts observed defeat")
             result["cleanup"].update(required=True, touched_game=True, returned_to_main=False)
             await progress.emit(result, "structural_returned")
+            await report_stage("returning_to_main")
             await _return_to_main(execution)
             at_main = True
             if structural["outcome"] == "cancelled" or stop_requested(control_cid):
@@ -387,9 +406,9 @@ async def _execute_battle_plan(
         # The native-automation owner handles its own stop. Do not create a new
         # scope or issue more inputs after the shared cancellation was latched.
         result.update(status="cancelled", stop_reason="cancelled", continue_workflow=False)
-        partial = getattr(exc, "structural_partial_result", None)
-        if partial is not None:
-            result["structural"] = partial
+        structural_partial = getattr(exc, "structural_partial_result", None)
+        if structural_partial is not None:
+            result["structural"] = structural_partial
         if active_job is not None and active_job["status"] == "running":
             active_job["status"] = "cancelled"
         result["cleanup"].update(required=touched_game, touched_game=touched_game, returned_to_main=at_main)
@@ -402,9 +421,9 @@ async def _execute_battle_plan(
         result.update(status="failed", stop_reason="execution_error", continue_workflow=False)
         if active_job is not None and active_job["status"] == "running":
             active_job["status"] = "failed"
-        partial = getattr(exc, "structural_partial_result", None)
-        if partial is not None:
-            result["structural"] = partial
+        structural_partial = getattr(exc, "structural_partial_result", None)
+        if structural_partial is not None:
+            result["structural"] = structural_partial
         native_stop_confirmed = not structural_invoked or (
             isinstance(result.get("structural"), dict)
             and result["structural"].get("native_stopped") is True

@@ -1,0 +1,87 @@
+{
+  "kind": "lossless crops of native-prefab reconstructions; dynamic values are examples",
+  "reference_client": [
+    1280,
+    720
+  ],
+  "scenes": {
+    "finance_off": {
+      "file": "finance_off.webp",
+      "crop_xyxy": [
+        525,
+        145,
+        1135,
+        555
+      ],
+      "source_preview": "finance_auto_off.png",
+      "source_sha256": "756af2bf4c72344418783c503dd346c7c9f64066300d6b1eecfad73d9b25b60e",
+      "source_prefab": "ui/prison/contract/prisoncontractmanage/prisoncontractmanage.asset",
+      "sha256": "67d1fc486d31bcfd79d5b0a3b784bfadc2afda252afa8caf9474915bd756ab3a"
+    },
+    "finance_on_switch": {
+      "file": "finance_on_switch.webp",
+      "crop_xyxy": [
+        1000,
+        387,
+        1102,
+        447
+      ],
+      "source_preview": "finance_auto_on.png",
+      "source_sha256": "9e157f79c8a4cbe09e8ebca0dc027ae7b52b9febdb72ffa1420c1fa450837932",
+      "source_prefab": "ui/prison/contract/prisoncontractmanage/prisoncontractmanage.asset",
+      "sha256": "3409936b9404fc9ef23c8221a5d2c611cc38c533a8d3cf68d76acd791ea2c6c3"
+    },
+    "raw_claim": {
+      "file": "raw_claim.webp",
+      "crop_xyxy": [
+        195,
+        222,
+        369,
+        388
+      ],
+      "source_preview": "raw_producing_claimable.png",
+      "source_sha256": "c4a485e5a70fbe495f6c513e01077070c4434bb87e8a2c710317aeb6bddc42a0",
+      "source_prefab": "ui/prison/materialproduction/materialproductionedit.asset",
+      "sha256": "17244bd842c596df8d78491186100dba06293d2d2bf39bfd95845ec7dee26e1c"
+    },
+    "raw_empty": {
+      "file": "raw_empty.webp",
+      "crop_xyxy": [
+        195,
+        222,
+        369,
+        388
+      ],
+      "source_preview": "raw_producing_no_output.png",
+      "source_sha256": "e042cbb99e22432424b9974430779733f7b96c675c368407c9d85e37253a36e0",
+      "source_prefab": "ui/prison/materialproduction/materialproductionedit.asset",
+      "sha256": "8c927947accf3a5d75ba862643d9840a2fe5ddfdd313c3515aff686ff0aba0df"
+    },
+    "facility_next": {
+      "file": "facility_next.webp",
+      "crop_xyxy": [
+        0,
+        0,
+        1280,
+        720
+      ],
+      "source_preview": "facility_next.png",
+      "source_sha256": "c4cf030061a8bc8875398bb99336558369b67f2baa38fb47f5091d714096f1ff",
+      "source_prefab": "ui/prison/prisonbuildingupgrade/prisonbuildingupgrade.asset",
+      "sha256": "a073fe87710cfd46a0dd8f83820de0777004d9d4fd298d524f6533b937dee525"
+    },
+    "facility_power": {
+      "file": "facility_power.webp",
+      "crop_xyxy": [
+        84,
+        405,
+        620,
+        490
+      ],
+      "source_preview": "facility_upgrade.png",
+      "source_sha256": "1908197b4d33f5792386cf64146c901c1ab3c63f70a286ff7e654db8f997ff58",
+      "source_prefab": "ui/prison/prisonbuildingupgrade/prisonbuildingupgrade.asset",
+      "sha256": "fa49ed52de3a36531353f58d9db3a058adfa5b77650702bc39c95b797518552a"
+    }
+  }
+}

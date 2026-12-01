@@ -13,7 +13,10 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
-from packages.resonance_shared.freight_parameters import effective_freight_inputs
+from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA
+from packages.resonance_shared.freight_parameters import (
+    DEFAULT_CAPE_ISLAND_ACTION, cape_island_phase, effective_freight_inputs,
+)
 from packages.resonance_shared.market_proxy import (
     normalize_market_proxy,
     validate_market_refresh_interval_minutes,
@@ -151,6 +154,39 @@ PC_AFFIX_REFRESH_READ_TASK_REF = "tasks:affix_refresh_pc.yaml:affix_refresh_read
 PC_DAILY_MISSION_REWARDS_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_daily_mission_rewards_pc"
 PC_BATTLE_PASS_REWARDS_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_battle_pass_rewards_pc"
 PC_REWARD_COLLECTION_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_rewards_pc"
+PC_PRISON_MANAGEMENT_TASK_REF = "tasks:run_prison_management_pc.yaml:run_prison_management_pc"
+
+
+def prison_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
+    reason = str(result.get("reason") or "")
+    if (result.get("continue_workflow") is not True or result.get("returned_to_start") is not True
+            or result.get("page_after") != "main" or not isinstance(result.get("results"), list)):
+        raise ValueError(reason or "整顿中心经营未确认可继续，或尚未返回列车主界面。")
+    status = result.get("status")
+    facts = {}
+    for item in result["results"]:
+        if not isinstance(item, Mapping) or not isinstance(item.get("result"), Mapping):
+            continue
+        operation, child = item.get("operation"), item["result"]
+        if operation in {"collect_products", "resume_collection"} and type(child.get("collected_count")) is int:
+            # A resumed collection already includes the confirmed earlier rooms.
+            facts["collect_products"] = f"{child['collected_count']} 间车间领到成品"
+        elif operation == "read_orders" and isinstance(child.get("orders"), list):
+            facts[operation] = f"读取 {len(child['orders'])} 条普通订单记录"
+        elif operation == "deliver_orders" and isinstance(child.get("delivered"), list):
+            facts[operation] = f"已交付 {len(child['delivered'])} 单"
+        elif operation == "inventory" and isinstance(child.get("goods"), list):
+            facts[operation] = f"当前可见库存 {len(child['goods'])} 种"
+    detail = "，".join(facts.values())
+    if status == "completed" and result.get("success") is True:
+        return "success", f"整顿中心经营已完成，已返回主界面。{detail}"
+    if status == "partial" and result.get("success") is False:
+        message = "成品仓容量不足" if reason == "warehouse_capacity_blocked" else reason
+        summary = "。".join(part for part in (detail, message) if part)
+        return "partial", f"整顿中心经营部分完成，已返回主界面。{summary}"
+    raise ValueError(reason or "整顿中心经营结果无有效结束状态。")
+
+
 REWARD_COMPONENT_LABELS = {
     "daily_mission": "每日奖励领取",
     "battle_pass": "通行证奖励领取",
@@ -216,6 +252,13 @@ STATUS_LABELS = {
     "cancelled": "已取消",
 }
 
+CAPE_ISLAND_PHASE_LABELS = {
+    "investment": "蜃息岛投资",
+    "cape_island_income": "蜃息岛领取收益",
+    "cape_island_garbage": "收取海岛垃圾",
+    "cape_island_visit": "蜃息岛到站操作",
+}
+
 TRADE_STAGE_LABELS = {
     "target": "准备目标",
     "city": "读取城市",
@@ -234,7 +277,7 @@ TRADE_STAGE_LABELS = {
     "negotiation": "协商",
     "travel": "城市移动",
     "arrival": "等待到站",
-    "investment": "蜃息岛投资",
+    **CAPE_ISLAND_PHASE_LABELS,
     "trade_goods_investment": "交易品投资",
     "rubbish_recycling": "倒垃圾",
     "sparkling_water": "喝气泡水",
@@ -274,7 +317,7 @@ FREIGHT_PHASE_LABELS = {
     "arrival": "到达城市",
     "sell": "售出货物",
     "buy": "购买货物",
-    "investment": "蜃息岛投资",
+    **CAPE_ISLAND_PHASE_LABELS,
     "trade_goods_investment": "交易品投资",
     "rubbish_recycling": "倒垃圾",
     "travel": "前往下一城市",
@@ -518,6 +561,7 @@ class WorkflowFreightProgressState(ProgressDisplayState):
     active_city_index: int | None = None
     active_phase: str = ""
     investment_enabled: bool = False
+    cape_island_actions: list[str] = field(default_factory=lambda: [DEFAULT_CAPE_ISLAND_ACTION])
     rubbish_recycling_enabled: bool = True
     bento_enabled: bool = False
     goods_investment_enabled: bool = False
@@ -731,7 +775,8 @@ def reduce_workflow_freight_progress(
             else:
                 state.cities = _build_freight_city_stages(new_route, state.investment_enabled,
                                                        state.rubbish_recycling_enabled, state.bento_enabled,
-                                                       goods_investment_enabled=state.goods_investment_enabled)
+                                                       goods_investment_enabled=state.goods_investment_enabled,
+                                                       cape_island_actions=state.cape_island_actions)
             offset = _int_or(data.get("visit_offset"), 0)
             if offset > 0:
                 for previous, city in zip(previous_cities[:offset + 1], state.cities):
@@ -793,8 +838,8 @@ def reduce_workflow_freight_progress(
         city.phases.append(phase)
     if phase is None and phase_key in {"passenger_recruit", "passenger_settlement"}:
         phase = FreightBusinessPhase(key=phase_key, label=FREIGHT_PHASE_LABELS[phase_key])
-        before_key = "travel" if phase_key == "passenger_recruit" else "investment"
-        position = next((i for i, item in enumerate(city.phases) if item.key == before_key),
+        before_keys = {"travel"} if phase_key == "passenger_recruit" else CAPE_ISLAND_PHASE_LABELS.keys()
+        position = next((i for i, item in enumerate(city.phases) if item.key in before_keys),
                         1 if phase_key == "passenger_settlement" and city.phases and city.phases[0].key == "arrival" else len(city.phases))
         city.phases.insert(position, phase)
     if phase is None:
@@ -893,6 +938,7 @@ def _build_freight_city_stages(
     rubbish_recycling_enabled: bool = True,
     bento_enabled: bool = False,
     goods_investment_enabled: bool = False,
+    cape_island_actions: list[str] | None = None,
 ) -> list[FreightCityStage]:
     if not route:
         return []
@@ -900,6 +946,7 @@ def _build_freight_city_stages(
     names.extend(str(leg.get("to_city") or f"城市 {index + 2}") for index, leg in enumerate(route))
     cities: list[FreightCityStage] = []
     city_count = len(names)
+    island_phase = cape_island_phase(cape_island_actions) if investment_enabled else None
     rubbish_city_index = next(
         (
             leg_index + 1
@@ -913,8 +960,8 @@ def _build_freight_city_stages(
         keys: list[str] = []
         if index > 0:
             keys.append("arrival")
-        if index > 0 and investment_enabled and _is_cape_city(name, route[index - 1]):
-            keys.append("investment")
+        if index > 0 and island_phase and _is_cape_city(name, route[index - 1]):
+            keys.append(island_phase)
         if index == rubbish_city_index:
             keys.append("rubbish_recycling")
         if index > 0 and goods_investment_enabled:
@@ -958,7 +1005,9 @@ def _freight_event_city_index(
     leg_index = _optional_int(payload.get("leg_index"))
     if leg_index is None:
         return city_count - 1 if stage in {"final_sale", "bento"} else None
-    if stage in {"arrival", "investment", "trade_goods_investment", "rubbish_recycling"} and event_state not in {
+    if stage in CAPE_ISLAND_PHASE_LABELS:
+        return leg_index + 1
+    if stage in {"arrival", "trade_goods_investment", "rubbish_recycling"} and event_state not in {
         "blocked",
         "failed",
         "error",
@@ -1122,6 +1171,35 @@ def extract_final_result(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     return dict(data) if isinstance(data, Mapping) else {}
 
 
+def prison_business_result(payload: Mapping[str, Any], public: Mapping[str, Any]) -> dict[str, Any]:
+    """Recover recorded visit evidence for display, independently of the continuation gate."""
+    if isinstance(public.get("results"), list):
+        return dict(public)
+    data = normalize_run_payload(payload)
+    for _ in range(6):
+        framework = data.get("framework_data")
+        if isinstance(framework, Mapping):
+            partial = framework.get("prison_management_result")
+            if isinstance(partial, Mapping) and isinstance(partial.get("results"), list):
+                return dict(partial)
+        run = data.get("run")
+        nested = data.get("final_result")
+        if not isinstance(nested, Mapping):
+            nested = run.get("detail") if isinstance(run, Mapping) else data.get("detail")
+        if not isinstance(nested, Mapping):
+            break
+        data = nested
+    return {}
+
+
+def prison_failure_detail(result: Mapping[str, Any], fallback: str) -> str:
+    reason = result.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return fallback
+    stage = result.get("stopped_at")
+    return f"整顿中心经营在 {stage} 环节中止。{reason}" if stage else reason
+
+
 def extract_battle_cleanup_evidence(
     payload: Mapping[str, Any] | None, *, expected_cid: str,
 ) -> dict[str, Any]:
@@ -1133,6 +1211,13 @@ def extract_battle_cleanup_evidence(
     public = extract_final_result(payload)
     if public.get("schema") == BATTLE_RESULT_SCHEMA:
         return public
+    return extract_battle_progress_snapshot(payload, expected_cid=expected_cid).get("result", {})
+
+
+def extract_battle_progress_snapshot(
+    payload: Mapping[str, Any] | None, *, expected_cid: str,
+) -> dict[str, Any]:
+    """Find the dispatcher's own receipt, including on an interrupted task."""
     data: Any = normalize_run_payload(payload)
     for _ in range(6):
         if not isinstance(data, Mapping):
@@ -1141,11 +1226,11 @@ def extract_battle_cleanup_evidence(
         if isinstance(framework, Mapping):
             progress = framework.get("battle_plan_progress")
             if (isinstance(progress, Mapping) and expected_cid
-                    and progress.get("schema") == "resonance_pc.battle_plan_progress.v1"
+                    and progress.get("schema") == BATTLE_PROGRESS_SCHEMA
                     and progress.get("cid") == expected_cid):
                 partial = progress.get("result")
                 if isinstance(partial, Mapping) and partial.get("schema") == BATTLE_RESULT_SCHEMA:
-                    return dict(partial)
+                    return dict(progress)
         if isinstance(data.get("final_result"), Mapping):
             data = data["final_result"]
             continue
@@ -1249,7 +1334,7 @@ def validate_recovery_refresh(
         if (not isinstance(bento, Mapping) or type(bento.get("count")) is not int
                 or not 0 <= bento["count"] <= 12 or bento.get("requires_refresh") is True):
             raise ValueError("便当总数无效，应为 0–12 份。")
-    return copy.deepcopy(dict(player))
+    return copy.deepcopy({key: value for key, value in player.items() if key != "prison_products"})
 
 
 def recovery_snapshot_task_input(player: Mapping[str, Any]) -> dict[str, Any]:
@@ -1309,6 +1394,17 @@ def freight_formation_text(summary: Mapping[str, Any]) -> str:
     return f"本段编组 · {cars}" if cars else ""
 
 
+def cape_island_collection_text(summary: Mapping[str, Any]) -> str:
+    parts = []
+    garbage = summary.get("cape_island_garbage_collected_count")
+    if type(garbage) is int and garbage > 0:
+        parts.append(f"蜃息岛收取垃圾 {garbage:,} 块")
+    amount = summary.get("cape_island_collected_amount")
+    if type(amount) is int and amount > 0:
+        parts.append(f"蜃息岛实际领取 {amount:,} 铁盟币")
+    return " · ".join(parts)
+
+
 def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     result = extract_final_result(payload)
     route = extract_trade_route(result)
@@ -1348,6 +1444,8 @@ def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
         "fatigue_medicine_used": list(result.get("fatigue_medicine_used") or []),
         "fatigue_medicine_use_count": result.get("fatigue_medicine_use_count"),
         "rubbish_recycling_status": execution.get("rubbish_recycling_status"),
+        "cape_island_collected_amount": execution.get("cape_island_collected_amount"),
+        "cape_island_garbage_collected_count": execution.get("cape_island_garbage_collected_count"),
         "trade_goods_investment": result.get(
             "trade_goods_investment", execution.get("trade_goods_investment")
         ),
@@ -1543,6 +1641,7 @@ def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, A
     """Project UI state onto the two-mode freight task contract."""
     normalized = copy.deepcopy(dict(inputs or {}))
     normalized.pop("prison_product_goods", None)
+    normalized.pop("prison_products", None)
     # A legacy input must still go through the fresh-run preflight.
     normalized.pop("freight_resume_run_id", None)
     if "carriage_pool" in normalized:

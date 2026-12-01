@@ -6,13 +6,21 @@ from . import city_trade_flow_pc_actions as flow
 from ._freight_carriage import CarriageReturnUnconfirmed, CarriageUnavailable
 
 
-async def _main(page, options):
+async def _main(page, options, trade_fields=None):
     if page == "city_main":
         return page
+    reporter = flow._ACTIVE_PROGRESS_REPORTER.get() if page == "shop_page" and trade_fields else None
+    if reporter is not None:
+        await reporter.emit("city_trade", "progress", **trade_fields, data={"operation": {
+            "key": "city_trade.return", "label": "离开交易所", "state": "started", "detail": {"source_page": "shop_page"}}})
     result = await flow.tracked_to_thread(flow.resonance_pc_go_city_main_direct,
                                           app=options["app"], vision=options["vision"])
     if result.get("success") is not True or result.get("page_state") != "city_main":
         flow._raise_error("trade_main_not_restored", "未确认返回站场主界面", result)
+    if reporter is not None:
+        await reporter.emit("city_trade", "progress", **trade_fields, data={"operation": {
+            "key": "city_trade.return", "label": "已返回站场", "state": "completed",
+            "detail": {"source_page": "shop_page", "main_confirmed": True}}})
     return "city_main"
 
 
@@ -61,7 +69,7 @@ class _VisitTrade:
         bargain = bool(leg.get("bargain_to_cap"))
         async def purchase():
             if not products:
-                return {"success": True, "page_state": await _main(page, self.options),
+                return {"success": True, "page_state": await _main(page, self.options, fields),
                         "current_city": city, "buy": None}
             if page != "shop_page":
                 await self._entry(page)
@@ -128,12 +136,17 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
             trade.segment, trade.offset = len(history), ledger.visit_offset
             target = segment["formation_id"]
             if stock is not None and target != stock.current_id:
-                page = await _main(page, options)
+                reporter = flow._ACTIVE_PROGRESS_REPORTER.get()
+                fields = _fields(trade.offset, count, legs[0]["from_city"])
+                page = await _main(page, options, fields)
                 try:
                     while stock.current_id != target:
                         before = stock.current_id
                         change = {"segment": trade.segment, "visit": trade.offset, "from": before, "to": target}
                         formation_changes.append(change)
+                        if reporter is not None:
+                            await reporter.emit("carriage", "started", **fields,
+                                                data={"segment": trade.segment, "requested": target})
                         try:
                             change["receipts"] = await stock.apply(target, context=options["recovery_context"], engine=options["engine"],
                                               journal=journal, segment=trade.segment, visit=trade.offset)
@@ -144,8 +157,13 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                         if before == stock.current_id:
                             flow._raise_error("formation_change_unconfirmed", "换厢回执未确认编组变化",
                                               {"formation": before, "target": target})
+                        if reporter is not None:
+                            await reporter.emit("carriage", "completed", **fields, data={
+                                "segment": trade.segment, "mounted": stock.current_id, "formation_confirmed": True})
                 except CarriageUnavailable as exc:
                     change.update(reason=str(exc), confirmed=stock.current_id)
+                    if reporter is not None:
+                        await reporter.emit("carriage", "skipped", **fields, data={"reason": str(exc)})
                     page = await _main("unknown", options)
                     key = (stock.current_id, target)
                     if key in rejected:
@@ -206,7 +224,9 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                                 remaining_plan=plan)
         if route_status != "cancelled" and page in {"shop_page", "city_panel"}:
             flow._check_trade_cancelled()
-            page = await _main(page, options)
+            fields = _fields(ledger.visit_offset, ledger.visit_offset, final_sale["current_city"]) if (
+                final_sale and final_sale.get("current_city")) else None
+            page = await _main(page, options, fields)
             if final_sale:
                 recovery = options.get("recovery_session")
                 negotiation = (final_sale.get("sell") or {}).get("negotiation") or {}

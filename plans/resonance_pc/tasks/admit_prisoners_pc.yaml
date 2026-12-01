@@ -3,8 +3,9 @@ admit_prisoners_pc:
     role: user_task
     domain: 整顿中心
     title: Admit Prisoners (PC)
-    description: Fill all available Reforming Center capacity using the safe one-click admission flow.
+    description: 办理现有车厢囚犯入住，根据可用床位一键选人，核对车厢减少与整顿中心增加的人数，再确认办理并复读名册与总览。
     entry_point: true
+    concurrency: exclusive
     inputs:
       - name: page_timeout_sec
         type: number
@@ -39,6 +40,8 @@ admit_prisoners_pc:
   returns:
     success: "{{ nodes.admit.output.success }}"
     status: "{{ nodes.admit.output.status }}"
+    reason: "{{ nodes.admit.output.reason | default('') }}"
+    game_message: "{{ nodes.admit.output.game_message | default('') }}"
     page_state: "{{ nodes.admit.output.page_state }}"
     initial_count: "{{ nodes.admit.output.initial_count }}"
     final_count: "{{ nodes.admit.output.final_count }}"
@@ -46,3 +49,52 @@ admit_prisoners_pc:
     available_count: "{{ nodes.admit.output.available_count | default(0) }}"
     expected_admissions: "{{ nodes.admit.output.expected_admissions | default(0) }}"
     admitted_count: "{{ nodes.admit.output.admitted_count }}"
+
+inspect_prison_admission_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 整顿中心人员巡检
+    description: 从普通总览查看在监人数、容量、待办理人数及当前可见候补的姓名和工作特长，返回总览。
+    entry_point: false
+    concurrency: exclusive
+  steps:
+    inspect:
+      action: resonance_pc.inspect_prison_admission
+  returns:
+    success: "{{ nodes.inspect.output.success }}"
+    status: "{{ nodes.inspect.output.status }}"
+    reason: "{{ nodes.inspect.output.reason }}"
+    page_after: "{{ nodes.inspect.output.page_after }}"
+    returned_to_overview: "{{ nodes.inspect.output.returned_to_overview }}"
+    available_count: "{{ nodes.inspect.output.available_count }}"
+    initial_count: "{{ nodes.inspect.output.initial_count }}"
+    capacity: "{{ nodes.inspect.output.capacity }}"
+    candidates: "{{ nodes.inspect.output.candidates }}"
+    candidate_scope: "{{ nodes.inspect.output.candidate_scope }}"
+
+confirm_prison_admission_receipt_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 从已办理入住的证书核对结果
+    description: 输入办理前已读到的人数、床位和预计入住数。从当前证书核对本次实际入住人数，再返回总览核对在监人数。
+    entry_point: false
+    concurrency: exclusive
+    inputs:
+      - {name: initial_count, type: number, strict_integer: true, min: 0, required: true}
+      - {name: capacity, type: number, strict_integer: true, min: 1, required: true}
+      - {name: available_count, type: number, strict_integer: true, min: 1, required: true}
+      - {name: expected_admissions, type: number, strict_integer: true, min: 1, required: true}
+  steps:
+    verify_client:
+      action: resonance_pc.require_client_resolution
+    receipt:
+      depends_on: verify_client
+      action: resonance_pc.confirm_prison_admission_receipt
+      params:
+        initial_count: "{{ inputs.initial_count }}"
+        capacity: "{{ inputs.capacity }}"
+        available_count: "{{ inputs.available_count }}"
+        expected_admissions: "{{ inputs.expected_admissions }}"
+  returns: "{{ nodes.receipt.output }}"

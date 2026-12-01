@@ -1,6 +1,7 @@
 """Opted-in recovery gates the GUI workflow without running the game."""
 from __future__ import annotations
 
+import json
 import os
 from copy import deepcopy
 from pathlib import Path
@@ -13,7 +14,7 @@ from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox, QPushButton, QScrollArea
 from packages.resonance_gui.widgets.toggle_button import ToggleButton as QCheckBox
 
-from packages.resonance_gui.config_repository import ResonanceConfigRepository
+from packages.resonance_gui.config_repository import TRADE_INPUTS_KEY, ResonanceConfigRepository
 from packages.resonance_gui.logic import PC_GAME_NAME, PC_PLAYER_DATA_REFRESH_TASK_REF
 from packages.resonance_gui.main_window import ResonanceMainWindow
 from packages.resonance_gui.bridge import RunnerBridge
@@ -663,6 +664,7 @@ def test_recovery_refresh_does_not_require_prison_results(window, stock):
         player["prison_products"] = deepcopy(stock)
     finish_refresh(window, result)
     assert len(trades) == 1
+    assert "prison_products" not in trades[0][0]["recovery_snapshot"]
     assert window._workflow_current["step"] == "trade"
     assert "监狱成品" not in window.workflow_page.log_view.toPlainText()
 
@@ -672,7 +674,8 @@ def test_selected_prison_goods_remain_saved_but_never_refresh_during_freight(win
     configure(window, kinds)
     values = window.trade_page.collect_ui_state()
     values["prison_product_goods"] = ["1", "2"]
-    window.trade_page.set_inputs(values)
+    window._settings.settings.setValue(TRADE_INPUTS_KEY, json.dumps(values))
+    window.trade_page.set_inputs(window._settings.load_trade_inputs())
     window.trade_page.save_ui_state()
     refreshes, business = [], []
     window.requestRunPcTask.connect(lambda *args: refreshes.append(args))
@@ -681,16 +684,19 @@ def test_selected_prison_goods_remain_saved_but_never_refresh_during_freight(win
     assert len(refreshes) == 1
     assert refreshes[0][1]["stages"] == ["profile"]
     assert "prison_product_goods" not in refreshes[0][1]
-    assert window._settings.load_trade_inputs()["prison_product_goods"] == ["1", "2"]
+    assert "prison_product_goods" not in window._settings.load_trade_inputs()
+    assert json.loads(window._settings.settings.value(TRADE_INPUTS_KEY))["prison_product_goods"] == ["1", "2"]
     finish_refresh(window, payload())
     assert len(business) == 1
     assert "prison_product_goods" not in business[0]
     assert "prison_product_goods" not in business[0].get("trade_inputs", {})
 
 
-def test_prison_product_selector_cancel_clear_and_busy(window):
+def test_prison_product_selector_only_available_in_player_data(window):
     from packages.resonance_gui.widgets.prison_product_selector import PrisonProductDialog
-    page = window.trade_page
+    assert not hasattr(window.trade_page, "prison_products_button")
+    assert "prison_product_goods" not in window.trade_page.collect_ui_state()
+    page = window.small_tasks_page.player_data_panel
     dialog = PrisonProductDialog([], page)
     try:
         assert dialog.selected_goods() == []
@@ -702,11 +708,8 @@ def test_prison_product_selector_cancel_clear_and_busy(window):
         dialog.clear_selection()
         assert dialog.selected_goods() == []
         dialog.reject()
-        assert page.collect_ui_state()["prison_product_goods"] == []
-        page.set_busy(True)
-        assert not page.prison_products_button.isEnabled()
-        page.set_busy(False)
-        assert page.prison_products_button.isEnabled()
+        assert page._prison_product_goods == []
+        assert page.prison_products_button is not None
     finally:
         dialog.deleteLater()
 
@@ -724,7 +727,23 @@ def test_standalone_saved_prison_filter_does_not_trigger_refresh(window):
     assert len(trades) == 1
     assert "prison_product_goods" not in trades[0]
     assert "recovery_snapshot" not in trades[0]
-    assert window._settings.load_trade_inputs()["prison_product_goods"] == ["1"]
+    assert "prison_product_goods" not in window._settings.load_trade_inputs()
+
+
+def test_desktop_host_drops_legacy_prison_inputs_for_freight_and_preview(tmp_path):
+    from packages.resonance_desktop_host.settings import Settings
+    from packages.resonance_desktop_host.tasks import freight_inputs, prepare_workflow
+
+    settings = Settings(tmp_path)
+    old = settings.get("trade")
+    old.update(prison_product_goods=["113"], prison_products={"goods": [{"quantity": 12}]},
+               recovery_snapshot={"prison_products": {"goods": []}})
+    settings.storage.setValue(TRADE_INPUTS_KEY, json.dumps(old))
+    requests, _ = prepare_workflow(settings, [{"id": "trade", "inputs": old}], {})
+    assert [request.kind for request in requests] == ["trade_run"]
+    preview = freight_inputs(settings, {**old, "start_city_id": old["available_city_ids"][0]}, preview=True)
+    for request in [requests[0].inputs, preview]:
+        assert not {"prison_product_goods", "prison_products", "recovery_snapshot"}.intersection(request)
 
 
 def test_player_data_tool_retains_selected_prison_goods(window):

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import numpy as np
 import pytest
 
+from packages.resonance_shared.deep_dive_run_strategy import RUN_STRATEGY_LABELS, SCORE, SPEEDRUN
 from plans.resonance_pc.src.actions import _deep_dive_movement_planner as planner
 from plans.resonance_pc.src.actions import _deep_dive_realtime_planner as realtime
 from plans.resonance_pc.src.actions import consciousness_deep_dive_planned_run_pc_actions as run
@@ -36,6 +37,29 @@ def test_second_move_is_needed_when_enemy_cannot_act():
     assert [action["destination"]["slot"] for action in two["player_turn_actions"]] == [1, 2]
     assert two["planned_player_pickup_count"] == 1
     assert two["player_turn_terminal"]
+
+
+def test_score_delays_encounter_without_losing_probability_and_speedrun_takes_direct_contact():
+    board = layout(3, 4, 5, (3,))
+    score = planner.plan_current_state(board, SCORE, 4, realtime=True)
+    speed = planner.plan_current_state(board, SPEEDRUN, 4, realtime=True)
+    for plan in (score, speed):
+        assert plan["status"] == "solved"
+        assert plan["metrics"]["deadline_encounter_probability"] == 1.
+    assert score["metrics"]["expected_encounter_turns_given_deadline"] == pytest.approx(8 / 3)
+    assert not score["player_turn_terminal"]
+    assert speed["metrics"]["expected_encounter_turns_given_deadline"] == 1.
+    assert speed["player_turn_terminal"]
+    assert len(speed["player_turn_actions"]) == 1
+    assert speed["next_action"]["destination"]["slot"] == 5
+
+
+def test_score_takes_the_immediate_encounter_if_delaying_would_miss_deadline():
+    board = layout(3, 4, 5, (3,), boss_moves=0, boss_rotations=0)
+    plan = planner.plan_current_state(board, SCORE, 1, moves_left=1, rotations_left=0, realtime=True)
+    assert plan["metrics"]["deadline_encounter_probability"] == 1.
+    assert plan["player_turn_terminal"]
+    assert plan["next_action"]["destination"]["slot"] == 5
 
 
 def test_adjacent_enemy_always_encounters_before_rotating():
@@ -108,13 +132,14 @@ def test_runtime_falls_back_to_a_legal_plan_when_reward_search_runs_out(monkeypa
 
 
 @pytest.mark.parametrize("encounter", [False, True])
-def test_zero_probability_last_round_uses_observed_enemy_outcome(tmp_path, monkeypatch, encounter):
+@pytest.mark.parametrize("strategy", RUN_STRATEGY_LABELS)
+def test_zero_probability_last_round_uses_observed_enemy_outcome(tmp_path, monkeypatch, encounter, strategy):
     board = layout(4, 81, 60)
     board.update(player_cell=coord_dict(81, 4), singularity_cell=coord_dict(60, 4))
     board["native_board"]["map_id"] = 1
     hud = dict(plane_index=2, rounds_remaining=1, moves_total=1, moves_used=1,
                rotations_total=1, rotations_used=0, collected_count=0, inspiration_total=0)
-    state = dict(status="running", phase="planning", layout=board, hud=hud,
+    state = dict(status="running", phase="planning", strategy=strategy, layout=board, hud=hud,
                  plane_index=2, rounds_remaining=1, collected_count=0, planning_time_budget_sec=.35,
                  scan_epoch=1, map_revision=0, pose_epoch=0, output_dir=str(tmp_path),
                  actions=[], event_stack=[], terminal_reached=False)
@@ -127,6 +152,7 @@ def test_zero_probability_last_round_uses_observed_enemy_outcome(tmp_path, monke
 
     async def play_last_round():
         await run._plan(state, None, None)
+        assert state["plan"]["strategy"] == strategy
         assert state["latest_plan"]["metrics"]["deadline_encounter_probability"] == 0
         assert state["phase"] == "operation" and state["pending_action"]["kind"] == "rotate"
         state["pending_action"]["submitted"] = True

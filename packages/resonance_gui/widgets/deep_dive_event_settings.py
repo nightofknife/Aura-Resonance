@@ -150,6 +150,8 @@ class EventOptionDialog(QDialog):
             if not supported:
                 reason = '行动规则限制' if option.get('blocked') else '、'.join(option.get('unsupported_reasons', ()))
                 allowed.setToolTip(reason or '尚未适配')
+            elif option.get('default_fallback'):
+                allowed.setToolTip('默认作为备选，可提高优先级。')
             self.options.setItem(index, _ALLOWED_COLUMN, allowed)
             values = (option['title'], option.get('description') or '—', option['variant'])
             for column, value in enumerate(values, _ALLOWED_COLUMN + 1):

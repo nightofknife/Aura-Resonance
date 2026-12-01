@@ -246,6 +246,7 @@ public partial class WorkflowView
         SetSummary("battle", battle.IsReady ? battle.OverviewSummary :
             parameterErrors.GetValueOrDefault("battle", "").Length == 0 ? "正在读取周计划…" : "周计划读取失败");
         SetSummary("rewards", rewards.Length > 0 ? string.Join(" → ", rewards) : "未选择奖励");
+        SetSummary("prison_management", PrisonSummary());
         SetSummary("close", $"等待退出 {gracefulTimeout.Text} 秒 · {(forceClose.IsChecked == true ? "超时结束进程" : "超时保留进程")}");
 
         void SetSummary(string id, string summary)

@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-import ctypes
 from dataclasses import dataclass
 from typing import Any
 
 import win32api
 import win32con
 import win32gui
-from ctypes import wintypes
 
 from ..contracts import TargetRuntimeError
 from ..runtime_config import RuntimeWindowSpecConfig
+from .dpi import physical_pixel_context
+from .window_geometry import physical_client_size
 from .window_target import WindowTarget
 
 
@@ -108,13 +108,12 @@ def evaluate_window_spec(
     )
 
 
+@physical_pixel_context()
 def apply_window_spec(target: WindowTarget, spec: RuntimeWindowSpecConfig) -> None:
     hwnd = target.hwnd
     current_rect = target.get_window_rect_screen()
     left = int(current_rect[0])
     top = int(current_rect[1])
-    width = int(current_rect[2])
-    height = int(current_rect[3])
 
     if spec.monitor_index is not None:
         left, top = _default_monitor_origin(spec.monitor_index)
@@ -122,25 +121,19 @@ def apply_window_spec(target: WindowTarget, spec: RuntimeWindowSpecConfig) -> No
         left = int(spec.position[0])
         top = int(spec.position[1])
 
-    if spec.client_size is not None:
-        width, height = _client_to_window_size(hwnd, spec.client_size)
-
-    flags = win32con.SWP_NOZORDER
-    win32gui.SetWindowPos(hwnd, None, left, top, width, height, flags)
-
-
-def _client_to_window_size(hwnd: int, client_size: tuple[int, int]) -> tuple[int, int]:
-    style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
-    exstyle = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-    rect = wintypes.RECT(0, 0, int(client_size[0]), int(client_size[1]))
-    adjusted = ctypes.windll.user32.AdjustWindowRectEx(ctypes.byref(rect), style, False, exstyle)
-    if adjusted == 0:
-        raise TargetRuntimeError(
-            "window_spec_apply_failed",
-            "AdjustWindowRectEx failed while computing target window size.",
-            {"hwnd": int(hwnd), "client_size": list(client_size)},
+    if (left, top) != current_rect[:2]:
+        win32gui.SetWindowPos(hwnd, None, left, top, 0, 0, win32con.SWP_NOSIZE | win32con.SWP_NOZORDER)
+    if spec.client_size is not None and target.get_client_rect()[2:] != spec.client_size:
+        # A move may change both bitmap scaling and the title bar metrics.
+        # Measure the window on its destination monitor before resizing it.
+        desired_width, desired_height = physical_client_size(target, spec.client_size)
+        _, _, frame_width, frame_height = target.get_window_rect_screen()
+        _, _, current_width, current_height = target.get_client_rect_screen()
+        win32gui.SetWindowPos(
+            hwnd, None, 0, 0,
+            frame_width + desired_width - current_width, frame_height + desired_height - current_height,
+            win32con.SWP_NOMOVE | win32con.SWP_NOZORDER,
         )
-    return int(rect.right - rect.left), int(rect.bottom - rect.top)
 
 
 def _get_window_monitor_index(hwnd: int) -> int | None:

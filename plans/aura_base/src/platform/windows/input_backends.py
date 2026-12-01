@@ -14,6 +14,7 @@ import win32gui
 from packages.aura_core.observability.runtime_trace import log_event, request_diagnostic
 
 from ..contracts import TargetRuntimeError
+from .dpi import physical_pixel_context, window_pixel_context
 from .window_target import WindowTarget
 
 
@@ -359,8 +360,18 @@ class BaseWindowsInputBackend:
         return clamped_x, clamped_y
 
     def _client_to_screen(self, x: int, y: int) -> tuple[int, int]:
-        left, top, _, _ = self.target.get_client_rect_screen()
-        return left + int(x), top + int(y)
+        _, _, width, height = self.target.get_client_rect()
+        left, top, screen_width, screen_height = self.target.get_client_rect_screen()
+        if min(width, height, screen_width, screen_height) <= 0:
+            raise TargetRuntimeError("window_geometry_unavailable", "Cannot position the cursor in an empty client area.")
+        # Aim at the center of the displayed game pixel, including on monitors
+        # with fractional bitmap scaling or a negative desktop origin.
+        x = min(max(x, 0), width - 1)
+        y = min(max(y, 0), height - 1)
+        return (
+            left + (2 * x + 1) * screen_width // (2 * width),
+            top + (2 * y + 1) * screen_height // (2 * height),
+        )
 
     def _ensure_focus(self) -> None:
         if not self.focus_before_input:
@@ -472,6 +483,7 @@ class WindowsSendInputBackend(BaseWindowsInputBackend):
             if index < max(int(clicks), 1) - 1 and wait_interval > 0:
                 time.sleep(wait_interval)
 
+    @physical_pixel_context()
     def move_to(self, x: int, y: int, *, duration: float | None = None) -> None:
         self._ensure_integrity_compatible()
         self._ensure_focus()
@@ -715,7 +727,10 @@ class WindowsWindowMessageInputBackend(BaseWindowsInputBackend):
         if str(direction or "down").lower() == "down":
             delta = -delta
         wparam = win32api.MAKELONG(0, ctypes.c_ushort(delta & 0xFFFF).value)
-        _send_window_message(self.target.hwnd, win32con.WM_MOUSEWHEEL, wparam, win32api.MAKELONG(client_x, client_y))
+        # Wheel messages carry screen coordinates in the recipient's DPI space.
+        with window_pixel_context(self.target.hwnd):
+            screen_x, screen_y = win32gui.ClientToScreen(self.target.hwnd, (client_x, client_y))
+        _send_window_message(self.target.hwnd, win32con.WM_MOUSEWHEEL, wparam, win32api.MAKELONG(screen_x, screen_y))
 
     def press_key(self, key: str, presses: int = 1, interval: float | None = None) -> None:
         vk_code = _resolve_vk_code(key)

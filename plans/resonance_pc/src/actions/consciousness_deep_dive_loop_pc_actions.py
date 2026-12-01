@@ -12,6 +12,7 @@ from packages.aura_core.utils.exceptions import StopTaskException
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
+from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from ._deep_dive_opening_options import DEFAULT_DIVE_DEPTH, DEFAULT_OPENING_STRATEGY, validate_opening_options
 
 SCHEMA='resonance_pc.deep_dive_loop.v1'
@@ -61,7 +62,7 @@ async def save(state,store,bus):
     await store.set(state['session_key'],dict(state))
     if bus:
         payload = {key: state[key] for key in (
-            'cid', 'sequence', 'loop_count', 'count_failed_runs', 'dive_depth', 'opening_strategy',
+            'cid', 'sequence', 'loop_count', 'count_failed_runs', 'dive_depth', 'opening_strategy', 'strategy',
             'completed_runs', 'run_index', 'stage', 'status', 'reason', 'reason_code', 'last_frame',
         )}
         payload['schema']=SCHEMA
@@ -80,6 +81,7 @@ async def load(key,store):
     s.setdefault('count_failed_runs', False)
     s.setdefault('dive_depth', DEFAULT_DIVE_DEPTH)
     s.setdefault('opening_strategy', DEFAULT_OPENING_STRATEGY)
+    s.setdefault('strategy', ENCOUNTER_THEN_INSPIRATION)
     s.setdefault('reason_code', '')
     return s
 
@@ -109,10 +111,11 @@ async def initialize_loop(
     loop_count: int = 1, app=None, state_store=None, event_bus=None,
     dive_depth: int = 1, opening_strategy: str = 'source', interval_policy: dict | None = None,
     battle_retry_limit: int = 0, shop_policy: dict | None = None, event_option_policy: list | None = None,
-    count_failed_runs: bool = False, context=None,
+    count_failed_runs: bool = False, context=None, strategy: str = 'encounter_then_inspiration',
 ):
     count = validate_count(loop_count)
-    depth, strategy = validate_opening_options(dive_depth, opening_strategy)
+    depth, opening_strategy = validate_opening_options(dive_depth, opening_strategy)
+    strategy = normalize_run_strategy(strategy)
     if not isinstance(count_failed_runs, bool):
         raise ValueError('失败局是否记录必须是布尔值')
     if type(battle_retry_limit) is not int or battle_retry_limit < 0:
@@ -123,7 +126,7 @@ async def initialize_loop(
     s = {
         'schema': SCHEMA, 'session_key': key, 'cid': str(run_cid or ''), 'sequence': 0,
         'loop_count': count, 'count_failed_runs': count_failed_runs,
-        'dive_depth': depth, 'opening_strategy': strategy,
+        'dive_depth': depth, 'opening_strategy': opening_strategy, 'strategy': strategy,
         'completed_runs': 0, 'run_index': 0, 'stage': 'ready', 'status': 'running',
         'reason': '', 'reason_code': '', 'last_frame': '', 'last_result': {},
         'interval_policy': normalize_interval_policy(interval_policy),
@@ -216,7 +219,7 @@ async def checkpoint_loop(session_key:str,stage:str,child_result:dict,state_stor
 async def loop_result(session_key:str,release:bool=False,state_store=None):
     s=await load(session_key,state_store)
     out = {key: s[key] for key in (
-        'status', 'stage', 'loop_count', 'count_failed_runs', 'dive_depth', 'opening_strategy',
+        'status', 'stage', 'loop_count', 'count_failed_runs', 'dive_depth', 'opening_strategy', 'strategy',
         'completed_runs', 'run_index', 'reason', 'reason_code', 'last_frame', 'last_result',
     )}
     out['success']=s['status']=='completed'

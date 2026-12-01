@@ -155,8 +155,16 @@
                                 </StackPanel>
                             </Border>
                         </ContentControl>
-                        <ContentControl x:Name="FreightHost" Margin="0,12,0,0" Focusable="False" Visibility="Collapsed"
-                                        HorizontalContentAlignment="Stretch" />
+                        <Expander x:Name="FreightHost" Header="货运任务进度" Margin="0,12,0,0"
+                                  Visibility="Collapsed" HorizontalContentAlignment="Stretch"
+                                  Expanded="FreightSectionExpanded"
+                                  AutomationProperties.AutomationId="RuntimeFreightProgress"
+                                  AutomationProperties.Name="货运任务进度" />
+                        <Expander x:Name="BattleSection" Header="战斗任务进度" Margin="0,14,0,0"
+                                  Visibility="Collapsed" HorizontalContentAlignment="Stretch"
+                                  Expanded="BattleSectionExpanded"
+                                  AutomationProperties.AutomationId="RuntimeBattleProgress"
+                                  AutomationProperties.Name="战斗任务进度" />
                     </StackPanel>
                 </Border>
             </Grid>

@@ -23,6 +23,8 @@ public partial class ToolsView : UserControl
     private const string Scuffle = "eternal_scuffle";
     private const string Affix = "affix_refresh";
     private const string Rewards = "daily_rewards";
+    private const string Prison = "prison_management";
+    private const string PrisonRef = "tasks:run_prison_management_pc.yaml:run_prison_management_pc";
     private const string Developer = "deep_dive_developer";
 
     private const string PlayerRefreshRef = "tasks:player_data_pc.yaml:player_data_refresh";
@@ -67,6 +69,8 @@ public partial class ToolsView : UserControl
             "从活动首页开始。每局领取奖励并返回首页后计入已完成局数。", "投币 结算"),
         new(Affix, "刷新词缀", ActivityGroup, "\uE72C", "读取当前词缀，或刷新到指定目标。",
             "先打开游戏内的词缀替换窗口。刷到目标会自动停止，由你手动替换。", "词缀刷新 装备 替换 候选"),
+        new(Prison, "整顿中心经营", ActivityGroup, "\uE80F", "安排监狱人员、生产、订单和设施。",
+            "选择经营环节，按设定顺序执行并查看每一项的结果。", "监狱 囚犯 收菜 周订单 抓捕 采购"),
         new(Rewards, "日常奖励收集", ActivityGroup, "\uE8BF", "领取每日任务或通行证奖励。",
             "从站场主界面收集每日任务或通行证奖励，检查后返回主界面。", "每日 日常 通行证 红点 一键领取")
     ];
@@ -246,6 +250,7 @@ public partial class ToolsView : UserControl
             _pages[Scuffle] = BuildScuffle(Get(config, Scuffle));
             _pages[Affix] = BuildAffix(Get(config, Affix));
             _pages[Rewards] = BuildRewards();
+            _pages[Prison] = BuildPrison();
             _initialized = true;
             SetNotice("");
             if (IsDetailVisible)

@@ -201,32 +201,49 @@ public partial class BattleEditor : UserControl
         finally { if (loadTask == operation) loadTask = null; }
     }
 
+    private void LoadRoutes()
+    {
+        if (routes.Count > 0) return;
+        foreach (var row in Objects(Catalog(session, "battle_catalog.json")["routes"]))
+        {
+            var id = Text(row["route_id"]);
+            var primary = Text(row["main_category"]);
+            var parts = id.Split('.');
+            if (primary == "ct")
+            {
+                var city = Text(row["city_name"], id);
+                var type = Text(row["mission_type"]);
+                routes.Add(new(id, primary, Text(row["ct_subcategory"]), type,
+                    $"{city} · {Missions.GetValueOrDefault(type, type)}", city, []));
+            }
+            else if (primary == "gp" && parts.Length == 4 && parts[1] == "action_summary")
+            {
+                var open = (row["open_weekdays"] as JsonArray ?? new()).Select(n => (int)Int(n)).ToArray();
+                routes.Add(new(id, primary, parts[1], parts[1],
+                    $"{Groups.GetValueOrDefault(parts[2], parts[2])} · {Stages.GetValueOrDefault(parts[3], parts[3])}", "", open));
+            }
+        }
+        if (routes.Count == 0) throw new InvalidOperationException("作战目录没有可用普通关卡。");
+    }
+
+    internal BattleProgress CreateProgress(JsonObject? inputs = null)
+    {
+        // Status can be restored before the plan editor opens.
+        try { LoadRoutes(); }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            // Receipts still identify their routes when the local catalog is unavailable.
+        }
+        return new(id => routes.Find(route => route.Id == id)?.Label ?? id, id => Structural.GetValueOrDefault(id, id),
+            inputs?["weekly_plan"]?["days"]?[GameDay] as JsonObject);
+    }
+
     private async Task LoadCoreAsync()
     {
         try
         {
             var config = await Config(session, "battle");
-            routes.Clear();
-            foreach (var row in Objects(Catalog(session, "battle_catalog.json")["routes"]))
-            {
-                var id = Text(row["route_id"]);
-                var primary = Text(row["main_category"]);
-                var parts = id.Split('.');
-                if (primary == "ct")
-                {
-                    var city = Text(row["city_name"], id);
-                    var type = Text(row["mission_type"]);
-                    routes.Add(new(id, primary, Text(row["ct_subcategory"]), type,
-                        $"{city} · {Missions.GetValueOrDefault(type, type)}", city, []));
-                }
-                else if (primary == "gp" && parts.Length == 4 && parts[1] == "action_summary")
-                {
-                    var open = (row["open_weekdays"] as JsonArray ?? new()).Select(n => (int)Int(n)).ToArray();
-                    routes.Add(new(id, primary, parts[1], parts[1],
-                        $"{Groups.GetValueOrDefault(parts[2], parts[2])} · {Stages.GetValueOrDefault(parts[3], parts[3])}", "", open));
-                }
-            }
-            if (routes.Count == 0) throw new InvalidOperationException("作战目录没有可用普通关卡。");
+            LoadRoutes();
             var weekly = Object(config["weekly_plan"]);
             var sourceDays = Object(weekly["days"] ?? config["days"] ?? (weekly.Count > 0 ? weekly : null));
             days = new JsonObject();
@@ -610,7 +627,7 @@ public partial class BattleEditor : UserControl
                 {
                     "cancelled" => "已取消作战，后续流程不会执行",
                     "skipped" => "今日未安排作战",
-                    "completed" => "已完成作战",
+                    "completed" when terminal => "已完成作战",
                     _ => "执行当天安排"
                 }
             };
@@ -620,7 +637,7 @@ public partial class BattleEditor : UserControl
             var brush = Text(result["stop_reason"]) is "insufficient_stamina" or "defeat" or "stage_attempts_exhausted" ? "WarningBrush" :
                 Text(result["status"]) switch
                 {
-                    "completed" => "SuccessBrush", "cancelled" => "WarningBrush", "skipped" => "CaptionBrush", _ => "AccentBrush"
+                    "completed" when terminal => "SuccessBrush", "cancelled" => "WarningBrush", "skipped" => "CaptionBrush", _ => "AccentBrush"
                 };
             SetRunDetail($"{Text(result["effective_date"])} {DayLabel(effectiveDay)} · {info}{countsText}", brush);
             if (days[effectiveDay] is JsonObject)

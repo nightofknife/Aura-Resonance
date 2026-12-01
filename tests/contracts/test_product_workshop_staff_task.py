@@ -54,6 +54,9 @@ def run_staffing(overrides=None, inputs=None, selection_action="selected", missi
                              applied=selection_action == "selected" and node_id in {"apply", "return_overview"},
                              returned_to_overview=node_id == "return_overview",
                              page_after="reforming_center_overview" if node_id == "return_overview" else "editor")
+                if node_id == "return_overview":
+                    value.update(save_verified=True,verified_staff={"room_name":params["room_name"], "facility":"缝纫机",
+                                 "assigned_count":2,"unlocked_count":6,"assigned_positions":[1,2]})
             value = deepcopy((overrides or {}).get(node_id, value))
             if node_id == "navigate":
                 # Child operations export stable business results.
@@ -103,10 +106,10 @@ def test_preflight_navigation_and_staffing_execute_in_strict_order(room):
     # The edit node must receive open_room's projected business evidence.
     assert calls[2][1]["previous"] == {"success": True, "room_entered": True, "room_name": room, "reason": ""}
     assert result["success"] and result["status"] == "submitted"
-    assert result["reason"] == "save_persistence_unverified"
+    assert result["reason"] == ""
     assert result["room_name"] == room
     assert result["selection_action"] == "selected"
-    assert result["save_verified"] is False
+    assert result["save_verified"] is True
     assert result["applied"] and result["returned_to_overview"]
     assert result["page_after"] == "reforming_center_overview"
     assert [row["step"] for row in result["data"]["steps"]] == list(STEPS)
@@ -166,25 +169,20 @@ def test_cancel_all_entry_returns_unchanged_without_save_claim():
     assert result["selection_action"] == "unchanged"
     assert result["reason"] == ""
     assert not result["applied"] and result["returned_to_overview"]
-    assert result["save_verified"] is False
+    assert result["save_verified"] is True
 
 
 @pytest.mark.parametrize("selection_action", ["selected", "unchanged"])
-def test_public_result_contains_no_staff_counts_or_capacity(selection_action):
+def test_public_result_contains_verified_staff_and_room_capacity(selection_action):
     _, _, result = run_staffing(selection_action=selection_action)
     assert set(result) == {"room_name", "success", "status", "reason", "selection_action",
-                           "save_verified", "applied", "returned_to_overview", "page_after", "data"}
+                           "save_verified", "assigned_count", "unlocked_count", "assigned_positions", "facility",
+                           "protected_positions", "workstations",
+                           "applied", "returned_to_overview", "page_after", "data"}
     assert set(task()["returns"]) == set(result)
 
-    def assert_no_counts(value):
-        if isinstance(value, dict):
-            assert not any("count" in str(key).lower() or "capacity" in str(key).lower() for key in value)
-            for item in value.values():
-                assert_no_counts(item)
-        elif isinstance(value, list):
-            for item in value:
-                assert_no_counts(item)
-    assert_no_counts(result)
+    assert result["assigned_count"] == 2 and result["unlocked_count"] == 6
+    assert result["assigned_positions"] == [1,2] and result["facility"] == "缝纫机"
 
 
 def test_unknown_selection_button_stops_before_select_confirm_or_apply():

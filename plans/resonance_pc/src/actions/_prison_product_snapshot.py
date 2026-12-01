@@ -72,6 +72,13 @@ def visible_snapshot(view, requested_goods=None):
 
 
 class VisiblePrisonProductRuntime(WarehouseTransferRuntime):
+    read_product_capacity = False
+
+    @staticmethod
+    def _key(view, *, quantities=True):
+        return (WarehouseTransferRuntime._key(view, quantities=quantities),
+                view.get("product_capacity") if quantities else None)
+
     def _drag(self, *args, **kwargs):
         raise AssertionError("Visible-only snapshots must never scroll")
 
@@ -96,6 +103,11 @@ class VisiblePrisonProductRuntime(WarehouseTransferRuntime):
             view["controls"] = {"daily_report_close": {**report, "point": list(_DAILY_REPORT_CLOSE)}}
             return view
         if view["page"] != "unknown":
+            if self.read_product_capacity and quantities and view["connection"] == "train_product":
+                from ._prison_management_visual import number
+                amount = number(bgr, self.ui.ocr, (1181, 590, 78, 38), r"(\d+)/(\d+)")
+                if amount and 0 <= amount[0] <= amount[1] and amount[1] > 0:
+                    view["product_capacity"] = {"used": amount[0], "limit": amount[1]}
             return view
         profile = self._match(bgr, PROFILE_MENU.path, PROFILE_MENU.roi, PROFILE_MENU.threshold)
         if profile["found"]:
@@ -119,6 +131,22 @@ class VisiblePrisonProductRuntime(WarehouseTransferRuntime):
             self.scope.checkpoint()
             raise StopTaskException("关闭日报后未确认整顿中心总览", success=False) from exc
 
+    def enter_from_profile(self):
+        page = self._transition("enter_center", lambda v: v.get("page") in {"overview", "daily_report"},
+                                lambda v: v.get("page") == "profile", "profile_reforming_entry", retry=False)
+        if page == "daily_report":
+            self._dismiss_daily_report()
+
+    def read_from_overview(self, requested_goods):
+        self.request = {"goods_ids": requested_goods, "quantity_threshold": 1}
+        view = self._prepare()
+        result = visible_snapshot(view, requested_goods)
+        if self.read_product_capacity:
+            result["product_capacity"] = view.get("product_capacity")
+        self._transition("return_overview", lambda v: v.get("page") == "overview",
+                         lambda v: v.get("page") == "warehouse", "back")
+        return {**result, "returned_to_overview": True, "page_after": "reforming_center_overview"}
+
     def run_visible(self, goods=None):
         self.request = {"goods_ids": normalize_goods(goods), "quantity_threshold": 1}
         with self.scope.activate():
@@ -130,14 +158,8 @@ class VisiblePrisonProductRuntime(WarehouseTransferRuntime):
             )
             if initial is None:
                 raise WarehouseTransferError("prison_snapshot_profile_required")
-            entry_page = self._transition("enter_center", lambda v: v.get("page") in {"overview", "daily_report"},
-                                          lambda v: v.get("page") == "profile", "profile_reforming_entry", retry=False)
-            if entry_page == "daily_report":
-                self._dismiss_daily_report()
-            view = self._prepare()
-            result = visible_snapshot(view, self.request["goods_ids"])
-            self._transition("return_overview", lambda v: v.get("page") == "overview",
-                             lambda v: v.get("page") == "warehouse", "back")
+            self.enter_from_profile()
+            result = self.read_from_overview(self.request["goods_ids"])
             returned = self._transition("return_profile_or_main", lambda v: v.get("page") in {"profile", "main"},
                                         lambda v: v.get("page") == "overview", "back")
             restored = {"receipts": []}
@@ -150,6 +172,7 @@ class VisiblePrisonProductRuntime(WarehouseTransferRuntime):
             self.trace.append({"stage": "restore_profile", "confirmed": True, "receipts": receipts,
                                "source_loss_latched": bool(receipts)})
             result["returned_to_profile"] = True
+            result["page_after"] = "profile"
             result["results"] = self.trace
             return result
 

@@ -3,13 +3,14 @@ consciousness_deep_dive_loop_pc:
     role: user_task
     domain: 活动玩法
     title: 识海深潜循环（PC）
-    description: 从活动首页按所选深度和开局策略下潜，通过桥接器执行规划，结算后返回活动首页。默认只计入成功局，可选择同时计入失败局。循环次数为 0 时持续运行。
+    description: 从活动首页按所选深度和开局策略下潜，使用刷灵感、刷分或速通策略执行规划，结算后返回活动首页。默认只计入成功局，可选择同时计入失败局。循环次数为 0 时持续运行。
     entry_point: true
     inputs:
       - {name: loop_count, type: number, default: 1, strict_integer: true, min: 0}
       - {name: count_failed_runs, type: boolean, default: false}
       - {name: dive_depth, type: number, default: 1, strict_integer: true, min: 1, max: 7}
       - {name: opening_strategy, type: enum, default: source, enum: [source, waxing_waning, revival, defense]}
+      - {name: strategy, type: enum, default: encounter_then_inspiration, enum: [encounter_then_inspiration, score, speedrun]}
       - name: interval_policy
         type: dict
         default: {}
@@ -94,6 +95,7 @@ consciousness_deep_dive_loop_pc:
         count_failed_runs: "{{ inputs.count_failed_runs | default(false) }}"
         dive_depth: "{{ inputs.dive_depth | default(1) }}"
         opening_strategy: "{{ inputs.opening_strategy | default('source') }}"
+        strategy: "{{ inputs.strategy | default('encounter_then_inspiration') }}"
         interval_policy: "{{ inputs.interval_policy | default({}) }}"
         battle_retry_limit: "{{ inputs.battle_retry_limit | default(0) }}"
         shop_policy: "{{ inputs.shop_policy | default({}) }}"
@@ -157,6 +159,7 @@ deep_dive_cycle_pc:
         task_ref: tasks:consciousness_deep_dive_planned_run_pc.yaml:consciousness_deep_dive_planned_run_pc
         inputs:
           planning_time_budget_sec: 0.35
+          strategy: "{{ state[inputs.session_key].strategy | default('encounter_then_inspiration') }}"
           interval_policy: "{{ state[inputs.session_key].interval_policy | default({}) }}"
           battle_retry_limit: "{{ state[inputs.session_key].battle_retry_limit | default(0) }}"
           shop_policy: "{{ state[inputs.session_key].shop_policy | default({}) }}"

@@ -163,6 +163,47 @@ def test_native_first_clear_layout_allows_combat_without_clicking():
     assert ui.clicks == []
 
 
+def test_prison_sweep_requires_the_requested_stage_before_any_input():
+    operation, ui = runtime(expected_stage_name="其他关卡", capture_count=1)
+    assert asyncio.run(operation.run())["outcome"] == "stage_mismatch"
+    assert ui.clicks == []
+
+
+@pytest.mark.parametrize("shown, expected", [("成功逮捕1名囚犯！", 1), ("逮捕失败，囚犯已逃走...", 0),
+                                             ("", None)])
+def test_prison_sweep_reads_arrest_result_separately_from_consumption(shown, expected):
+    operation, ui = runtime("arrest", expected_stage_name="测试关卡", capture_count=1)
+    original_read, original_click = ui.read, ui.click
+    async def read():
+        frame, items = await original_read()
+        if ui.phase == "arrest":
+            items.extend([row("1", (630, 375)), row("是否逮捕囚犯？", (640, 135))])
+        elif ui.phase == "result":
+            items = [row(shown, (635, 75))]
+        elif ui.phase == "reward" and shown.startswith("逮捕失败"):
+            items.append(row(shown, (640, 256)))
+        return frame, items
+
+    async def click(frame, point):
+        if ui.phase == "arrest" and tuple(point) in {(380, 375), (850, 540)}:
+            assert ui.last_id == frame.id
+            ui.clicks.append(tuple(point))
+            if point[0] == 850:
+                ui.phase = "result" if shown.startswith("成功逮捕") else "reward"
+        elif ui.phase == "result":
+            assert tuple(point) == tuple(operation.catalog["arrest"]["result_close"]["point"])
+            ui.phase = "reward"
+        else:
+            await original_click(frame, point)
+
+    ui.read, ui.click = read, click
+    result = asyncio.run(operation.run())
+    assert result["outcome"] == "swept" and result["page_after"] == "battle_preparation"
+    assert result["capture"]["submitted_count"] == 1
+    assert result["capture"]["captured"] == expected
+    assert ui.clicks.count((850, 540)) == 1
+
+
 def test_missing_sweep_ocr_does_not_turn_two_button_layout_into_fallback():
     operation, ui = runtime()
     image, items = ui.entry()

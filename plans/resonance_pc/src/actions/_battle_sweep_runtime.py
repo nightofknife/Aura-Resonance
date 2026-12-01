@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import time
+import unicodedata
 
 import cv2
 import numpy as np
@@ -36,7 +37,8 @@ class BattleSweepError(RuntimeError):
 
 
 class BattleSweepRuntime:
-    def __init__(self, ui, *, capture_count=None, formation_index=None, control_cid=None, route_id=None):
+    def __init__(self, ui, *, capture_count=None, formation_index=None, control_cid=None, route_id=None,
+                 expected_stage_name=None):
         if capture_count is not None and (isinstance(capture_count, bool)
                 or not isinstance(capture_count, int) or capture_count < 1):
             raise ValueError("capture_count must be a positive integer")
@@ -44,6 +46,7 @@ class BattleSweepRuntime:
             raise ValueError("formation_index must be an integer in [1,4]")
         self.ui, self.capture_count = ui, capture_count
         self.formation_index, self.control_cid = formation_index, control_cid
+        self.expected_stage_name = expected_stage_name
         self.catalog = json.loads((PLAN / "data/meta/battle_sweep_pc.json").read_text(encoding="utf-8"))
         route_group = (route_id or "").rpartition(".")[0]
         self.gp_calibration = self.catalog.get("gp_route_calibrations", {}).get(route_group, {})
@@ -55,6 +58,8 @@ class BattleSweepRuntime:
         self.submitted = False
         self.reward_evidence = []
         self.capture = {"requested": capture_count, "selected": 0, "available": False}
+        if expected_stage_name is not None:
+            self.capture.update(submitted_count=0, captured=None)
         self.formation = {"requested": formation_index, "selected": None}
         self.last_page = "unknown"
 
@@ -191,6 +196,23 @@ class BattleSweepRuntime:
                         and y <= row["center"][1] < y+height), key=lambda row: row["center"][0])
         return "|".join(compact(row["text"]) for row in names) or None
 
+    def _requested_stage_visible(self, items, profile):
+        if self.expected_stage_name is None:
+            return True
+        if "stage_name" not in profile:
+            return False
+        x, y, w, h = profile["stage_name"]["roi"]
+
+        def normalize(value):
+            return re.sub(r"[\s·•!！]+", "", unicodedata.normalize("NFKC", value)).casefold()
+        expected = re.escape(normalize(self.expected_stage_name))
+        return any(
+            x <= row["center"][0] < x+w and y <= row["center"][1] < y+h
+            and row.get("confidence", 0) >= .8
+            and re.fullmatch(expected + r"(?:[1-6]|i{1,3}|iv|v|vi)?", normalize(row["text"]))
+            for row in items
+        )
+
     async def _stable_entry(self, timeout=10., *, original=False):
         deadline, previous, stable = time.monotonic()+timeout, None, 0
         while time.monotonic() < deadline:
@@ -292,14 +314,29 @@ class BattleSweepRuntime:
             await self._click(frame, arrest["cancel"]["point"])
             self.capture["reason"] = "not_requested"
             return
+        if self.expected_stage_name is not None and not find_text(
+                [row for row in items if row.get("confidence", 0) >= .8],
+                ("是否逮捕囚犯", "逮捕令", "捕捉1名囚犯")):
+            raise BattleSweepError("sweep_arrest_identity_unconfirmed")
         minimum = self._arrest_minimum(items)
         await self._click(frame, minimum["center"])
         deadline, last_count, adjustments, unchanged = time.monotonic()+18., None, 0, 0
+        previous_observation = None
         while time.monotonic() < deadline:
             frame, items = await self._read()
             if not self._arrest_page(items):
                 raise BattleSweepError("sweep_capture_dialog_changed")
-            number = _capture_number(items, arrest["count_region"])
+            if self.expected_stage_name is None:
+                number = _capture_number(items, arrest["count_region"])
+            else:
+                counts = {_capture_number([row], arrest["count_region"]) for row in items
+                          if row.get("confidence", 0) >= .8}
+                counts.discard(None)
+                number = counts.pop() if len(counts) == 1 else None
+                if number != previous_observation:
+                    previous_observation = number
+                    await self._pause()
+                    continue
             if number is None or number < 1:
                 await self._pause()
                 continue
@@ -310,7 +347,14 @@ class BattleSweepRuntime:
                 raise BattleSweepError("sweep_capture_count_changed", before=last_count, after=number)
             unchanged = unchanged+1 if last_count == number and adjustments else 0
             if number >= self.capture_count or unchanged >= 2:
+                if number > self.capture_count:
+                    raise BattleSweepError("sweep_capture_budget_exceeded", count=number, limit=self.capture_count)
                 confirm = find_text(items, ("确定", "确认"), exact=True, region=(600, 450, 680, 200))
+                if self.expected_stage_name is not None:
+                    if confirm["confidence"] < .8:
+                        await self._pause()
+                        continue
+                    self.capture["submitted_count"] = number
                 await self._click(frame, confirm["center"])
                 self.capture["selected"] = number
                 return
@@ -336,6 +380,8 @@ class BattleSweepRuntime:
     async def _run(self):
         frame, items, (kind, profile), stage = await self._stable_entry()
         self.original, self.original_stage = profile, stage
+        if not self._requested_stage_visible(items, profile):
+            return self._result("stage_mismatch", "sweep_stage_mismatch")
         if self._stop_requested():
             return self._result("cancelled", "cancelled")
         if kind == "unsupported":
@@ -357,6 +403,7 @@ class BattleSweepRuntime:
         deadline = time.monotonic()+35.
         previous_rewards = []
         capture_handled, arrest_result_closed = False, False
+        previous_arrest_result = None
         while time.monotonic() < deadline:
             frame, items = await self._read()
             energy = self._energy(items)
@@ -366,6 +413,9 @@ class BattleSweepRuntime:
                 return self._result("insufficient_stamina", "sweep_insufficient_stamina")
             if self._arrest_page(items):
                 if capture_handled:
+                    if self.expected_stage_name is not None:
+                        await self._pause()
+                        continue
                     raise BattleSweepError("sweep_capture_returned_unexpectedly")
                 self.last_page = "arrest"
                 await self._capture(frame, items)
@@ -373,14 +423,36 @@ class BattleSweepRuntime:
                 previous_rewards = []
                 await self._pause(.35)
                 continue
-            arrest_success = next((row for row in items
-                                   if re.search(r"成功逮捕\d+名囚犯", compact(row["text"]))), None)
+            result_rows = items if self.expected_stage_name is None else [
+                row for row in items if row.get("confidence", 0) >= .8 and 0 <= row["center"][1] <= 180
+            ]
+            arrest_success = next((match for row in result_rows
+                                   if (match := re.search(r"成功逮捕(\d+)名囚犯", compact(row["text"])))), None)
             if arrest_success and self.capture["selected"] and not arrest_result_closed:
                 self.last_page = "skip_arrest_settlement"
+                count = int(arrest_success.group(1))
+                if self.expected_stage_name is not None:
+                    if count > self.capture["selected"]:
+                        raise BattleSweepError("sweep_capture_result_inconsistent", count=count, selected=self.capture["selected"])
+                    if count != previous_arrest_result:
+                        previous_arrest_result = count
+                        await self._pause()
+                        continue
+                    self.capture["captured"] = count
                 await self._click(frame, self.catalog["arrest"]["result_close"]["point"])
                 arrest_result_closed = True
                 await self._pause(.35)
                 continue
+            previous_arrest_result = None
+            if self.expected_stage_name is not None:
+                trusted = [row for row in items if row.get("confidence", 0) >= .8]
+                if find_text(trusted, "囚犯已达上限"):
+                    self.capture["reason"] = "prisoner_reserve_full"
+                elif find_text(trusted, "没有逮捕令"):
+                    self.capture["reason"] = "no_arrest_warrants"
+                if self.capture["selected"] == 1 and self.capture["captured"] is None and find_text(
+                        trusted, "逮捕失败，囚犯已逃走"):
+                    self.capture["captured"] = 0
             rewards = self._reward_page(items)
             if rewards:
                 self.last_page = "sweep_rewards"

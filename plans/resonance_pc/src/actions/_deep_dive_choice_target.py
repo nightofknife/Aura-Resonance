@@ -11,7 +11,7 @@ def native_key(choice):
 
 
 def choice_signature(observation):
-    return [observation['scene'],
+    return [observation['scene'], observation.get('card_count_required', 1),
             [[r['group'], r['state'], native_key(r.get('native'))]
              for r in observation.get('event_options', [])],
             [[native_key(r['native']) if 'native' in r else round(r['point'][0] / 10),
@@ -57,6 +57,42 @@ def ordered_cards(rows):
 def preferred_card(cards):
     recommended = [card for card in cards if card.get('recommended') is True]
     return random.choice(recommended) if recommended else cards[1 if len(cards) == 3 else 0]
+
+
+def next_card(observation, confirmed=None):
+    """Choose one addition or the final confirmation on the current panel."""
+    cards = ordered_cards(observation.get('cards', []))
+    required = observation.get('card_count_required', 1)
+    limit = 1024 if 'card_count_required' in observation and all('native' in card for card in cards) else 3
+    if type(required) is not int or not 1 <= required <= len(cards) <= limit:
+        return None, 'unsupported_reward_card_count'
+    selected = [card for card in cards if card['selected']]
+    if len(selected) > required:
+        return None, 'native_reward_selection_changed'
+    if required > 1:
+        if len(selected) == required:
+            return confirmed or selected[0], None
+        return preferred_card([card for card in cards if not card['selected']]), None
+    target = confirmed or preferred_card(cards)
+    if not target.get('recommended') and any(card is not target for card in selected):
+        return None, 'non_target_reward_selected'
+    return target, None
+
+
+def selected_before_pick(observation):
+    if observation.get('card_count_required', 1) > 1:
+        return {'previous_selection': [row['native']['id'] for row in observation['cards'] if row['selected']]}
+    return {}
+
+
+def card_pick_changed(cards, pending, target):
+    if 'native' not in pending:
+        return False
+    if target is None:
+        return True
+    # Single-choice recommendations can replace the previous choice on select.
+    others = {card['native']['id'] for card in cards if card['selected'] and card is not target}
+    return others != set(pending.get('previous_selection', ()))
 
 
 def matching_card(rows, pending):

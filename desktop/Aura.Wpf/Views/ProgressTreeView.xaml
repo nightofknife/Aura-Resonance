@@ -1,0 +1,94 @@
+<UserControl x:Class="Aura.Wpf.ProgressTreeView" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Aura.Wpf">
+    <UserControl.Resources>
+        <Style x:Key="TreeNodeStyle" TargetType="ContentControl">
+            <Setter Property="Padding" Value="12,7,8,7" />
+            <Setter Property="MinHeight" Value="44" />
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContentControl">
+                        <Border x:Name="Plate" BorderBrush="{DynamicResource BorderBrush}"
+                                Background="{TemplateBinding Background}" BorderThickness="1" CornerRadius="7">
+                            <Grid>
+                                <Border Width="4" Margin="0,3,0,3" HorizontalAlignment="Left" CornerRadius="2"
+                                        Background="{TemplateBinding BorderBrush}" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Content.Current, RelativeSource={RelativeSource Self}}" Value="True">
+                                <Setter TargetName="Plate" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
+                                <Setter TargetName="Plate" Property="BorderThickness" Value="2" />
+                            </DataTrigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="Focusable" Value="True" />
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HoverBrush}" />
+                            </MultiTrigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource ShellCueBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TreeOptionalText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{DynamicResource Aura.FontSize.11}" />
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <DataTemplate x:Key="TreeNodeFace">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontWeight="SemiBold"
+                               Foreground="{DynamicResource ForegroundBrush}" FontSize="{DynamicResource Aura.FontSize.13}" />
+                    <WrapPanel Margin="0,3,0,0">
+                        <local:DecorativeNavigationGlyph Text="{Binding Glyph}" FontFamily="{DynamicResource ShellIconFontFamily}"
+                            Margin="0,0,4,0" FontSize="{DynamicResource Aura.FontSize.11}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Status}" FontSize="{DynamicResource Aura.FontSize.11}" FontWeight="SemiBold" />
+                        <Border Margin="7,0,0,0" Padding="4,0" CornerRadius="3"
+                                Background="{Binding Path=(local:ProgressTreeView.DepthTint), RelativeSource={RelativeSource AncestorType=ContentControl}}">
+                            <TextBlock Text="{Binding Depth}" FontSize="{DynamicResource Aura.FontSize.11}"
+                                       Foreground="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ContentControl}}" />
+                        </Border>
+                    </WrapPanel>
+                    <TextBlock Text="{Binding Detail}" Style="{StaticResource TreeOptionalText}" Margin="0,2,0,0"
+                               Foreground="{DynamicResource CaptionBrush}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding BranchCaption}" Style="{StaticResource TreeOptionalText}" Margin="0,3,0,0"
+                               FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding ChildrenCaption}" Style="{StaticResource TreeOptionalText}" Margin="0,2,0,0"
+                               Foreground="{DynamicResource CaptionBrush}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <local:DecorativeNavigationGlyph Grid.Column="1" Text="{Binding Chevron}" Margin="4,3,0,0"
+                        FontFamily="{DynamicResource ShellIconFontFamily}" FontSize="10" VerticalAlignment="Top"
+                        Foreground="{DynamicResource CaptionBrush}" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+    <DockPanel>
+        <DockPanel x:Name="TrackingBar" DockPanel.Dock="Top" Margin="8,4,8,4" LastChildFill="True">
+            <Button x:Name="ResumeTrackingButton" Content="回到当前" DockPanel.Dock="Right" Margin="8,0,0,0"
+                    Style="{DynamicResource QuietButtonStyle}" Padding="8,3" Visibility="Collapsed"
+                    Click="ResumeTrackingClicked" />
+            <TextBlock x:Name="PathCaption" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       Style="{DynamicResource CaptionStyle}" TextWrapping="NoWrap" />
+        </DockPanel>
+        <ScrollViewer x:Name="Diagram" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                      MaxHeight="430" PreviewMouseWheel="ScrollDiagram"
+                      PreviewMouseLeftButtonDown="StartPan" PreviewMouseMove="PanDiagram"
+                      PreviewMouseLeftButtonUp="EndPan" LostMouseCapture="PanCaptureLost" />
+    </DockPanel>
+</UserControl>

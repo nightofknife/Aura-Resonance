@@ -5,7 +5,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 from PySide6.QtWidgets import QApplication, QLabel, QListWidget
 
 from packages.resonance_gui.bridge import RunnerBridge
@@ -116,10 +116,10 @@ def test_bridge_rejects_stale_wrong_schema_duplicate_and_non_integer_sequence(re
     assert len(received) == 2
 
 
-def test_main_window_dispatch_and_cancelled_result(repository):
+def test_main_window_dispatch_and_cancelled_result(repository, monkeypatch):
+    monkeypatch.setattr(ResonanceMainWindow, "_wire_bridge", lambda self: None)
     window = ResonanceMainWindow(settings=repository, initialize_on_startup=False, update_checker=lambda: "")
     try:
-        window.requestRunPcTask.disconnect()
         dispatched = []
         window.requestRunPcTask.connect(lambda *args: dispatched.append(args))
         from packages.resonance_gui.config_repository import GuiPreferences
@@ -135,4 +135,7 @@ def test_main_window_dispatch_and_cancelled_result(repository):
         assert "已完成 1 局" in panel.summary_label.text()
         assert window._small_task_active_ref == ""
     finally:
+        window._close_ready = True
         window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)

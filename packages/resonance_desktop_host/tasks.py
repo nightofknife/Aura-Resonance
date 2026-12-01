@@ -45,6 +45,7 @@ class Tool:
 
 
 TOOLS = (
+    Tool("prison_management", "run", "tasks:run_prison_management_pc.yaml:run_prison_management_pc", "整顿中心经营"),
     Tool("player_data_refresh", "refresh", logic.PC_PLAYER_DATA_REFRESH_TASK_REF, "刷新用户数据", True, "player_data"),
     Tool("player_data_refresh", "cache", logic.PC_PLAYER_DATA_LATEST_TASK_REF, "读取用户数据缓存", True, "player_data"),
     Tool("trade_preview", "preview", logic.PC_TRADE_PREVIEW_TASK_REF, "计算跑商方案"),
@@ -88,6 +89,8 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
     # saved form when the caller sends defaults or a partial set of overrides.
     full_snapshot = {"trade_mode", "fatigue_budget", "cargo_capacity", "book_budget"} <= supplied.keys()
     values = dict(supplied) if full_snapshot else _with_saved(settings, section, supplied)
+    if "cape_island_action" in supplied and "cape_island_actions" not in supplied:
+        values.pop("cape_island_actions", None)
     market = settings.get("market_proxy")
     values.update({key: supplied.get(key, default) for key, default in market.items()})
     mode = values["trade_mode"]
@@ -199,6 +202,10 @@ def prepare_workflow(settings: Settings, rows: Any, options: dict[str, Any]) -> 
                 if not any(rewards.values()):
                     raise ValueError("请至少勾选一个奖励领取环节。")
                 requests.append(RunRequest(logic.PC_REWARD_COLLECTION_TASK_REF, label, rewards, step=step))
+            elif step == "prison_management":
+                from packages.resonance_shared.prison_management import prison_workflow_inputs
+                requests.append(RunRequest(logic.PC_PRISON_MANAGEMENT_TASK_REF, label,
+                                           prison_workflow_inputs(inputs, workflow), step=step))
         except (ValueError, OSError) as exc:
             raise ValueError(f"{label}：{exc}") from exc
     return requests, close_on_failure

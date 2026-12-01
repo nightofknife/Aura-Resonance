@@ -13,6 +13,7 @@ import numpy as np
 from packages.aura_core.observability.logging.core_logger import logger
 
 from ._intercity_map_geometry import REFERENCE_CLIENT
+from ._operation_progress import observe_operation
 
 
 _TEMPLATES = Path(__file__).resolve().parents[2] / "templates/navigation/travel"
@@ -107,6 +108,7 @@ class TravelGearRecovery:
 
     def _resume_pickup(self) -> None:
         logger.info("[TravelGear] D confirmed; resume pickup")
+        observe_operation("travel.drive", "已确认行车挡", "completed", gear="D")
         self.paused = False
         self._brake_hits = 0
 
@@ -154,6 +156,7 @@ class TravelGearRecovery:
         if not self.paused:
             self.paused = True
             logger.info("[TravelGear] B confirmed twice; pause pickup")
+            observe_operation("travel.brake", "制动挡已确认，等待恢复", "progress", gear="B")
         fresh = self._capture()
         if fresh is not None and (point := self._brake_point(fresh)) is not None:
             self._click_drive(point, deadline)

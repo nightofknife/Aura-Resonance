@@ -114,6 +114,7 @@ def test_first_planned_run_without_developer_page(window, runner_status, termina
     panel.planned_run_safety_limit_spin.setValue(17)
     panel.planned_run_button.click()
     expected_inputs = {
+        "strategy": "encounter_then_inspiration",
         "safety_round_limit": 17,
         "interval_policy": default_interval_policy(),
         "shop_policy": normalize_shop_policy(),

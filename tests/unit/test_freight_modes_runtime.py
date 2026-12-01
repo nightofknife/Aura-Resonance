@@ -25,6 +25,21 @@ from tests.unit.test_resonance_pc_freight_planner_service import service
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize("provided,expected", [
+    ({}, ["invest"]),
+    ({"cape_island_action": "collect_income"}, ["collect_income"]),
+    ({"cape_island_action": "collect_income", "cape_island_actions": []}, []),
+    ({"cape_island_actions": ["invest", "collect_garbage"]}, ["collect_garbage", "invest"]),
+])
+def test_island_choices_reach_the_route_through_task_yaml(provided, expected):
+    task = "auto_cycle_trade_pc"
+    spec = yaml.safe_load((ROOT / f"plans/resonance_pc/tasks/{task}.yaml").read_text("utf-8"))[task]
+    valid, inputs = InputValidator(None).validate_inputs_against_meta(spec["meta"]["inputs"], provided)
+    assert valid, inputs
+    params = render_run_params(spec, inputs)
+    assert trade.normalize_cape_island_actions(params["cape_island_actions"], params["cape_island_action"]) == expected
+
+
 def test_freight_tasks_load_with_nullable_and_strict_integer_schema():
     from packages.aura_core.config.validator import get_task_schema_validator
     from packages.aura_core.packaging.core.task_loader import TaskLoader

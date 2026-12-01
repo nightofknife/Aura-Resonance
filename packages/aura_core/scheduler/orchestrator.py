@@ -258,12 +258,18 @@ class Orchestrator:
             trace_label = f"{self.plan_name}/{task_display_name}"
 
         event_task_name = self._build_event_task_name(task_file_path, task_key)
+        caller = failure_scope.get()
+        caller_fields = (
+            {"caller_node": caller.get("node"), "parent_loop_index": parent_loop_index}
+            if parent_cid and caller.get("cid") == parent_cid else {}
+        )
 
         await self.event_bus.publish(Event(
             name='task.started',
             payload={
                 'cid': cid,
                 'parent_cid': parent_cid,
+                **caller_fields,
                 'trace_id': trace_id,
                 'trace_label': trace_label,
                 'source': source,
@@ -345,6 +351,7 @@ class Orchestrator:
                 payload['plan_name'] = self.plan_name
                 payload['task_file_path'] = task_file_path
                 payload['task_key'] = task_key
+                payload.update(caller_fields)
                 await self.event_bus.publish(Event(name=event_name, payload=payload))
 
             engine = ExecutionEngine(
@@ -427,6 +434,7 @@ class Orchestrator:
                 payload={
                     'cid': cid,
                     'parent_cid': parent_cid,
+                    **caller_fields,
                     'trace_id': trace_id,
                     'trace_label': trace_label,
                     'source': source,

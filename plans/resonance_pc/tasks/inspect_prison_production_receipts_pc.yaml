@@ -1,0 +1,44 @@
+inspect_prison_production_receipts_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 核对生产工位运行回执
+    description: 从整顿中心总览查看指定工位的产物和剩余时间，两次读数确认倒计时后返回总览。
+    entry_point: false
+    concurrency: exclusive
+    inputs:
+      - {name: room_name, type: string, required: true}
+      - {name: recipe, type: string, required: true}
+      - {name: duration_hours, type: number, required: true, min: 1}
+      - name: slots
+        type: list
+        required: true
+        min_items: 1
+        max_items: 18
+        item:
+          name: slot
+          type: dict
+          additionalProperties: false
+          properties:
+            row: {name: row, type: number, strict_integer: true, required: true, min: 1, max: 3}
+            column: {name: column, type: number, strict_integer: true, required: true, min: 1, max: 6}
+  steps:
+    inspect:
+      action: resonance_pc.inspect_prison_production_receipts
+      params:
+        room_name: "{{ inputs.room_name }}"
+        recipe: "{{ inputs.recipe }}"
+        duration_hours: "{{ inputs.duration_hours }}"
+        slots: "{{ inputs.slots }}"
+  returns:
+    success: "{{ nodes.inspect.output.success }}"
+    status: "{{ nodes.inspect.output.status }}"
+    reason: "{{ nodes.inspect.output.reason }}"
+    room_name: "{{ nodes.inspect.output.room_name }}"
+    recipe: "{{ nodes.inspect.output.recipe }}"
+    duration_hours: "{{ nodes.inspect.output.duration_hours }}"
+    receipts: "{{ nodes.inspect.output.receipts }}"
+    production_verified: "{{ nodes.inspect.output.production_verified }}"
+    returned_to_overview: "{{ nodes.inspect.output.returned_to_overview }}"
+    return_error: "{{ nodes.inspect.output.return_error }}"
+    page_after: "{{ nodes.inspect.output.page_after }}"

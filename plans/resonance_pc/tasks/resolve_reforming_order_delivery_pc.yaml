@@ -1,0 +1,22 @@
+resolve_reforming_order_delivery_pc:
+  meta:
+    role: user_tool
+    domain: 整顿中心
+    title: 核对中断的普通订单交付
+    description: 根据玩家查实的结果核销指定待确认记录并结束中断轮次。此操作只更新本地记录，下一次巡检使用新额度。
+    entry_point: true
+    concurrency: exclusive
+    inputs:
+      - {name: record_id, type: string, required: true, description: 普通订单巡检的 delivery_recovery.pending.record_id}
+      - {name: outcome, type: string, required: true, enum: [delivered, not_delivered], description: 已交付选 delivered，未交付选 not_delivered}
+  steps:
+    resolve:
+      action: resonance_pc.resolve_reforming_delivery
+      params:
+        record_id: "{{ inputs.record_id }}"
+        outcome: "{{ inputs.outcome }}"
+  returns:
+    success: "{{ nodes.resolve.output.success }}"
+    status: "{{ nodes.resolve.output.status }}"
+    record_id: "{{ nodes.resolve.output.record_id }}"
+    outcome: "{{ nodes.resolve.output.outcome }}"

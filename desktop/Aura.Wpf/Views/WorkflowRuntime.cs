@@ -20,6 +20,7 @@ public partial class WorkflowView
     private readonly Dictionary<string, StepRow> stepRows = new();
     private readonly Queue<string> logLines = new();
     private FreightProgress freightProgress = new(new());
+    private BattleProgress? battleProgress;
     private string workflowId = "";
     private string activeStep = "";
     private string runOutcome = "";
@@ -94,11 +95,19 @@ public partial class WorkflowView
             var restoring = !wasActive || !ReferenceEquals(previousIdentity, runtimeRunIdentity);
             if (restoring)
                 foreach (var row in Objects(data["workflow_steps"])) HandleStep(row, restoring: true);
+            if (data["workflow_results"]?["battle"] is JsonObject pastBattle &&
+                Text(pastBattle["workflow_id"]) == workflowId && stepRows.TryGetValue("battle", out var battleStep) &&
+                Text(pastBattle["cid"]) == runtimeStepCids.GetValueOrDefault("battle", ""))
+            {
+                battleProgress ??= battle.CreateProgress();
+                battleProgress.ObserveResult(pastBattle);
+                battleProgress.Finish(battleStep.State);
+            }
             if (!cached && (restoring || activeStep.Length == 0 || activeStep == step) &&
                 (Titles.ContainsKey(step) || step == "refresh_recovery") && BindWorkflowStepCid(step, Text(data["cid"]), data))
                 activeStep = step;
             if (data["latest_progress"] is JsonObject progress && OwnsWorkflow(progress) && HasActiveWorkflowStep())
-                ApplyProgress(progress);
+                ApplyProgress(progress, restore: restoring || cached);
             if (restoring && data["last_result"] is JsonObject result && OwnsWorkflow(result)) ApplyResult(result, false);
         }
         else if (workflowActive)
@@ -119,9 +128,10 @@ public partial class WorkflowView
         RuntimeStatusChanged?.Invoke();
     }
 
-    private void PrepareRun(IEnumerable<string> steps, JsonObject? trade)
+    private void PrepareRun(IEnumerable<string> steps, JsonObject? trade, JsonObject? battleInputs)
     {
         ResetRun(trade, fromSubmission: true);
+        if (battleInputs is not null) battleProgress = battle.CreateProgress(battleInputs);
         foreach (var (id, index) in steps.Select((key, i) => (key, i + 1)))
         {
             var title = $"{index}  {Titles[id]}";
@@ -158,6 +168,7 @@ public partial class WorkflowView
         stepRows.Clear();
         foreach (var key in Titles.Keys) MarkRail(key, "not_started");
         freightProgress = new(trade ?? new());
+        battleProgress = null;
         SetInnerProgress(null);
         Visible(ProgressMetrics, false);
         ResourcesText.Text = ElapsedText.Text = MarketWarning.Text = "";
@@ -225,6 +236,12 @@ public partial class WorkflowView
         if (previous == "stopping" && !IsWorkflowTerminal(state) && state != "stopping") return;
         if (!BindWorkflowStepCid(id, Text(data["cid"]), data)) return;
         row.State = state;
+        if (id == "battle" && (state != "waiting" || battleProgress is not null))
+        {
+            battleProgress ??= battle.CreateProgress();
+            if (data["result"] is JsonObject result) battleProgress.ObserveResult(result);
+            battleProgress.Finish(state);
+        }
         if (state == "stopping" && workflowActive && !stopping)
         {
             stopping = true;
@@ -255,7 +272,7 @@ public partial class WorkflowView
             }
             HandoffToActiveStep(row);
         }
-        else if (state is "success" or "completed" or "skipped")
+        else if (state is "success" or "completed" or "skipped" or "partial")
         {
             if (id == "trade" && state != "skipped")
             {
@@ -292,7 +309,7 @@ public partial class WorkflowView
         LocateStep.IsEnabled = workflowActive && stepRows.ContainsKey(activeStep);
     }
 
-    private bool ApplyProgress(JsonObject data)
+    private bool ApplyProgress(JsonObject data, bool restore = false)
     {
         var step = Text(data["step"]);
         var task = Text(data["task_ref"]);
@@ -313,14 +330,14 @@ public partial class WorkflowView
         if (phase == "dispatched") BindWorkflowStepCid(step, Text(data["cid"]), data);
         if (step == "battle" || task == BattleRef)
         {
-            if (phase == "snapshot")
+            battleProgress ??= battle.CreateProgress();
+            changed |= battleProgress.Observe(data, restore);
+            var editorDetail = phase == "snapshot" ? battle.UpdateRun(data, terminal: false) : "";
+            var detail = First(battleProgress.CurrentDetail(), editorDetail);
+            if (!stopping && activeStep == "battle" && detail.Length > 0 && detail != OperationText.Text)
             {
-                var detail = battle.UpdateRun(data, terminal: false);
-                if (!stopping && activeStep == "battle" && detail.Length > 0 && detail != OperationText.Text)
-                {
-                    OperationText.Text = detail;
-                    changed = true;
-                }
+                OperationText.Text = detail;
+                changed = true;
             }
             return changed;
         }
@@ -386,7 +403,13 @@ public partial class WorkflowView
             RenderFreightEvidence();
             runtimeFreightRevision++;
         }
-        if (step == "battle" || task == BattleRef) battle.UpdateRun(data, terminal: true);
+        if (step == "battle" || task == BattleRef)
+        {
+            battleProgress ??= battle.CreateProgress();
+            battleProgress.ObserveResult(data);
+            battle.UpdateRun(data, terminal: true);
+            return true;
+        }
         return failure || Text(data["failure_text"]).Length > 0 || step == "trade" || task == TradeRef;
     }
 
@@ -434,6 +457,7 @@ public partial class WorkflowView
             "failed" or "error" or "timeout" or "blocked" => (StateLabel(item.State), "ErrorBrush", "\uE783"),
             "cancelled" or "stopped" or "stopping" => (StateLabel(item.State), "WarningBrush", "\uE71A"),
             "skipped" => ("跳过", "CaptionBrush", "\uE893"),
+            "partial" => ("部分完成", "WarningBrush", "\uE7BA"),
             "not_started" => ("未执行", "CaptionBrush", ""),
             _ when item.Id == "trade" && !workflowActive && enabled && freightError.Length > 0
                 => ("参数需修正", "WarningBrush", "\uE7BA"),
@@ -666,7 +690,7 @@ public partial class WorkflowView
     {
         "" => "等待", "waiting" or "queued" or "idle" => "等待",
         "running" or "started" or "progress" => "执行中", "success" or "completed" => "完成",
-        "skipped" => "跳过", "not_started" => "未执行", "updated" => "已调整",
+        "skipped" => "跳过", "partial" => "部分完成", "not_started" => "未执行", "updated" => "已调整",
         "stopping" => "停止中", "stopped" or "cancelled" => "已停止", "failed" or "error" => "失败",
         "timeout" => "超时", "blocked" or "waiting_confirmation" or "awaiting_confirmation" => "等待确认",
         _ => state
@@ -674,6 +698,7 @@ public partial class WorkflowView
 
     private static string StatusBrush(string state) => state switch
     {
+        "partial" => "WarningBrush",
         "success" or "completed" => "SuccessBrush",
         "running" or "started" or "progress" => "AccentBrush",
         "stopping" or "stopped" or "cancelled" or "waiting_confirmation" or "awaiting_confirmation" => "WarningBrush",

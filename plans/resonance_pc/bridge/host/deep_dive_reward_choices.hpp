@@ -35,17 +35,26 @@ local function read_reward_choice(url)
         local subject_id = model.cfg and reward_choice_id(model.cfg.id)
         if not subject_id or type(data) ~= 'table' or type(selected) ~= 'table'
             or not visible(grid) or not visible(confirm) then return panel end
-        if (mode ~= 1 and mode ~= 2 and mode ~= 3 and mode ~= 4) or model.maxSelect ~= 1 then
+        local maximum = reward_choice_id(model.maxSelect)
+        if (mode ~= 1 and mode ~= 2 and mode ~= 3 and mode ~= 4) or not maximum then
             panel.reason = 'unsupported_card_selection_mode'
             return panel
         end
-        if #data < 1 or #data > 3 then
+        if #data < 1 or #data > 1024 then
             panel.reason = 'unsupported_reward_card_count'
             return panel
         end
-        if #selected > 1 then return panel end
-        local selected_id = #selected == 1 and reward_choice_id(selected[1]) or nil
-        if #selected == 1 and not selected_id then return panel end
+        -- Acquisition accepts a partial selection when inventory has fewer
+        -- candidates than the bonus-adjusted limit. Discard requires exactly maxSelect.
+        local acquire = mode == 1 or mode == 3
+        local required = acquire and math.min(maximum, #data) or maximum
+        if required > #data or #selected > required then return panel end
+        local selected_ids = {}
+        for _, value in ipairs(selected) do
+            local id = reward_choice_id(value)
+            if not id or selected_ids[id] then return panel end
+            selected_ids[id] = true
+        end
 
         local cache = PlayerData and PlayerData.TempCache
         local run = cache and cache.CubeRogueData
@@ -55,7 +64,7 @@ local function read_reward_choice(url)
             local id = type(data[index]) == 'table' and reward_choice_id(data[index].id)
             if not id or seen[id] then return panel end
             seen[id] = true
-            local row = {id=id, index=index, disabled=false, selected=id == selected_id}
+            local row = {id=id, index=index, disabled=false, selected=selected_ids[id] == true}
             -- UIItemSelectionViewFunction shows Img_Recommend when the
             -- buff's correspondingTeam matches the active strategy.
             if team ~= nil and type(GetCA) == 'function' then
@@ -66,10 +75,13 @@ local function read_reward_choice(url)
             end
             rows[index] = row
         end
-        if selected_id and not seen[selected_id] then return panel end
+        for id in pairs(selected_ids) do
+            if not seen[id] then return panel end
+        end
         panel.identity = data
         panel.subject_id = subject_id
         panel.rows = rows
+        panel.selected_count, panel.required_count = #selected, required
         panel.controller = controller
         panel.confirm = buttons.ItemSelection_Group_Btn_Btn_Confirm_Click
         panel.can_confirm = model.canConfirm == true
@@ -113,18 +125,19 @@ local function apply_reward_choice(panel, command, row)
         return 'submitted'
     end
     if panel.kind ~= 'cards' or not panel.ready then return 'waiting' end
-    for _, current in ipairs(panel.rows) do
-        if current.selected and current.id ~= row.id
-            and (command ~= 'select' or not row.recommended) then return 'waiting' end
-    end
     if command == 'select' then
         if row.selected then return 'applied' end
-        panel.controller.Select(row.id)
+        if panel.selected_count >= panel.required_count
+            and not (panel.required_count == 1 and row.recommended) then return 'changed' end
+        -- ShowList retains the native dictionary key; the UI passes that same
+        -- key to Select, including when its Lua type is string.
+        panel.controller.Select(panel.identity[row.index].id)
         local current = read_reward_choice(UIManager:GetCurrentPanelURL())
         local selected = current and current.rows[row.index]
         return current and current.identity == panel.identity and selected
             and selected.id == row.id and selected.selected and 'applied' or 'waiting'
-    elseif command == 'confirm' and row.selected and panel.can_confirm then
+    elseif command == 'confirm' and row.selected and panel.can_confirm
+        and panel.selected_count == panel.required_count then
         panel.confirm(nil, nil)
         return 'submitted'
     end

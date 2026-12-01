@@ -13,10 +13,12 @@ from typing import Any, Callable
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal, Slot
 
 from packages.aura_game import SubprocessGameRunner
+from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_EVENT
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.logging.coordinator import get_session_descriptor, subscribe
 
 from .config_repository import TRADE_PREVIEW_REQUEST_KEYS
+from .battle_progress import BattleExecutionProgress
 from .logic import (
     AFFIX_REFRESH_PROGRESS_EVENT,
     AFFIX_REFRESH_PROGRESS_SCHEMA,
@@ -61,6 +63,7 @@ class RunnerBridge(QObject):
     taskFinished = Signal(dict)
     taskFailed = Signal(dict)
     tradeProgress = Signal(dict)
+    battleProgress = Signal(dict)
     calculationRecordingProgress = Signal(dict)
     eternalScuffleProgress = Signal(dict)
     affixRefreshProgress = Signal(dict)
@@ -91,6 +94,7 @@ class RunnerBridge(QObject):
         self._busy = False
         self._current_cid = ""
         self._recording_sequence = -1
+        self._battle_execution = BattleExecutionProgress("")
         self._scuffle_sequence = -1
         self._affix_sequence = -1
         self._deep_loop_sample: dict[str, Any] = {}
@@ -330,6 +334,13 @@ class RunnerBridge(QObject):
             events = list(runner.poll_events(limit=200, timeout_sec=0.0))
             self._consume_events(events)
             run = normalize_run_payload(runner.get_run(self._current_cid))
+            if (len(events) == 200 and (self._current_item or {}).get("task_ref") == PC_BATTLE_TASK_REF
+                    and extract_status(run) in TERMINAL_STATUSES and not run.get("execution_pending")):
+                # Drain the bounded UI queue that preceded the terminal receipt.
+                # The normal tick's first 200 can stop in the middle of a nested challenge.
+                while len(events) == 200 and not self._battle_execution.root_finished:
+                    events = list(runner.poll_events(limit=200, timeout_sec=0.0))
+                    self._consume_events(events)
         except Exception as exc:  # noqa: BLE001
             self._poll_error_count += 1
             # Losing visibility is never proof that the worker exited, including
@@ -496,8 +507,28 @@ class RunnerBridge(QObject):
             self._set_busy(False)
 
     def _consume_events(self, events: list[dict[str, Any]]) -> None:
+        is_battle = (self._current_item or {}).get("task_ref") == PC_BATTLE_TASK_REF and bool(self._current_cid)
+        if is_battle and self._battle_execution.cid != self._current_cid:
+            self._battle_execution = BattleExecutionProgress(self._current_cid)
+        battle = self._battle_execution
+        nodes_changed = False
         for event in events:
             name = str(event.get("name") or "")
+            if name == BATTLE_PROGRESS_EVENT:
+                payload = event.get("payload")
+                if is_battle and isinstance(payload, dict):
+                    if nodes_changed:
+                        self.battleProgress.emit({"name": BATTLE_PROGRESS_EVENT, "payload": battle.snapshot()})
+                        nodes_changed = False
+                    if battle.accept_plan(payload):
+                        self.battleProgress.emit({**event, "payload": battle.snapshot()})
+                continue
+            if is_battle and name in {"task.started", "task.finished", "node.started", "node.finished",
+                                       "node.failed", "node.skipped"}:
+                payload = event.get("payload")
+                if isinstance(payload, dict) and battle.observe(name, payload):
+                    nodes_changed = True
+                continue
             if name == CALCULATION_RECORDING_PROGRESS_EVENT:
                 payload = event.get("payload")
                 if not isinstance(payload, dict):
@@ -585,6 +616,14 @@ class RunnerBridge(QObject):
             if str(payload.get("cid") or "") != self._current_cid:
                 continue
             self.tradeProgress.emit(dict(event))
+
+        if nodes_changed:
+            self.battleProgress.emit({"name": BATTLE_PROGRESS_EVENT, "payload": battle.snapshot()})
+
+    def battle_progress_snapshot(self, cid: str) -> dict:
+        if not cid or cid != self._battle_execution.cid:
+            return {}
+        return self._battle_execution.snapshot(history=True)
 
     def _forward_loop_child_progress(self, payload: Any) -> None:
         outer = self._deep_loop_sample
