@@ -380,7 +380,7 @@ internal partial class RuntimeStatusView : UserControl
 
     private static Visibility VisibleIf(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
     private static bool HasDetails(string? destination) => destination is "workflow_details" or "tool_details";
-    private static bool IsTerminal(string state) => state is "stopped" or "completed" or "failed" or "disconnected";
+    private static bool IsTerminal(string state) => state is "stopped" or "completed" or "partial" or "failed" or "disconnected";
     private static double? ValidAmount(double? value) => value is { } amount && double.IsFinite(amount) && amount >= 0 ? amount : null;
 
     private static bool SetText(TextBlock target, string text, string? accessibleName = null)
@@ -409,6 +409,7 @@ internal partial class RuntimeStatusView : UserControl
         "stopping" => "正在停止",
         "stopped" => "已停止",
         "completed" => "已完成",
+        "partial" => "部分完成",
         "failed" => "运行失败",
         "disconnected" => "执行端已断开",
         "waiting" => "未开始",
@@ -421,7 +422,7 @@ internal partial class RuntimeStatusView : UserControl
     {
         "starting" or "running" => "ShellCueBrush",
         "completed" => "SuccessBrush",
-        "waiting_confirmation" or "stopping" => "WarningBrush",
+        "waiting_confirmation" or "stopping" or "partial" => "WarningBrush",
         "failed" or "disconnected" => "ErrorBrush",
         _ => "CaptionBrush"
     };
@@ -496,7 +497,7 @@ internal partial class RuntimeStatusView : UserControl
             _glyph.Text = step.State switch
             {
                 "completed" => "✓",
-                "failed" or "disconnected" => "!",
+                "partial" or "failed" or "disconnected" => "!",
                 "stopped" or "skipped" => "–",
                 "starting" or "running" or "waiting_confirmation" or "stopping" => "•",
                 _ => ""

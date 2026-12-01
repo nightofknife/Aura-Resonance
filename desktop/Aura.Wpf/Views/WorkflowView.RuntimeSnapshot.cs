@@ -128,7 +128,7 @@ public partial class WorkflowView
         "cancelled" or "stopped" => "stopped",
         "waiting_confirmation" or "awaiting_confirmation" => "waiting_confirmation",
         "failed" or "error" or "timeout" or "blocked" => "failed",
-        "stopping" or "skipped" => state,
+        "stopping" or "skipped" or "partial" => state,
         _ => fallback
     };
 }
