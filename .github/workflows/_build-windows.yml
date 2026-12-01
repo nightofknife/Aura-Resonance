@@ -35,6 +35,7 @@ jobs:
         run: |
           $contract = Get-Content -Raw packaging\release-contract.json | ConvertFrom-Json
           "python_version=$($contract.python.major_minor)" >> $env:GITHUB_OUTPUT
+          "dotnet_sdk=$($contract.profiles.cpu.dotnet_sdk)" >> $env:GITHUB_OUTPUT
 
       - name: Set up release Python
         uses: actions/setup-python@v5
@@ -42,6 +43,12 @@ jobs:
           python-version: ${{ steps.policy.outputs.python_version }}
           cache: pip
           cache-dependency-path: requirements/release-*.lock.txt
+
+      - name: Set up .NET SDK for WPF
+        if: inputs.profile == 'cpu' || inputs.profile == 'all'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ steps.policy.outputs.dotnet_sdk }}
 
       - name: Build and validate release profile
         shell: pwsh
@@ -62,7 +69,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-full-${{ inputs.profile }}
-          path: .runtime/artifacts/*.zip
+          path: |
+            .runtime/artifacts/*.zip
+            ${{ (inputs.profile == 'cpu' || inputs.profile == 'all') && '.runtime/artifacts/*.files.json.gz' || '' }}
+            ${{ (inputs.profile == 'cpu' || inputs.profile == 'all') && '.runtime/artifacts/SHA256SUMS.txt' || '' }}
           if-no-files-found: error
+          include-hidden-files: true
           retention-days: 14
           compression-level: 0

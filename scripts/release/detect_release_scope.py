@@ -9,6 +9,7 @@ from typing import Iterable
 
 CORE_PREFIXES = (
     ".github/workflows/",
+    "desktop/",
     "packages/",
     "packaging/",
     "requirements/",

@@ -23,8 +23,35 @@ def _show_error(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _launch_wpf(root: Path, executable: Path, args: list[str]) -> int:
+    if not executable.is_file():
+        _show_error(f"WPF executable was not found:\n{executable}")
+        return 2
+    env = os.environ.copy()
+    env["AURA_WPF_ROOT"] = str(root)
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        # The one-file bootloader sets its extraction directory in the DLL search path.
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    try:
+        # WPF and its updater must be able to replace this launcher after it exits.
+        subprocess.Popen([str(executable), *args], cwd=str(root), env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        _show_error(f"Failed to start Aura Resonance WPF:\n{exc}")
+        return 3
+    return 0
+
+
 def main() -> int:
     root = _release_root()
+    args = sys.argv[1:]
+    wpf_exe = root / "runtime" / "wpf" / "Aura.Wpf.exe"
+    if args[:1] == ["--wpf"] or (not args and wpf_exe.is_file()):
+        return _launch_wpf(root, wpf_exe, args[1:])
+    if args[:1] == ["--qt"]:
+        args = args[1:]
+
     from packages.aura_core.observability.logging.coordinator import (
         close_session, flush, get_current_log_path, session_environment, start_session,
     )
@@ -46,8 +73,8 @@ def main() -> int:
             logger.error("[Launcher] %s", message)
             _show_error(message)
             return 2
-        runtime_self_check = "--runtime-self-check" in sys.argv[1:]
-        if "--self-check" in sys.argv[1:] and not runtime_self_check:
+        runtime_self_check = "--runtime-self-check" in args
+        if "--self-check" in args and not runtime_self_check:
             marker = f"[Launcher] phase=self_check pid={os.getpid()}"
             logger.info(marker)
             path = Path(get_current_log_path())
@@ -59,7 +86,7 @@ def main() -> int:
         env.update(session_environment())
         env["AURA_BASE_PATH"] = str(root)
         env["PYTHONNOUSERSITE"] = "1"
-        runtime_args = ["--self-check"] if runtime_self_check else sys.argv[1:]
+        runtime_args = ["--self-check"] if runtime_self_check else args
         try:
             process = subprocess.Popen([str(runtime_exe), *runtime_args], cwd=str(root), env=env,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
