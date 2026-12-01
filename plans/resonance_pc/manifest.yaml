@@ -1331,14 +1331,25 @@ exports:
       type: Any
       required: false
       default: 5
+    - name: market_refresh_interval_minutes
+      type: Any
+      required: false
+      default: 10
+    - name: carriage_pool
+      type: Any
+      required: false
+      default: null
+    - name: plan_sparkling_water
+      type: Any
+      required: false
+      default: false
   - name: resonance_pc.auto_cycle_trade_flow
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_auto_cycle_trade_flow
     public: true
     read_only: false
     timeout: null
-    description: Plan and execute one exact full-budget ResonancePc trade route from
-      city-main UI.
+    description: 按剩余行程选择下一段客货路线和编组，在段末按实际回执重算。
     parameters:
     - name: fatigue_budget
       type: Any
@@ -1567,6 +1578,22 @@ exports:
       required: false
       default: automatic
     - name: require_rubbish_recycling
+      type: Any
+      required: false
+      default: false
+    - name: market_refresh_interval_minutes
+      type: Any
+      required: false
+      default: 10
+    - name: carriage_pool
+      type: Any
+      required: false
+      default: null
+    - name: preflight_carriage_snapshot
+      type: Any
+      required: false
+      default: null
+    - name: plan_sparkling_water
       type: Any
       required: false
       default: false
@@ -2419,6 +2446,10 @@ exports:
       type: Any
       required: false
       default: automatic
+    - name: market_refresh_interval_minutes
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.market_sync_web_constants
     module: plans.resonance_pc.src.actions.market_data_pc_actions
     function: resonance_pc_market_sync_web_constants
@@ -3374,6 +3405,30 @@ exports:
       type: Any
       required: false
       default: 0
+    - name: formation_candidates
+      type: Any
+      required: false
+      default: null
+    - name: current_formation_id
+      type: Any
+      required: false
+      default: null
+    - name: fixed_route_offset
+      type: Any
+      required: false
+      default: 0
+    - name: remaining_target_profit_exact
+      type: Any
+      required: false
+      default: null
+    - name: continuation_fill
+      type: Any
+      required: false
+      default: false
+    - name: segmented
+      type: Any
+      required: false
+      default: true
   - name: resonance_pc.trade_route_execution_init
     module: plans.resonance_pc.src.actions.trade_planner_pc_actions
     function: resonance_pc_trade_route_execution_init
@@ -3479,6 +3534,38 @@ exports:
       type: Any
       required: false
       default: gold
+  - name: resonance_pc.read_train_carriage_counts
+    module: plans.resonance_pc.src.actions.train_carriage_counts_pc_actions
+    function: read_train_carriage_counts
+    public: true
+    read_only: false
+    timeout: null
+    description: 从站场主界面进入编组浏览页，统计全列已挂载车型并确认回站。
+    parameters: []
+  - name: resonance_pc.replace_train_carriage
+    module: plans.resonance_pc.src.actions.train_formation_pc_actions
+    function: replace_train_carriage
+    public: true
+    read_only: false
+    timeout: null
+    description: 同车型先抵消重叠数量，仅执行剩余装卸，应用后核对编组并返回站场主界面。
+    parameters:
+    - name: unload_type
+      type: Any
+      required: true
+      default: null
+    - name: unload_count
+      type: Any
+      required: true
+      default: null
+    - name: install_type
+      type: Any
+      required: true
+      default: null
+    - name: install_count
+      type: Any
+      required: true
+      default: null
   tasks:
   - id: admit_prisoners_pc/admit_prisoners_pc
     title: Admit Prisoners (PC)
@@ -3597,8 +3684,8 @@ exports:
   - id: auto_cycle_trade_pc/auto_cycle_trade_pc
     title: Exact Auto Trade (PC)
     source: tasks/auto_cycle_trade_pc.yaml
-    description: Plan one exact full-budget route from a frozen market snapshot and
-      execute it once.
+    description: Plan freight segments from a frozen market snapshot and replan after
+      each settled segment.
     role: user_task
     domain: 商贸运输
   - id: bento_consumption_pc/bento_consumption_pc
@@ -3833,12 +3920,25 @@ exports:
       start city.
     role: user_tool
     domain: 商贸运输
+  - id: read_train_carriage_counts_pc/read_train_carriage_counts_pc
+    title: 盘点列车车厢
+    source: tasks/read_train_carriage_counts_pc.yaml
+    description: 从站场主界面进入编组浏览页，按车型统计已挂载的全列车厢（含车长室），确认回站后返回总节数和各车型数量。
+    role: user_tool
+    domain: 商贸运输
   - id: read_visible_prison_products_pc/read_visible_prison_products_pc
     title: 读取当前可见监狱成品
     source: tasks/read_visible_prison_products_pc.yaml
     description: 从头像菜单进入整顿中心仓库，仅识别当前可见成品并返回头像菜单；不滚动、不取货。
     role: internal
     domain: 用户数据
+  - id: replace_train_carriage_pc/replace_train_carriage_pc
+    title: 更换车厢
+    source: tasks/replace_train_carriage_pc.yaml
+    description: 同车型先抵消重叠数量。无需装卸时直接返回，page_state 为 unchanged。有剩余装卸时从站场主界面、列车维护页或编组浏览页开始，保存后核对全列并返回站场主界面，page_state
+      为 city_main。
+    role: internal
+    domain: 商贸运输
   - id: rubbish_recycling_pc/rubbish_recycling_pc
     title: Rubbish Recycling (PC)
     source: tasks/rubbish_recycling_pc.yaml
@@ -3869,7 +3969,7 @@ exports:
   - id: trade_start_preflight_pc/trade_start_preflight_pc
     title: 跑商起始界面检查
     source: tasks/trade_start_preflight_pc.yaml
-    description: 检查客户区尺寸并通过启程按钮确认站场主界面。
+    description: 检查客户区尺寸和站场主界面，开启客运时盘点已挂车厢并确认回站。
     role: internal
     domain: 商贸运输
   - id: use_trailer_service_pc/use_trailer_service_pc
@@ -3887,4 +3987,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-11-30T12:37:02Z'
+  generated_at: '2026-12-01T12:08:03Z'

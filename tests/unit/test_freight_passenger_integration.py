@@ -16,7 +16,7 @@ from packages.resonance_shared.passenger_parameters import (
 from plans.resonance_pc.src.actions import _freight_passenger_session as passenger
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions.passenger_pc_actions import PassengerPcError
-from tests.unit.test_resonance_pc_sparkling_water_trade import Market, harness, routes, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import Market, harness, routes, run_full, segmented_plan
 
 
 @pytest.fixture
@@ -51,6 +51,21 @@ def attached(harness, monkeypatch):
         operations.append("market")
         return {"snapshot_id": "market"}
 
+    def planner(**request):
+        remaining = state.get("freight_route", routes())[state["completed"]:]
+        if not remaining or "passenger_options" not in request:
+            return segmented_plan(remaining)
+        options = request["passenger_options"]
+        plan = passenger.build_passenger_plan(
+            remaining, options, inventory=request["passenger_inventory"],
+            target_remaining=request["passenger_target"], max_flyers=request["passenger_max_flyers"],
+            min_trip_revenue=request["passenger_min_trip_revenue"], revenue_first=True,
+        )
+        first = next((trip for trip in plan["trips"] if trip["from_index"] == 0), None)
+        return segmented_plan(remaining, passenger_trip=first, seat_capacity=options["seat_capacity"],
+                              passenger=plan, expected_passenger_revenue=plan["expected_revenue"],
+                              expected_combined_profit=plan["expected_revenue"])
+
     def recruit(destination, *, known_flyers_before, quote_guard, submission_observer, **kwargs):
         assert kwargs["read_passenger_count"] is False
         assert known_flyers_before == state["passenger_stock"]
@@ -78,6 +93,7 @@ def attached(harness, monkeypatch):
     monkeypatch.setattr(trade, "read_passenger_startup", startup)
     monkeypatch.setattr(trade, "_passenger_ensure_main", main)
     monkeypatch.setattr(trade, "resonance_pc_market_refresh", market)
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
     monkeypatch.setattr(passenger, "_read_flyer_inventory",
                         lambda *args, **kwargs: pytest.fail("Use the balance read at freight startup"))
     monkeypatch.setattr(passenger, "_recruit_passengers_by_flyer", recruit)
@@ -93,39 +109,44 @@ def run_attached(*, passenger_options=None, **overrides):
     return run_full(**args)
 
 
+def assert_route_preserved(actual, planned):
+    """Executed legs also include their visit index and confirmed segment metadata."""
+    assert len(actual) == len(planned)
+    for executed, expected in zip(actual, planned):
+        assert {key: executed[key] for key in expected} == expected
+
+
 def test_joint_plan_uses_live_settings_and_can_choose_a_passenger_only_leg(attached, monkeypatch):
-    operations, _ = attached
+    operations, state = attached
     requests = []
+    price_route = trade.resonance_pc_trade_plan_optimal_route
 
     def planner(**kwargs):
         operations.append("freight_plan")
         requests.append(deepcopy({k: v for k, v in kwargs.items() if k != "resonance_pc_trade_planner"}))
-        if "passenger_options" not in kwargs:
-            return {"status": "ok", "route": routes(), "expected_profit": 12345}
-        route = routes()[:1]
-        batches = passenger.build_passenger_plan(
-            route, kwargs["passenger_options"], inventory=kwargs["passenger_inventory"],
-            target_remaining=kwargs["passenger_target"], max_flyers=kwargs["passenger_max_flyers"],
-            min_trip_revenue=kwargs["passenger_min_trip_revenue"], revenue_first=True)
-        return {"status": "ok", "route": route, "expected_profit": 0, "passenger": batches,
-                "expected_passenger_revenue": batches["expected_revenue"],
-                "expected_combined_profit": batches["expected_revenue"]}
+        if "passenger_options" in kwargs:
+            state["freight_route"] = [dict(routes()[0], buy_products=[], buys=[], buy_product_ids=[],
+                                           expected_profit=0, expected_profit_exact="0")]
+        return price_route(**kwargs)
 
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
     plain = run_attached(auto_passenger=False, auto_trailer=True)
     assert "passenger_startup" not in operations
+    assert all("passenger_options" not in request for request in requests)
     operations.clear()
+    requests.clear()
 
     loaded = run_attached(auto_trailer=True, passenger_options={"max_flyers": 70, "min_trip_revenue": 100})
 
-    assert "passenger_options" not in requests[0]
-    observed = requests[1]["passenger_options"]
+    observed = requests[0]["passenger_options"]
     assert observed["seat_capacity"] == 64 and observed["transport_level"] == 29
     assert observed["scores"] == {key: 1234 for key in SCORE_NAMES}
-    assert requests[1]["passenger_inventory"] == 70
-    assert requests[1]["passenger_target"] == requests[1]["passenger_max_flyers"] == 70
-    assert requests[1]["passenger_min_trip_revenue"] == 100
-    assert len(plain["route"]) == 2 and loaded["route"] == routes()[:1]
+    assert requests[0]["passenger_inventory"] == 70
+    assert requests[0]["passenger_target"] == requests[0]["passenger_max_flyers"] == 70
+    assert requests[0]["passenger_min_trip_revenue"] == 100
+    assert_route_preserved(plain["route"], routes())
+    assert_route_preserved(loaded["route"], state["freight_route"])
+    assert loaded["route"][0]["buy_products"] == []
     assert loaded["expected_profit"] == 0 < loaded["expected_passenger_revenue"] == loaded["expected_combined_profit"]
     assert loaded["success"] is True
     assert loaded["passenger"]["flyers_used"] == 70
@@ -200,7 +221,7 @@ def test_live_settings_feed_the_passenger_model(attached, monkeypatch):
     assert result["passenger_options"] == settings
     assert {key: result["passenger"][key] for key in settings} == settings
     route, options, kwargs = planner_calls[0]
-    assert route == result["route"]
+    assert_route_preserved(result["route"], route)
     assert {key: options[key] for key in ("seat_level", "furniture_bonus_bps", "seat_capacity",
                                           "cleanliness_bps", "transport_level", "recruitment_city_ids")} == {
         "seat_level": 3, "furniture_bonus_bps": 1250, "seat_capacity": 42, "cleanliness_bps": 8750,
@@ -328,7 +349,7 @@ def test_offline_preview_reports_passenger_startup_status(attached, monkeypatch,
     ))
 
     assert result["success"] is True
-    assert result["route"] == routes()
+    assert_route_preserved(result["route"], routes())
     assert result["passenger"] == {
         "enabled": True, "status": "skipped", "stop_reason": reason, **settings,
     }
@@ -338,12 +359,11 @@ def test_offline_preview_reports_passenger_startup_status(attached, monkeypatch,
 
 
 def test_cross_stop_batch_does_not_recruit_or_settle_at_intermediate_stop(attached, monkeypatch):
-    operations, _ = attached
+    operations, state = attached
     route = [dict(routes()[0]),
              {"from_city_id": "11", "from_city": "海角城", "to_city_id": "13", "to_city": "汇流塔",
-              "buy_products": [], "raise_to_cap": False}]
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
-                        lambda **kwargs: {"status": "ok", "route": deepcopy(route)})
+              "buy_products": [], "raise_to_cap": False, "travel_fatigue": 100}]
+    state["freight_route"] = route
 
     trip = {"from_index": 0, "to_index": 2, "from_city_id": "15", "to_city_id": "13",
             "from_city": "岚心城", "to_city": "汇流塔", "expected_flyers_used": 70,
@@ -364,17 +384,17 @@ def test_cross_stop_batch_does_not_recruit_or_settle_at_intermediate_stop(attach
     assert operations.index("passenger_settle") < operations.index("final_sale")
 
 
-def test_initial_inventory_is_read_even_if_start_city_cannot_recruit(attached, monkeypatch):
+def test_initial_inventory_is_read_even_if_start_city_cannot_recruit(attached):
     operations, state = attached
     route = routes()
     route[0].update(from_city_id="17", from_city="塔图站", from_city_key="tatu_station")
     state["city"].update(city_name="塔图站", city_key="tatu_station")
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
-                        lambda **kwargs: {"status": "ok", "route": deepcopy(route)})
+    state["freight_route"] = route
 
     result = run_attached()
 
-    assert result["success"] is True and result["route"] == route
+    assert result["success"] is True
+    assert_route_preserved(result["route"], route)
     assert operations.count("passenger_startup") == 1
     assert operations.index("passenger_startup") < operations.index("travel:0") < operations.index("recruit:岚心城")
     assert operations.index("travel:1") < operations.index("passenger_settle") < operations.index("final_sale")
@@ -390,7 +410,7 @@ def test_saved_recruitment_cities_filter_origins_without_changing_freight(attach
     result = run_attached(passenger_options={"max_flyers": 70, "recruitment_city_ids": cities})
 
     assert result["success"] is True
-    assert result["route"] == routes()
+    assert_route_preserved(result["route"], routes())
     assert result["passenger_options"]["recruitment_city_ids"] == cities
     assert [operation for operation in operations if operation.startswith("recruit:")] == recruitment
     if cities == ["11"]:
@@ -428,13 +448,23 @@ def test_submitted_or_settlement_failure_keeps_destination_and_stops_freight(att
         assert result["execution"]["leg_results"][0]["travel"]["success"] is True
 
 
-def test_insufficient_route_keeps_the_unused_allowance(attached):
+def test_refund_reaches_next_segment_and_insufficient_route_keeps_unused_allowance(attached, monkeypatch):
     _, state = attached
     state["passenger_used"] = 10
+    plan_route = trade.resonance_pc_trade_plan_optimal_route
+    balances = []
+
+    def observe(**request):
+        balances.append((request["passenger_inventory"], request["passenger_max_flyers"]))
+        return plan_route(**request)
+
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", observe)
 
     result = run_attached(passenger_options={"max_flyers": 1000})
 
     assert result["success"] is True
+    assert balances[:2] == [(70, 1000), (60, 990)]
+    assert result["passenger"]["batches"][0]["trip"]["expected_flyers_used"] == 70
     assert result["passenger"]["stop_reason"] in {"route_exhausted", "no_eligible_trips"}
     assert 0 < result["passenger"]["flyers_used"] < result["passenger"]["max_flyers"]
     assert result["passenger"]["remaining_max_flyers"] > 0
@@ -452,7 +482,8 @@ def test_deterministically_skipped_passenger_does_not_open_game_pages(attached, 
 
     result = run_attached(passenger_options=settings)
 
-    assert result["success"] is True and result["route"] == routes()
+    assert result["success"] is True
+    assert_route_preserved(result["route"], routes())
     assert result["passenger"]["status"] == "skipped"
     assert result["passenger"]["stop_reason"] == reason
     assert result["passenger"]["flyers_used"] == 0 and "startup" not in result["passenger"]
@@ -567,6 +598,10 @@ def test_passenger_replanning_events_never_advance_freight_revision(attached):
 
     assert result["success"] is True
     assert [event["state"] for event in events if event["stage"] == "passenger_startup"] == ["started", "completed"]
-    revisions = [event["data"]["route_revision"] for event in events if event["stage"] == "passenger_planning"]
-    assert len(revisions) >= 2 and set(revisions) == {1}
+    revision = 0
+    for event in events:
+        if event["stage"] == "planning" and event["state"] == "completed":
+            revision += 1
+        assert event["data"]["route_revision"] == revision
+    assert revision == 2
     assert [event for event in events if event["stage"] == "passenger_planning"][-1]["data"]["passenger"]["loaded_destination"] is None

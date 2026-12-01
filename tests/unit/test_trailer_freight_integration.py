@@ -4,14 +4,14 @@ from copy import deepcopy
 import inspect
 from pathlib import Path
 
-from jinja2.nativetypes import NativeEnvironment
 import pytest
 import yaml
 
 from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions import _freight_trailer_policy as policy
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import harness, run_full, scripted_planner
+from tests.freight_task_templates import render_run_params
 from tests.unit.test_trailer_freight_policy import skip
 
 
@@ -23,7 +23,9 @@ OPTIONS = {"auto_trailer": True, "trailer_daily_first_n": 3, "trailer_payment": 
 
 def route():
     return [{"from_city_id": a, "to_city_id": b, "from_city": NAMES[a], "to_city": NAMES[b],
-             "buy_products": [], "raise_to_cap": False}
+             "buy_products": ["货物"], "buy_product_ids": ["p"], "buys": [["p", 1]],
+             "expected_profit_exact": "10", "raise_to_cap": False,
+             "travel_fatigue": 10, "expected_fatigue_cost_exact": "10"}
             for a, b in [("15", "11"), ("11", "3"), ("3", "11"), ("11", "15")]]
 
 
@@ -31,7 +33,7 @@ def route():
 def freight(harness, monkeypatch):
     calls = []
     monkeypatch.setattr(trade, "_execute_trade_leg", REAL_LEG)
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", lambda **kwargs: {"status": "ok", "route": route()})
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", scripted_planner(route()))
     monkeypatch.setattr(policy, "_distances", lambda: deepcopy(TABLE))
     def travel(**kwargs):
         calls.append(kwargs)
@@ -46,7 +48,7 @@ def freight(harness, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["free", "fixed"])
 def test_enabled_runtime_marks_longest_x_and_passes_payment_only_to_selected_legs(freight, mode):
-    result = run_full(auto_sparkling_water=False, trade_mode=mode, fixed_route_city_ids=["15", "11", "15"], **OPTIONS)
+    result = run_full(auto_sparkling_water=False, trade_mode=mode, fixed_route_city_ids=["15", "11", "3", "11", "15"], **OPTIONS)
     assert result["success"] and result["status"] == "completed"
     assert [index for index, call in enumerate(freight) if call.get("use_trailer")] == [0, 1, 2]
     assert all(call["trailer_payment"] == "mileage" and call["trailer_daily_first_n"] == 3
@@ -83,6 +85,26 @@ def test_short_early_leg_does_not_query_quota_and_no_replacement_after_exhaustio
     assert [leg["leg_index"] for leg in result["trailer_plan"]["selected_legs"]] == [1, 2]
 
 
+def test_unused_towing_slot_follows_replanned_suffix(freight, harness, monkeypatch):
+    _, state = harness
+    initial = route()
+    # The first replan replaces the two long legs with a short return trip
+    # followed by a single long leg. The first selected leg is now obsolete.
+    revised = [initial[0], initial[3], initial[0], initial[1]]
+    opening = scripted_planner(initial)
+    continuation = scripted_planner(revised)
+
+    def planner(**kwargs):
+        return (opening if state["completed"] == 0 else continuation)(**kwargs)
+
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
+    result = run_full(auto_sparkling_water=False, auto_trailer=True, trailer_daily_first_n=1)
+    assert result["success"]
+    assert [leg["leg_index"] for leg in result["trailer_plan"]["selected_legs"]] == [1]
+    assert [index for index, call in enumerate(freight) if call.get("use_trailer")] == [3]
+    assert [attempt["leg_index"] for attempt in result["execution"]["trailer_service"]["attempts"]] == [3]
+
+
 def test_unconfirmed_towing_stops_later_trade_and_final_sale(freight, monkeypatch):
     def travel(**kwargs):
         freight.append(kwargs)
@@ -106,9 +128,9 @@ def test_disabled_does_not_load_distances_or_add_towing_travel_arguments(freight
 def test_reposition_quota_skip_is_shared_with_remaining_trade_route(freight, harness, monkeypatch):
     _, state = harness
     state["city"] = {"success": True, "city_name": NAMES["11"], "city_key": "cape_city"}
-    prefix = {"from_city_id": "11", "to_city_id": "15", "from_city": NAMES["11"], "to_city": NAMES["15"]}
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", lambda **kwargs:
-                        {"status": "ok", "route": route(), "reposition_route": [prefix]})
+    prefix = {"from_city_id": "11", "to_city_id": "15", "from_city": NAMES["11"], "to_city": NAMES["15"],
+              "travel_fatigue": 10}
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", scripted_planner(route(), reposition_route=[prefix]))
     monkeypatch.setattr(trade, "resonance_pc_go_city_main_direct", lambda **kwargs:
                         {"success": True, "page_state": "city_main"})
     def travel(**kwargs):
@@ -118,7 +140,7 @@ def test_reposition_quota_skip_is_shared_with_remaining_trade_route(freight, har
                 **({"trailer_service": skip()} if kwargs.get("use_trailer") else {})}
     monkeypatch.setattr(trade, "resonance_pc_intercity_depart_and_wait", travel)
     result = run_full(auto_sparkling_water=False, trade_mode="fixed", reposition_to_route=True,
-                      fixed_route_city_ids=["15", "11", "15"], auto_pickup=True, auto_pickup_interval_sec=2.5,
+                      fixed_route_city_ids=["15", "11", "3", "11", "15"], auto_pickup=True, auto_pickup_interval_sec=2.5,
                       **OPTIONS)
     assert result["success"] and len(freight) == 5
     assert [index for index, call in enumerate(freight) if call.get("use_trailer")] == [0]
@@ -144,8 +166,7 @@ def test_task_schemas_and_rendered_action_share_contract():
     task = yaml.safe_load((tasks / "auto_cycle_trade_pc.yaml").read_text("utf-8"))["auto_cycle_trade_pc"]
     ok, inputs = InputValidator(None).validate_inputs_against_meta(task["meta"]["inputs"], OPTIONS)
     assert ok
-    rendered = {key: NativeEnvironment().from_string(value).render(inputs=inputs)
-                for key, value in task["steps"]["run"]["params"].items()}
+    rendered = render_run_params(task, inputs)
     inspect.signature(trade.resonance_pc_auto_cycle_trade_flow).bind(**rendered)
     assert {key: rendered[key] for key in OPTIONS} == OPTIONS
     for bad in (True, 0, -1, "3", 1.5):

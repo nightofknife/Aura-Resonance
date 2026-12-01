@@ -25,10 +25,34 @@ def snapshot(current=1, remaining=6):
 def routes():
     return [
         {"from_city_id": "15", "from_city_key": "lanxin_city", "from_city": "岚心城",
-         "to_city_id": "11", "to_city_key": "cape_city", "to_city": "海角城", "buy_products": [], "raise_to_cap": False},
+         "to_city_id": "11", "to_city_key": "cape_city", "to_city": "海角城", "buy_products": [],
+         "raise_to_cap": False, "travel_fatigue": 100, "expected_fatigue_cost_exact": "100"},
         {"from_city_id": "11", "from_city_key": "cape_city", "from_city": "海角城",
-         "to_city_id": "15", "to_city_key": "lanxin_city", "to_city": "岚心城", "buy_products": [], "raise_to_cap": False},
+         "to_city_id": "15", "to_city_key": "lanxin_city", "to_city": "岚心城", "buy_products": [],
+         "raise_to_cap": False, "travel_fatigue": 100, "expected_fatigue_cost_exact": "100"},
     ]
+
+
+def segmented_plan(route, *, passenger_trip=None, seat_capacity=64, **metadata):
+    """A planner response with one executable freight leg or a complete passenger batch."""
+    if not route:
+        return {"status": "no_plan", "route": []}
+    legs = deepcopy(route)
+    for leg in legs:
+        leg.setdefault("travel_fatigue", 100)
+        leg.setdefault("expected_fatigue_cost_exact", str(leg["travel_fatigue"]))
+    length = passenger_trip["to_index"] if passenger_trip else 1
+    committed = {"kind": "passenger" if passenger_trip else "freight", "leg_count": length,
+                 "route": legs[:length], "formation_id": "current", "seat_capacity": seat_capacity,
+                 "passenger_trip": deepcopy(passenger_trip)}
+    return {"status": "ok", "route": legs, "committed_segment": committed,
+            "provisional_route": legs[length:], **deepcopy(metadata)}
+
+
+def scripted_planner(route, **metadata):
+    def plan(**kwargs):
+        return segmented_plan(route[_ACTIVE_HARNESS["completed"]:], **metadata)
+    return plan
 
 
 class Market:
@@ -56,29 +80,41 @@ def harness(monkeypatch):
              "city": {"success": True, "city_name": "岚心城", "city_key": "lanxin_city"}}
 
     async def init(**kwargs):
-        state.update(completed=0, blocked=False, travel_index=0, route_length=len(kwargs["route"]))
+        state.update(segment_completed=0, blocked=False, segment_legs=kwargs["route"],
+                     segment_start=state["completed"])
         return {"run_key": "route"}
 
     async def update(**kwargs):
         state["blocked"] = kwargs["travel_status"] == "blocked"
         if not state["blocked"]:
             state["completed"] += 1
+            state["segment_completed"] += 1
         return {"status": "blocked" if state["blocked"] else "running"}
 
     async def summary(*args, **kwargs):
-        return {"status": "blocked" if state["blocked"] else "ok", "completed_leg_count": state["completed"]}
+        return {"status": "blocked" if state["blocked"] else "ok", "completed_leg_count": state["segment_completed"],
+                "completed_route": state["segment_legs"][:state["segment_completed"]]}
 
     async def noop(*args, **kwargs):
         return None
 
     def city_trade(**kwargs):
-        index = kwargs["progress_context"]["city_index"]
-        terminal = index == state.get("route_length", 2)
-        operations.append("final_sale" if terminal else f"trade:{index}")
-        if state.get("final_sale_failure") and terminal:
-            return {"success": False, "page_state": "unknown"}
-        state["current_fatigue"] += state["trade_costs"][index] if index < len(state["trade_costs"]) else 0
-        return {"success": True, "page_state": "city_main"}
+        fields = kwargs["progress_context"]
+        index = fields["city_index"]
+        if kwargs.get("perform_sale", True):
+            terminal = index == fields["city_count"] - 1
+            operations.append("final_sale" if terminal else f"trade:{index}")
+            if state.get("final_sale_failure") and terminal:
+                return {"success": False, "page_state": "unknown"}
+            state["current_fatigue"] += state["trade_costs"][index] if index < len(state["trade_costs"]) else 0
+            return {"success": True, "current_city": kwargs["current_city"],
+                    "page_state": "city_main" if kwargs.get("return_to_main", True) else "shop_page",
+                    "sell": {"sold_confirmed": True}}
+        leg = state["segment_legs"][index - state["segment_start"]]
+        ids = leg.get("buy_product_ids", kwargs["buy_products"])
+        return {"success": True, "page_state": "city_main", "current_city": kwargs["current_city"],
+                "buy": {"bought_confirmed": True, "selected_product_ids": list(ids),
+                        "book_result": {"used": kwargs["books_used"]}}}
 
     def travel(**kwargs):
         index = state["travel_index"]
@@ -166,7 +202,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(trade, "resonance_pc_read_city_name_on_city_panel",
                         lambda **kw: pytest.fail("Use the city already confirmed by the opener"))
     monkeypatch.setattr(trade, "resonance_pc_market_refresh", lambda **kw: {"snapshot_id": "market"})
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", lambda **kw: {"status": "ok", "route": routes()})
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", scripted_planner(routes()))
     monkeypatch.setattr(trade, "_execute_city_trade_inside_current_city", city_trade)
     monkeypatch.setattr(trade, "resonance_pc_intercity_depart_and_wait", travel)
     return operations, state
@@ -182,6 +218,7 @@ def run_full(**overrides):
                 bento_start_threshold=700, bento_stop_threshold=200,
                 auto_rubbish_recycling=False, auto_cape_island_investment=False)
     if _ACTIVE_HARNESS is not None:
+        _ACTIVE_HARNESS.update(completed=0, blocked=False, travel_index=0)
         args.update(context=_ACTIVE_HARNESS["context"], engine=_ACTIVE_HARNESS["engine"])
     args.update(overrides)
     return asyncio.run(trade.resonance_pc_auto_cycle_trade_flow(**args))

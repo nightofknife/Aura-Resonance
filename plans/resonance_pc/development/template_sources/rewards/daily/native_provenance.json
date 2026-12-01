@@ -120,7 +120,7 @@
       }
     },
     "city_main": {
-      "file": "templates/rewards/daily/city_main.png",
+      "file": "templates/navigation/global/city_main.png",
       "size": [
         82,
         46
@@ -246,7 +246,7 @@
     },
     "incomplete": {
       "file": "templates/rewards/daily/incomplete.png",
-      "mask": "templates/rewards/daily/incomplete.mask.png",
+      "mask": "templates/rewards/daily/claimable.mask.png",
       "size": [
         93,
         37

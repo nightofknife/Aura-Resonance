@@ -1,0 +1,364 @@
+"""Portable settings shared with the existing desktop console."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+from pathlib import Path
+from typing import Any
+
+from packages.aura_game.executable_locator import validate_executable_path
+from packages.resonance_gui import config_repository as config
+from packages.resonance_gui.hotkeys import validate_hotkeys
+from packages.resonance_gui.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS
+from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
+from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
+from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
+
+
+GAME_NAME = "雷索纳斯"
+GAME_EXECUTABLE = f"{GAME_NAME}.exe"
+WORKFLOW_LABELS = {
+    "startup": "进入主界面", "trade": "货运", "battle": "自动战斗",
+    "rewards": "奖励领取", "close": "关闭游戏",
+}
+GAME_DEFAULTS = {
+    "executable_path": "", "launch_if_not_running": True,
+    "window_timeout_sec": 90, "max_settle_rounds": 300,
+    "graceful_timeout_sec": 10, "force_after_timeout": True, "use_input_bridge": False,
+}
+GAME_INTEGER_RANGES = {
+    "window_timeout_sec": (1, 600), "max_settle_rounds": (1, 3600),
+    "graceful_timeout_sec": (0, 120), "arrival_timeout_seconds": (60, 14400),
+}
+TOOL_KEYS = {
+    "player_data": ("player_data/inputs_json", "player_data/inputs_schema_version"),
+    "affix_refresh": ("affix_refresh/inputs_json",),
+    "eternal_scuffle": ("eternal_scuffle/coins_per_run", "eternal_scuffle/run_count"),
+    "calculation_recording": ("calculation_recording/target_progress",),
+    "deep_dive": ("deep_dive/battle_retry_limit", "deep_dive/count_failed_runs"),
+}
+TOOL_ALIASES = {"player_data_refresh": "player_data", "consciousness_deep_dive": "deep_dive"}
+DEEP_DIVE_POLICIES = {
+    "interval_policy": normalize_interval_policy,
+    "shop_policy": normalize_shop_policy,
+    "event_option_policy": normalize_event_option_policy,
+}
+
+
+def object_value(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label}必须是对象。")
+    return value
+
+
+def bool_setting(value: Any) -> bool:
+    return value.strip().lower() in {"1", "true", "yes", "on"} if isinstance(value, str) else bool(value)
+
+
+def integer(value: Any, low: int, high: int, label: str) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{label}必须是 {low}～{high} 的整数。")
+    return value
+
+
+def csv_ids(value: Any) -> list[str]:
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, list) or any(not isinstance(item, str) for item in items):
+        raise ValueError("任务选择必须为逗号分隔的文本或 ID 列表。")
+    return list(dict.fromkeys(item.strip() for item in items if item.strip()))
+
+
+def workflow_order(value: Any) -> list[str]:
+    order = [task_id for task_id in csv_ids(value) if task_id in WORKFLOW_LABELS]
+    for task_id in WORKFLOW_LABELS:
+        if task_id not in order:
+            index = order.index("close") if task_id == "rewards" and "close" in order else len(order)
+            order.insert(index, task_id)
+    return order
+
+
+class _ReadOnlyMigrations:
+    """Let the repository calculate legacy defaults without persisting them on read."""
+
+    def __init__(self, storage) -> None:
+        self._storage = storage
+        self._pending: dict[str, Any] = {}
+
+    def value(self, key: str, default: Any = None) -> Any:
+        return self._pending[key] if key in self._pending else self._storage.value(key, default)
+
+    def contains(self, key: str) -> bool:
+        return key in self._pending or self._storage.contains(key)
+
+    def setValue(self, key: str, value: Any) -> None:
+        self._pending[key] = value
+
+    def sync(self) -> None:
+        # The migration lives only for this read, including if the INI is absent.
+        return
+
+    def status(self):
+        return self._storage.status()
+
+    def fileName(self) -> str:
+        return self._storage.fileName()
+
+    def remove(self, key: str) -> None:
+        self._pending.pop(key, None)
+
+
+class Settings:
+    def __init__(self, root: Path) -> None:
+        self.repository = config.ResonanceConfigRepository(base_path=root)
+        self.storage = self.repository.settings
+
+    def _read_only(self) -> config.ResonanceConfigRepository:
+        return config.ResonanceConfigRepository(settings=_ReadOnlyMigrations(self.storage))
+
+    @contextmanager
+    def _transaction(self, keys):
+        before = {key: self.storage.value(key) for key in keys}
+        try:
+            yield
+            self.repository.sync_checked()
+        except (ValueError, OSError):
+            for key, previous in before.items():
+                if previous is None:
+                    self.storage.remove(key)
+                else:
+                    self.storage.setValue(key, previous)
+            self.storage.sync()
+            raise
+
+    def _read_int(self, key: str, default: int, low: int, high: int) -> int:
+        try:
+            value = int(self.storage.value(key, default))
+        except (ValueError, TypeError, OverflowError):
+            value = default
+        return min(high, max(low, value))
+
+    def _lifecycle(self) -> dict[str, Any]:
+        values = {}
+        for key, default in GAME_DEFAULTS.items():
+            setting = f"game/{key}"
+            if key in GAME_INTEGER_RANGES:
+                values[key] = self._read_int(setting, default, *GAME_INTEGER_RANGES[key])
+            else:
+                value = self.storage.value(setting, default)
+                values[key] = bool_setting(value) if isinstance(default, bool) else str(value or "")
+        values["close_on_failure"] = bool_setting(self.storage.value("workflow/close_on_failure", False))
+        return values
+
+    def _game(self) -> dict[str, Any]:
+        values = self._lifecycle()
+        values["arrival_timeout_seconds"] = self.repository.load_trade_inputs()["arrival_timeout_seconds"]
+        return values
+
+    def input_bridge_enabled(self) -> bool:
+        return bool_setting(self.storage.value("game/use_input_bridge", False))
+
+    def preferences(self) -> config.GuiPreferences:
+        return self.repository.load_preferences()
+
+    def _workflow(self) -> dict[str, Any]:
+        order = workflow_order(self.storage.value("workflow/task_order", ",".join(WORKFLOW_LABELS)))
+        enabled = csv_ids(self.storage.value("workflow/enabled", "startup,trade,battle,close"))
+        rewards = csv_ids(self.storage.value("workflow/reward_components", ",".join(REWARD_COMPONENT_LABELS)))
+        game = self._lifecycle()
+        return {
+            "task_order": ",".join(order),
+            "enabled": ",".join(task_id for task_id in order if task_id in enabled),
+            "reward_components": ",".join(key for key in REWARD_COMPONENT_LABELS if key in rewards),
+            "close_on_failure": game["close_on_failure"],
+            "inspector_mode": str(self.storage.value("workflow/inspector_mode", "auto")),
+            "workspace_widths": str(self.storage.value("workflow/workspace_widths", "560,360")),
+            "startup": {"executable_path": game["executable_path"] or None,
+                        "launch_if_not_running": game["launch_if_not_running"],
+                        "window_timeout_sec": game["window_timeout_sec"],
+                        "max_settle_rounds": game["max_settle_rounds"], "round_interval_sec": 1.0},
+            "close": {key: game[key] for key in ("graceful_timeout_sec", "force_after_timeout")},
+        }
+
+    def _deep_dive(self) -> dict[str, Any]:
+        result = {
+            "battle_retry_limit": self._read_int("deep_dive/battle_retry_limit", 0, 0, 2_147_483_647),
+            "count_failed_runs": bool_setting(self.storage.value("deep_dive/count_failed_runs", False)),
+        }
+        for key in DEEP_DIVE_POLICIES:
+            raw = self.storage.value(f"deep_dive/{key}_json", "")
+            if raw:
+                try:
+                    result[key] = DEEP_DIVE_POLICIES[key](json.loads(str(raw)))
+                except (ValueError, TypeError):
+                    continue
+        return result
+
+    def _tool(self, task_id: str) -> dict[str, Any]:
+        task_id = TOOL_ALIASES.get(task_id, task_id)
+        if task_id == "calculation_recording":
+            return {"target_progress": self.repository.load_calculation_recording_target()}
+        loaders = {"player_data": self._read_only().load_player_data_inputs,
+                   "affix_refresh": self.repository.load_affix_refresh_inputs,
+                   "eternal_scuffle": self.repository.load_eternal_scuffle_inputs,
+                   "deep_dive": self._deep_dive}
+        if task_id not in loaders:
+            raise ValueError(f"未知工具配置：{task_id}")
+        return loaders[task_id]()
+
+    def get(self, section: str, task_id: str = "") -> dict[str, Any]:
+        if section == "freight_catalog":
+            from packages.resonance_shared.carriage_parameters import CARRIAGE_TYPES
+
+            return {"carriage_types": list(CARRIAGE_TYPES)}
+        if section == "tools":
+            return self._tool(task_id) if task_id else {key: self._tool(key) for key in TOOL_KEYS}
+        if section == "settings":
+            preferences = self.preferences()
+            return {**self._game(), "timeout_sec": preferences.timeout_sec,
+                    "history_limit": preferences.history_limit, "hotkeys": self.repository.load_hotkeys()}
+        loaders = {"trade": self.repository.load_trade_inputs,
+                   "trade_preview": self._read_only().load_trade_preview_inputs,
+                   "battle": self.repository.load_battle_inputs,
+                   "market_proxy": self.repository.load_market_proxy,
+                   "game": self._game, "workflow": self._workflow}
+        if section not in loaders:
+            raise ValueError(f"未知配置区：{section}")
+        return loaders[section]()
+
+    def save(self, section: str, patch: dict[str, Any], task_id: str = "") -> dict[str, Any]:
+        if section == "freight_catalog":
+            raise ValueError("可调度车型目录为只读。")
+        if not patch:
+            return self.get(section, task_id)
+        if section == "workflow":
+            self._save_workflow(patch)
+        elif section in {"game", "settings"}:
+            self._save_game_settings(patch, include_preferences=section == "settings")
+        elif section == "tools":
+            self._save_tools({task_id: patch} if task_id else patch)
+        else:
+            current = self.get(section)
+            if section in {"trade", "trade_preview"} and "book_budget" in patch:
+                budget = patch["book_budget"]
+                current.update(books_enabled=budget is None or budget != 0,
+                               books_unlimited=budget is None)
+                if budget is not None:
+                    current["finite_book_budget"] = budget
+            if section == "battle" and "weekly_plan" not in patch and set(patch) & {"jobs", "days", "structural_types"}:
+                current = {}
+            methods = {"trade": self.repository.save_trade_inputs,
+                       "trade_preview": self.repository.save_trade_preview_inputs,
+                       "battle": self.repository.save_battle_inputs,
+                       "market_proxy": self.repository.save_market_proxy}
+            keys = ("battle/inputs_json",) if section == "battle" else ()
+            with self._transaction(keys):
+                methods[section]({**current, **patch})
+        return self.get(section, task_id)
+
+    def _save_workflow(self, patch: dict[str, Any]) -> None:
+        updates: dict[str, Any] = {}
+        if "task_order" in patch:
+            updates["task_order"] = ",".join(workflow_order(patch["task_order"]))
+        if "enabled" in patch:
+            enabled = csv_ids(patch["enabled"])
+            updates["enabled"] = ",".join(key for key in enabled if key in WORKFLOW_LABELS)
+        if "reward_components" in patch:
+            values = patch["reward_components"]
+            selected = [key for key, checked in values.items() if checked] if isinstance(values, dict) else csv_ids(values)
+            updates["reward_components"] = ",".join(key for key in REWARD_COMPONENT_LABELS if key in selected)
+        for key in ("close_on_failure", "inspector_mode", "workspace_widths"):
+            if key in patch:
+                updates[key] = patch[key]
+        names = {f"workflow/{key}": value for key, value in updates.items()}
+        with self._transaction(names):
+            for key, value in names.items():
+                self.storage.setValue(key, value)
+
+    def _save_game_settings(self, patch: dict[str, Any], *, include_preferences: bool) -> None:
+        updates: dict[str, Any] = {}
+        for key, default in GAME_DEFAULTS.items():
+            if key not in patch:
+                continue
+            value = patch[key]
+            if key == "executable_path":
+                value = str(value or "").strip()
+                if value:
+                    path = validate_executable_path(value, executable_name=GAME_EXECUTABLE)
+                    if path is None:
+                        raise ValueError("请选择有效的雷索纳斯.exe。")
+                    value = str(path)
+            elif key in GAME_INTEGER_RANGES:
+                value = integer(value, *GAME_INTEGER_RANGES[key], key)
+            elif isinstance(default, bool) and type(value) is not bool:
+                raise ValueError(f"{key}必须为布尔值。")
+            updates[f"game/{key}"] = value
+        if "close_on_failure" in patch:
+            if type(patch["close_on_failure"]) is not bool:
+                raise ValueError("失败后关闭游戏必须为布尔值。")
+            updates["workflow/close_on_failure"] = patch["close_on_failure"]
+        trade = None
+        if "arrival_timeout_seconds" in patch:
+            trade = self.repository.load_trade_inputs()
+            trade["arrival_timeout_seconds"] = integer(
+                patch["arrival_timeout_seconds"], *GAME_INTEGER_RANGES["arrival_timeout_seconds"], "到站超时")
+        hotkeys = None
+        if include_preferences and "hotkeys" in patch:
+            pair = {**self.repository.load_hotkeys(), **object_value(patch["hotkeys"], "快捷键")}
+            if any(not isinstance(pair[key], str) for key in ("start", "stop")):
+                raise ValueError("快捷键必须为文本。")
+            hotkeys = validate_hotkeys(pair["start"], pair["stop"])
+        if include_preferences:
+            if "timeout_sec" in patch:
+                value = patch["timeout_sec"]
+                if type(value) not in (float, int) or not 0 <= value < float("inf"):
+                    raise ValueError("任务超时必须为有限的非负数字。")
+                updates["runner/timeout_sec"] = float(value)
+            if "history_limit" in patch:
+                updates["history/limit"] = integer(patch["history_limit"], 1, 2_147_483_647, "历史条数")
+        keys = list(updates)
+        if trade is not None:
+            keys.extend((config.TRADE_INPUTS_KEY, "trade/city_defaults_version"))
+        if hotkeys is not None:
+            keys.append("execution/hotkeys_json")
+        with self._transaction(keys):
+            for key, value in updates.items():
+                self.storage.setValue(key, value)
+            if trade is not None:
+                self.repository.save_trade_inputs(trade)
+            if hotkeys is not None:
+                self.repository.save_hotkeys(*hotkeys)
+
+    def _save_tools(self, patch: dict[str, Any]) -> None:
+        changes = {}
+        for key, value in patch.items():
+            canonical = TOOL_ALIASES.get(key, key)
+            changes[canonical] = {**self._tool(canonical), **object_value(value, key)}
+        keys = [key for task_id in changes for key in TOOL_KEYS[task_id]]
+        if "deep_dive" in changes:
+            keys.extend(f"deep_dive/{key}_json" for key in DEEP_DIVE_POLICIES)
+        with self._transaction(keys):
+            for task_id, value in changes.items():
+                self._save_tool(task_id, value)
+
+    def _save_tool(self, task_id: str, value: dict[str, Any]) -> None:
+        if task_id == "calculation_recording":
+            target = value["target_progress"]
+            if type(target) is not int or target not in CALCULATION_RECORDING_TARGETS:
+                raise ValueError("虚演刻录目标进度必须为 20、40、60、80 或 100。")
+            self.repository.save_calculation_recording_target(target)
+        elif task_id == "deep_dive":
+            retries = integer(value["battle_retry_limit"], 0, 2_147_483_647, "每场最多重打次数")
+            count_failed = value["count_failed_runs"]
+            if type(count_failed) is not bool:
+                raise ValueError("失败局是否记录必须为布尔值。")
+            self.storage.setValue("deep_dive/battle_retry_limit", retries)
+            self.storage.setValue("deep_dive/count_failed_runs", count_failed)
+            for key, normalize in DEEP_DIVE_POLICIES.items():
+                if key in value and value[key] is not None:
+                    self.storage.setValue(f"deep_dive/{key}_json", json.dumps(normalize(value[key]), ensure_ascii=False))
+        else:
+            methods = {"player_data": self.repository.save_player_data_inputs,
+                       "affix_refresh": self.repository.save_affix_refresh_inputs,
+                       "eternal_scuffle": self.repository.save_eternal_scuffle_inputs}
+            methods[task_id](value)

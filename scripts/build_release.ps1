@@ -8,7 +8,8 @@ param(
     [switch]$IncludeGui,
     [switch]$CreateNvidiaOverlay,
     [switch]$SkipBuild,
-    [switch]$SkipAssemble
+    [switch]$SkipAssemble,
+    [string]$Dotnet
 )
 
 $ErrorActionPreference = "Stop"
@@ -363,6 +364,76 @@ function Build-GuiRootLauncher {
     }
 }
 
+function Build-WpfFrontend {
+    param(
+        [string]$RepositoryRoot,
+        [string]$DistPath,
+        [string]$WorkPath,
+        [string]$Dotnet
+    )
+
+    $project = Join-Path $RepositoryRoot 'desktop/Aura.Wpf/Aura.Wpf.csproj'
+    Assert-PathExists -PathValue $project -Label 'WPF project'
+    if ($Dotnet) {
+        $candidates = @([IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Dotnet), $RepositoryRoot))
+    } else {
+        $pathSdk = Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $candidates = @((Join-Path $RepositoryRoot '.runtime-tools/dotnet-wpf/dotnet.exe'), $pathSdk.Source)
+    }
+    $selectedSdk = $null
+    foreach ($candidate in $candidates) {
+        if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        $sdks = & $candidate --list-sdks
+        if ($LASTEXITCODE -eq 0 -and ($sdks -match '^10\.')) {
+            $selectedSdk = $candidate
+            break
+        }
+    }
+    if (-not $selectedSdk) {
+        throw 'A .NET 10 SDK is required for the CPU GUI package. Install it on PATH, use .runtime-tools/dotnet-wpf, or pass -Dotnet.'
+    }
+
+    # Publish into a clean directory so removed runtime files cannot return in an incremental update.
+    $distRoot = [IO.Path]::GetFullPath($DistPath)
+    $repoPrefix = [IO.Path]::GetFullPath($RepositoryRoot).TrimEnd('\') + '\'
+    if (-not $distRoot.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "WPF publish directory must stay inside the repository: $distRoot"
+    }
+    if (Test-Path -LiteralPath $distRoot) {
+        $resolvedDistRoot = (Resolve-Path -LiteralPath $distRoot).Path
+        if (-not $resolvedDistRoot.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "WPF publish directory must stay inside the repository: $resolvedDistRoot"
+        }
+        Remove-Item -LiteralPath $distRoot -Recurse -Force
+    }
+
+    Write-Host 'Publishing the self-contained win-x64 WPF frontend ...'
+    & $selectedSdk publish $project --configuration Release --runtime win-x64 --self-contained `
+        --disable-build-servers --artifacts-path $WorkPath --output $distRoot `
+        -p:PublishSingleFile=false -p:DebugType=None
+    if ($LASTEXITCODE -ne 0) {
+        throw "WPF publish failed with exit code $LASTEXITCODE. Restore the win-x64 runtime packs from NuGet or a local package cache."
+    }
+}
+
+function Write-UpdateMirrorResources {
+    param(
+        [string]$EndpointFile,
+        [string]$CaFile
+    )
+
+    if ([string]::IsNullOrWhiteSpace($env:AURA_UPDATE_VPS_URL)) {
+        return
+    }
+    $endpointBytes = [System.Text.Encoding]::UTF8.GetBytes($env:AURA_UPDATE_VPS_URL.Trim())
+    [System.IO.File]::WriteAllText($EndpointFile, [Convert]::ToBase64String($endpointBytes))
+    $EndpointFile
+    if (-not [string]::IsNullOrWhiteSpace($env:AURA_UPDATE_VPS_CA_PEM)) {
+        [System.IO.File]::WriteAllText($CaFile, $env:AURA_UPDATE_VPS_CA_PEM.Trim() + "`n")
+        $CaFile
+    }
+}
+
 function Build-PortableUpdater {
     param(
         [string]$PythonPath,
@@ -386,6 +457,8 @@ function Build-PortableUpdater {
         '--hidden-import', 'packages.aura_core.observability.logging.coordinator',
         '--hidden-import', 'packages.aura_core.observability.logging.transport',
         '--hidden-import', 'packages.aura_core.observability.logging.stream_capture',
+        '--hidden-import', 'updater.delta_files',
+        '--hidden-import', 'updater.desktop_update',
         '--exclude-module', 'PySide6',
         '--exclude-module', 'shiboken6',
         '--icon', $IconPath,
@@ -397,14 +470,8 @@ function Build-PortableUpdater {
     $endpointFile = Join-Path $WorkPath 'aura-update-endpoint.dat'
     $mirrorCaFile = Join-Path $WorkPath 'aura-update-ca.pem'
     try {
-        if (-not [string]::IsNullOrWhiteSpace($env:AURA_UPDATE_VPS_URL)) {
-            $endpointBytes = [System.Text.Encoding]::UTF8.GetBytes($env:AURA_UPDATE_VPS_URL.Trim())
-            [System.IO.File]::WriteAllText($endpointFile, [Convert]::ToBase64String($endpointBytes))
-            $pyInstallerArgs += @('--add-data', "$endpointFile;.")
-            if (-not [string]::IsNullOrWhiteSpace($env:AURA_UPDATE_VPS_CA_PEM)) {
-                [System.IO.File]::WriteAllText($mirrorCaFile, $env:AURA_UPDATE_VPS_CA_PEM.Trim() + "`n")
-                $pyInstallerArgs += @('--add-data', "$mirrorCaFile;.")
-            }
+        foreach ($resource in (Write-UpdateMirrorResources -EndpointFile $endpointFile -CaFile $mirrorCaFile)) {
+            $pyInstallerArgs += @('--add-data', "$resource;.")
         }
         & $PythonPath -m PyInstaller @pyInstallerArgs $UpdaterSource
         if ($LASTEXITCODE -ne 0) {
@@ -530,9 +597,13 @@ $LauncherDistPath = Join-Path $RuntimeRootPath "launcher-dist"
 $LauncherWorkPath = Join-Path $RuntimeRootPath "build\\launcher"
 $UpdaterDistPath = Join-Path $RuntimeRootPath "updater-dist"
 $UpdaterWorkPath = Join-Path $RuntimeRootPath "build\\updater"
+$WpfDistPath = Join-Path $RuntimeRootPath "wpf-dist"
+$WpfWorkPath = Join-Path $RuntimeRootPath "build\\wpf"
 $ReleaseRoot = Join-Path $RuntimeRootPath "release\\$ReleaseName"
 $BuiltRuntimeDir = Join-Path $DistPath "aura"
 $BuiltGuiRuntimeExe = Join-Path $BuiltRuntimeDir "AuraResonanceRuntime.exe"
+$BuiltDesktopHostExe = Join-Path $BuiltRuntimeDir "AuraDesktopHost.exe"
+$BuiltWpfExe = Join-Path $WpfDistPath "Aura.Wpf.exe"
 $BuiltGuiLauncherExe = Join-Path $LauncherDistPath "AuraResonanceGui.exe"
 $BuiltUpdaterExe = Join-Path $UpdaterDistPath $UpdaterExecutableName
 $ReleaseRuntimeDir = Join-Path $ReleaseRoot "runtime"
@@ -573,6 +644,7 @@ Assert-PathExists -PathValue $PayloadPruner -Label "Release payload pruner"
 $env:PYTHONNOUSERSITE = "1"
 $env:AURA_PKG_INCLUDE_NVIDIA = "0"
 $env:AURA_PKG_INCLUDE_GUI = if ($IncludeGui) { "1" } else { "0" }
+$includeWpf = $IncludeGui -and ($OnnxRuntimeProfile -eq 'cpu')
 
 $isOverlayOnly = $CreateNvidiaOverlay -and $SkipBuild -and $SkipAssemble
 if ((-not $SkipBuild) -or $CreateNvidiaOverlay) {
@@ -609,8 +681,16 @@ if (-not $SkipBuild) {
     New-Item -ItemType Directory -Force -Path $WorkPath | Out-Null
 
     $marketMirrorFile = Join-Path $WorkPath "aura-market-mirror.json"
+    $endpointFile = Join-Path $WorkPath 'aura-update-endpoint.dat'
+    $mirrorCaFile = Join-Path $WorkPath 'aura-update-ca.pem'
+    $previousUpdateResources = $env:AURA_PKG_UPDATE_MIRROR_RESOURCES
+    $previousDesktopHost = $env:AURA_PKG_INCLUDE_DESKTOP_HOST
     try {
+        $env:AURA_PKG_INCLUDE_DESKTOP_HOST = if ($includeWpf) { '1' } else { '0' }
         Remove-Item Env:AURA_PKG_MARKET_MIRROR_FILE -ErrorAction SilentlyContinue
+        $env:AURA_PKG_UPDATE_MIRROR_RESOURCES = if ($IncludeGui) {
+            (Write-UpdateMirrorResources -EndpointFile $endpointFile -CaFile $mirrorCaFile) -join [System.IO.Path]::PathSeparator
+        }
         if (-not [string]::IsNullOrWhiteSpace($env:AURA_UPDATE_VPS_URL) -and
             -not [string]::IsNullOrWhiteSpace($env:AURA_UPDATE_VPS_CA_PEM)) {
             $marketMirrorConfig = @{
@@ -632,10 +712,20 @@ if (-not $SkipBuild) {
             throw "PyInstaller build failed with exit code $LASTEXITCODE."
         }
     } finally {
+        $env:AURA_PKG_INCLUDE_DESKTOP_HOST = $previousDesktopHost
+        $env:AURA_PKG_UPDATE_MIRROR_RESOURCES = $previousUpdateResources
         Remove-Item Env:AURA_PKG_MARKET_MIRROR_FILE -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $marketMirrorFile) {
-            Remove-Item -LiteralPath $marketMirrorFile -Force
+        foreach ($resource in @($marketMirrorFile, $endpointFile, $mirrorCaFile)) {
+            if (Test-Path -LiteralPath $resource) {
+                Remove-Item -LiteralPath $resource -Force
+            }
         }
+    }
+
+    if ($includeWpf) {
+        Assert-PathExists -PathValue $BuiltDesktopHostExe -Label 'Built Aura Desktop Host executable'
+        Build-WpfFrontend -RepositoryRoot $RepoRoot -DistPath $WpfDistPath -WorkPath $WpfWorkPath -Dotnet $Dotnet
+        Assert-PathExists -PathValue $BuiltWpfExe -Label 'Built WPF frontend executable'
     }
 
     if ($IncludeGui) {
@@ -660,6 +750,9 @@ if (-not $SkipBuild) {
     }
 
     $builtExecutables = @((Join-Path $BuiltRuntimeDir "aura.exe"))
+    if ($includeWpf) {
+        $builtExecutables += $BuiltDesktopHostExe
+    }
     if ($IncludeGui) {
         $builtExecutables += @($BuiltGuiRuntimeExe, $BuiltGuiLauncherExe, $BuiltUpdaterExe)
     }
@@ -684,6 +777,10 @@ if (-not $SkipBuild) {
 
 if (-not $SkipAssemble) {
     Assert-PathExists -PathValue $BuiltRuntimeDir -Label "Built runtime directory"
+    if ($includeWpf) {
+        Assert-PathExists -PathValue $BuiltDesktopHostExe -Label 'Built Aura Desktop Host executable'
+        Assert-PathExists -PathValue $BuiltWpfExe -Label 'Built WPF frontend executable'
+    }
     if ($IncludeGui) {
         Assert-PathExists -PathValue $BuiltGuiRuntimeExe -Label "Built Resonance GUI runtime executable"
         Assert-PathExists -PathValue $BuiltGuiLauncherExe -Label "Built AuraResonanceGui root launcher executable"
@@ -700,6 +797,9 @@ if (-not $SkipAssemble) {
 
     Write-Host "Assembling release root ..."
     Invoke-RobocopySafe -Source $BuiltRuntimeDir -Destination $ReleaseRuntimeDir
+    if ($includeWpf) {
+        Invoke-RobocopySafe -Source $WpfDistPath -Destination (Join-Path $ReleaseRuntimeDir 'wpf')
+    }
     & $VenvPythonPath $PayloadPruner --runtime-dir $ReleaseRuntimeDir
     if ($LASTEXITCODE -ne 0) {
         throw "Release runtime payload pruning failed."

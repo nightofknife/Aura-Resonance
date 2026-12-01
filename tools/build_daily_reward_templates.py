@@ -10,7 +10,6 @@ import hashlib
 import io
 import json
 import sys
-from shutil import copyfile
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -23,6 +22,7 @@ NATIVE = PLAN / "templates/rewards/daily"
 CATALOG = PLAN / "data/meta/daily_reward_templates_pc.json"
 DATA = None
 from _trade_investment_native import load_bundle
+from _template_png import save_unique_png
 
 _logical_sprite_image = None
 Image = ImageChops = ImageDraw = ImageFont = None
@@ -169,7 +169,7 @@ def text_layer(tree, box):
     d.text(((box[0]-w)/2-bounds[0], (box[1]-h)/2-bounds[1]), text, font=font, fill=rgba(tree["m_Color"]))
     return im, {"text": text, "rasterizer": "Pillow/FreeType; not Unity dynamic atlas", **info}
 
-def save(key, im, provenance, note=""):
+def save(key, im, provenance, note="", *, shared_masks=None):
     im = im.resize((max(1, round(im.width*SCALE)), max(1, round(im.height*SCALE))), Image.Resampling.LANCZOS)
     # OpenCV interprets nonzero uint8 mask pixels as fully participating.
     # Low-alpha shadow pixels therefore need explicit exclusion, rather than
@@ -177,9 +177,11 @@ def save(key, im, provenance, note=""):
     im.save(NATIVE / (key + ".png"))
     alpha = im.getchannel("A")
     mask = alpha.point(lambda value: 255 if value >= 224 else 0) if key in OPAQUE_CORE_MASKS else alpha
-    mask.save(NATIVE / (key + ".mask.png"))
-    ITEMS[key] = {"file": f"templates/rewards/daily/{key}.png", "mask": f"templates/rewards/daily/{key}.mask.png", "size": list(im.size), "sha256": sha(NATIVE/(key+".png")), "source": provenance, "note": note, "status": "native_generated_not_live_validated"}
-    ITEMS[key]["mask_sha256"] = sha(NATIVE / (key + ".mask.png"))
+    mask_path, mask_digest = save_unique_png(mask, NATIVE / (key + ".mask.png"),
+                                              shared_masks if shared_masks is not None else {})
+    ITEMS[key] = {"file": f"templates/rewards/daily/{key}.png", "mask": mask_path.relative_to(PLAN).as_posix(),
+                  "size": list(im.size), "sha256": sha(NATIVE/(key+".png")), "source": provenance, "note": note,
+                  "status": "native_generated_not_live_validated", "mask_sha256": mask_digest}
     ITEMS[key]["mask_policy"] = {"kind": "binary_opaque_core", "alpha_floor": 224} if key in OPAQUE_CORE_MASKS else {"kind": "source_alpha"}
 
 def main():
@@ -235,11 +237,10 @@ def main():
     }
     # Reuse the established runtime image without claiming it was regenerated
     # from the installed native assets by this producer.
-    runtime_home = ROOT / "plans/resonance_pc/templates/navigation/global/city_main.png"
-    copyfile(runtime_home, NATIVE / "city_main.png")
+    runtime_home = PLAN / "templates/navigation/global/city_main.png"
     with Image.open(runtime_home) as existing:
         home_size = list(existing.size)
-    ITEMS["city_main"] = {"file": "templates/rewards/daily/city_main.png", "size": home_size,
+    ITEMS["city_main"] = {"file": runtime_home.relative_to(PLAN).as_posix(), "size": home_size,
         "sha256": sha(runtime_home), "source": [{"runtime_file": runtime_home.relative_to(ROOT).as_posix(), "sha256": sha(runtime_home)}],
         "note": "Exact reuse of an existing runtime template; not newly generated native pixels.",
         "status": "existing_template_reused_without_new_matching_or_live_validation"}
@@ -248,6 +249,7 @@ def main():
         im, info = stage.image(gift+node)
         save(key, im, [info], "Complete native circular state button including gift, color and border; dynamic point label excluded.")
     base = "/StageQuest/Group_Daily/ScrollGrid_Quest/Viewport/Grid/Group_Item_000/"
+    footer_masks = {}
     for key, branch in (("claimable", "Group_On/Img_Bg"), ("incomplete", "Group_Off/Img_Bg")):
         p=base+branch
         im, info = stage.image(p)
@@ -256,7 +258,8 @@ def main():
         im.alpha_composite(icon, (round(112-icon.width/2), round(540.5-icon.height/2)))
         txt, ti = text_layer(stage.text(p+"/Txt_T"), (78,30))
         im.alpha_composite(txt, (140,526))
-        save(key, im.crop((85,513,225,569)), [info,ii,{"prefab":stage.rel,"node":p+"/Txt_T",**ti}], "Native card footer center: state icon and text. Text rasterization differs from Unity; native background texture retained.")
+        save(key, im.crop((85,513,225,569)), [info,ii,{"prefab":stage.rel,"node":p+"/Txt_T",**ti}], "Native card footer center: state icon and text. Text rasterization differs from Unity; native background texture retained.",
+             shared_masks=footer_masks)
     p=base+"Group_Off/Btn_Jump"
     im, info=stage.image(p)
     icon, ii=stage.image(p+"/Img_Icon")

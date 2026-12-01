@@ -38,20 +38,22 @@ YAML 以 `safe_to_continue=true` 串联后续车间，依赖节点允许 `succes
 
 原生合成的导航卡片是状态样例，不能代表当前账号的实际开放状态。既有导航素材与操作的复用也不意味着新增车间、开放识别和领取流程已经实机验收。
 
-收菜独占运行模板按以下层级保存，catalog 中的业务身份及识别参数不随目录变化：
+收菜的运行图片位于以下目录。`data/meta/product_collection_templates_pc.json` 记录各裁片的业务身份与匹配参数。
 
 ```text
 templates/workshop/collection/
 ├── navigation/
-│   ├── cards/       # 六个车间的状态卡片及身份裁片，54 张
-│   ├── controls/    # 导航入口、标题和选中框，4 张
+│   ├── cards/       # 六个车间三种状态的身份裁片及内部裁片，36 张
+│   ├── controls/    # 导航入口文字、弹窗标题和选中框，3 张
 │   └── digits/      # 白色与灰色编号，12 张
 ├── room/            # 1、2 号标题及编辑标记，3 张
 ├── capacity/        # 仓满提示与确认、取消，3 张
-└── controls/        # 领取、完成展示、返回与锁定提示等，11 张
+└── controls/        # 领取、完成展示、返回与锁定提示等，10 张
 ```
 
-3～6 号进入后的页面标题继续共享 `templates/navigation/rooms/destination/physical_workshop_{3,4,5,6}.png`，不在收菜目录恢复副本。主仓库及相邻 devtools 尚未找到完整收菜生成器，历史来源目录也已不存在；恢复生产工具时，应直接采用 `data/meta/product_collection_templates_pc.json` 中条目及变体的 `image` 输出路径，保留来源记录和共享关系。本次只迁移现有图片及引用，没有重新生成素材。
+识别导航卡时，程序从身份裁片定位车间，再用白色或灰色编号核对房号。锁定状态还需命中 `locked_hint`。18 张完整状态卡和整张导航按钮归档在开发素材目录，清单保留各图的 SHA-256、原生节点、布局及合成来源。`image` 路径相对于清单所在目录。[开发素材清单](../../plans/resonance_pc/development/template_sources/workshop/collection/manifest.json)
+
+3～6 号进入后的页面标题共享 `templates/navigation/rooms/destination/physical_workshop_{3,4,5,6}.png`。完整的收菜生成器和历史来源目录仍待找回。恢复生成工具时，运行图片应按正式清单中各条目及变体的 `image` 输出，完整导航参考图按开发素材清单输出。
 
 3～6号车间的地图节点由当前游戏总览 Prefab 中同父 RectTransform 的相对偏移及既有2号车间锚点推导，已标注为原生布局提示，未冒称实测坐标。定位继续优先使用原有实测锚点，只有当前截图中目标标题实际命中并进入安全点击区后才点击。
 

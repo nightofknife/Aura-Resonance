@@ -40,7 +40,8 @@ ADDED = {"affix_refresh_pc", "affix_refresh_read_pc", "withdraw_product_warehous
          "collect_and_withdraw_products_pc", "read_visible_prison_products_pc",
          "trade_start_preflight_pc", "collect_daily_mission_rewards_pc", "collect_battle_pass_rewards_pc",
          "collect_rewards_pc", "consciousness_deep_dive_read_board_pc", "calculation_recording_pc",
-         "open_from_station_main_pc", "enter_city_shop_pc"}
+         "open_from_station_main_pc", "enter_city_shop_pc",
+         "read_train_carriage_counts_pc", "replace_train_carriage_pc"}
 
 
 def definitions():
@@ -72,12 +73,12 @@ def test_all_source_definitions_accounted_without_retired_aliases():
     assert archived == {task: {task} for task in ARCHIVED.values()}
     assert archived.keys().isdisjoint(current)
     assert set(current) == (original - REMOVED.keys() - RETIRED - ARCHIVED.keys()) | ADDED
-    assert len(current) == 64
+    assert len(current) == 66
     assert all(replacement in current for replacement in REMOVED.values())
     assert all(spec["meta"]["domain"] for spec in current.values())
     assert Counter(task_role(spec["meta"]) for spec in current.values()) == {
-        "lifecycle": 2, "orchestration": 1, "user_task": 17, "user_tool": 3,
-        "developer": 3, "internal": 38,
+        "lifecycle": 2, "orchestration": 1, "user_task": 17, "user_tool": 4,
+        "developer": 3, "internal": 39,
     }
 
 
@@ -109,14 +110,20 @@ def test_all_nested_task_references_resolve_and_runtime_never_depends_on_develop
 
 
 def test_user_discovery_uses_roles_and_keeps_internal_tasks_resolvable():
+    tasks = definitions()
     rows = [{"plan_name": "resonance_pc", "full_task_id": key, "task_ref": key, "meta": spec["meta"]}
-            for key, spec in definitions().items()]
+            for key, spec in tasks.items()]
     selected = select_tasks(rows)
-    assert len(selected) == 23
+    assert len(selected) == 24
+    selected_refs = {row["task_ref"] for row in selected}
+    assert "read_train_carriage_counts_pc" in selected_refs
+    assert task_role(tasks["read_train_carriage_counts_pc"]["meta"]) == "user_tool"
+    assert "replace_train_carriage_pc" not in selected_refs
+    assert task_role(tasks["replace_train_carriage_pc"]["meta"]) == "internal"
     assert all(task_role(row["meta"]) in PUBLIC_TASK_ROLES for row in selected)
     assert {row["task_ref"] for row in select_tasks(rows, roles=("developer",))} == {
-        key for key, spec in definitions().items() if spec["meta"]["role"] == "developer"}
-    assert not is_user_entry(definitions()["player_data_get_latest"]["meta"])
+        key for key, spec in tasks.items() if spec["meta"]["role"] == "developer"}
+    assert not is_user_entry(tasks["player_data_get_latest"]["meta"])
 
 
 def test_warehouse_withdrawal_public_inputs_and_results_are_explicit():

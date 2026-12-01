@@ -40,6 +40,6 @@ python -B tools/build_battle_pass_templates.py `
 
 `--pythonlibs` 可省略。工具复用每日模板工具的原生资源读取接口，但不调用每日生成入口，
 也不修改每日资源。通行证 renderer 与配方已进入正式目录，不依赖 `.analysis_tmp`。
-奖励图标从每日正式标题资源裁出，主页锚点直接复制每日正式资源。
+奖励图标从每日正式标题资源裁出。主页锚点直接引用 `templates/navigation/global/city_main.png`，四个页签状态共用相同的矩形遮罩。
 生成命令不会截图、匹配或控制游戏。
 原生资源或共享每日资源更新后需重新审阅，不能沿用旧校准结果。

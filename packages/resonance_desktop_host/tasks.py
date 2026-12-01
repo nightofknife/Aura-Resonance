@@ -1,0 +1,298 @@
+"""Execution requests and result presentation for the existing Qt desktop flows."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from math import isfinite
+from typing import Any
+
+from packages.aura_game.executable_locator import validate_executable_path
+from packages.resonance_gui import logic
+from packages.resonance_gui.affix_catalog import decimal_value, eligible_affixes, normalize_affix_inputs
+from packages.resonance_gui.battle_plan import normalize_battle_editor_inputs
+from packages.resonance_gui.config_repository import (
+    PC_TRADE_CITY_OPTIONS, TRADE_PREVIEW_REQUEST_KEYS, normalize_prison_product_goods,
+)
+from packages.resonance_gui.run_failure import present_run_failure
+from packages.resonance_shared.freight_parameters import validate_freight_recovery_thresholds
+
+from .settings import (
+    GAME_EXECUTABLE, GAME_INTEGER_RANGES, WORKFLOW_LABELS, Settings, csv_ids, integer, object_value,
+)
+
+
+@dataclass
+class RunRequest:
+    task_ref: str
+    label: str
+    inputs: dict[str, Any] = field(default_factory=dict)
+    timeout_sec: float = 0.0
+    kind: str = "workflow_task"
+    step: str = ""
+    parent: str = ""
+    task_id: str = ""
+    mode: str = ""
+
+
+@dataclass(frozen=True)
+class Tool:
+    task_id: str
+    mode: str
+    task_ref: str
+    label: str
+    use_generic_timeout: bool = False
+    result_key: str = ""
+
+
+TOOLS = (
+    Tool("player_data_refresh", "refresh", logic.PC_PLAYER_DATA_REFRESH_TASK_REF, "刷新用户数据", True, "player_data"),
+    Tool("player_data_refresh", "cache", logic.PC_PLAYER_DATA_LATEST_TASK_REF, "读取用户数据缓存", True, "player_data"),
+    Tool("trade_preview", "preview", logic.PC_TRADE_PREVIEW_TASK_REF, "计算跑商方案"),
+    Tool("read_train_carriage_counts", "read", "tasks:read_train_carriage_counts_pc.yaml:read_train_carriage_counts_pc",
+         "盘点列车车厢", True),
+    Tool("team_recommendation", "run", logic.PC_TEAM_RECOMMENDATION_TASK_REF, "配队推荐", True, "team_recommendations"),
+    Tool("consciousness_deep_dive", "loop", logic.PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF, "识海深潜循环", result_key="deep_dive_loop"),
+    Tool("consciousness_deep_dive", "planned_run", logic.PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF,
+         "识海深潜关卡内自动运行", result_key="deep_dive_planned_run"),
+    Tool("consciousness_deep_dive", "scan", logic.PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF,
+         "识海深潜布局扫描", result_key="deep_dive_scan"),
+    Tool("consciousness_deep_dive", "plan", logic.PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF,
+         "识海深潜移动规划", result_key="deep_dive_plan"),
+    Tool("calculation_recording", "run", logic.PC_CALCULATION_RECORDING_TASK_REF, "虚演刻录", result_key="calculation_recording"),
+    Tool("eternal_scuffle", "run", logic.PC_ETERNAL_SCUFFLE_TASK_REF, "无垠乱斗", True, "eternal_scuffle"),
+    Tool("affix_refresh", "run", logic.PC_AFFIX_REFRESH_TASK_REF, "刷新词缀", result_key="affix_refresh"),
+    Tool("affix_refresh", "read", logic.PC_AFFIX_REFRESH_READ_TASK_REF, "读取词缀替换界面", result_key="affix_refresh"),
+    Tool("daily_rewards", "daily_mission", logic.PC_DAILY_MISSION_REWARDS_TASK_REF, "每日任务奖励"),
+    Tool("daily_rewards", "battle_pass", logic.PC_BATTLE_PASS_REWARDS_TASK_REF, "通行证奖励"),
+)
+TOOLS_BY_REF = {tool.task_ref: tool for tool in TOOLS}
+TOOLS_BY_MODE = {(tool.task_id, tool.mode): tool for tool in TOOLS}
+DEFAULT_TOOLS = {}
+for _tool in TOOLS:
+    DEFAULT_TOOLS.setdefault(_tool.task_id, _tool)
+
+
+def nonnegative_timeout(value: Any) -> float:
+    if type(value) not in (int, float) or not 0 <= value or not isfinite(value):
+        raise ValueError("任务超时必须是有限的非负数字。")
+    return float(value)
+
+
+def _with_saved(settings: Settings, key: str, patch: dict[str, Any], task_id: str = "") -> dict[str, Any]:
+    return {**settings.get(key, task_id), **patch}
+
+
+def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+    section = "trade_preview" if preview else "trade"
+    # A collected task snapshot omits inactive fields on purpose. Only load the
+    # saved form when the caller sends defaults or a partial set of overrides.
+    full_snapshot = {"trade_mode", "fatigue_budget", "cargo_capacity", "book_budget"} <= supplied.keys()
+    values = dict(supplied) if full_snapshot else _with_saved(settings, section, supplied)
+    market = settings.get("market_proxy")
+    values.update({key: supplied.get(key, default) for key, default in market.items()})
+    mode = values["trade_mode"]
+    if mode == "fixed":
+        cities = values["fixed_route_city_ids"]
+        if not isinstance(cities, list) or len(cities) < 2:
+            raise ValueError("固定线路至少需要两个城市。")
+        if any(a == b for a, b in zip(cities, cities[1:])):
+            raise ValueError("固定线路不能连续选择相同城市。")
+        values["auto_passenger"] = False
+    else:
+        cities = values["available_city_ids"]
+        if not isinstance(cities, list) or len(cities) < 2:
+            raise ValueError("参与规划城市至少需要两个。")
+        required = values.get("required_arrivals", {})
+        if not isinstance(required, dict) or any(type(count) is not int or count < 1 for count in required.values()):
+            raise ValueError("指定到达次数必须使用有效城市和正整数。")
+        if not values.get("ignore_unmet_arrivals"):
+            missing = [dict(PC_TRADE_CITY_OPTIONS).get(city, city) for city in required if city not in cities]
+            if missing:
+                raise ValueError(f"{'、'.join(missing)}有最低到达次数要求，但未参与规划。请修正次数或启用普通跑商回退。")
+        ends = values.get("required_end_city_ids")
+        if ends is not None and (not isinstance(ends, list) or not ends or any(city not in cities for city in ends)):
+            raise ValueError("请从参与规划城市中指定至少一个终点，或选择自动终点。")
+        if "target_profit" in supplied and "target_profit_enabled" not in supplied:
+            values["target_profit_enabled"] = supplied["target_profit"] is not None
+        target = values.get("target_profit")
+        if values.get("target_profit_enabled") and (type(target) is not int or target <= 0):
+            raise ValueError("请填写正的预计收益目标。")
+    if "book_budget" not in supplied and "books_enabled" in supplied:
+        values["book_budget"] = (None if values["books_unlimited"] else values["finite_book_budget"]) if values["books_enabled"] else 0
+    if preview:
+        start = values.get("start_city_id")
+        if not start:
+            raise ValueError("请选择起始城市。")
+        if mode != "fixed" and start not in cities:
+            raise ValueError("起始城市必须属于参与规划城市。")
+        values = {key: values[key] for key in TRADE_PREVIEW_REQUEST_KEYS if key in values}
+    else:
+        values.pop("start_city_id", None)
+        values.pop("recovery_snapshot", None)
+        if values.get("auto_bento") and not values.get("bento_priority"):
+            raise ValueError("自动吃便当开启时，便当类型至少选择一种。")
+        validate_freight_recovery_thresholds(values)
+    return logic.normalize_trade_task_inputs(values)
+
+
+def _lifecycle_inputs(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    result = {key: patch.get(key, value) for key, value in base.items()}
+    for key, value in result.items():
+        if key in GAME_INTEGER_RANGES:
+            integer(value, *GAME_INTEGER_RANGES[key], key)
+        elif isinstance(base[key], bool) and type(value) is not bool:
+            raise ValueError(f"{key}必须为布尔值。")
+    if result.get("launch_if_not_running"):
+        path = str(result.get("executable_path") or "").strip()
+        if not path:
+            raise ValueError("游戏路径为空，请到设置中填写或点击检测。")
+        if (resolved := validate_executable_path(path, executable_name=GAME_EXECUTABLE)) is None:
+            raise ValueError("游戏路径无效，请选择雷索纳斯.exe。")
+        result["executable_path"] = str(resolved)
+    return result
+
+
+def prepare_workflow(settings: Settings, rows: Any, options: dict[str, Any]) -> tuple[list[RunRequest], bool]:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("请至少启用一个任务。")
+    workflow = settings.get("workflow")
+    close_on_failure = options.get("close_on_failure", workflow["close_on_failure"])
+    if type(close_on_failure) is not bool:
+        raise ValueError("失败后关闭游戏必须为布尔值。")
+    timeout = nonnegative_timeout(options.get("timeout_sec", settings.preferences().timeout_sec))
+    requests: list[RunRequest] = []
+    seen: set[str] = set()
+    for raw in rows:
+        item = object_value(raw, "流程步骤")
+        step = item.get("id")
+        if not isinstance(step, str) or step not in WORKFLOW_LABELS or step in seen:
+            raise ValueError(f"未知或重复的流程步骤：{step}")
+        seen.add(step)
+        label = WORKFLOW_LABELS[step]
+        try:
+            inputs = object_value(item.get("inputs", {}), label)
+            if step in {"startup", "close"}:
+                task_name = "enter_main" if step == "startup" else "close_game"
+                requests.append(RunRequest(f"tasks:game_startup_pc.yaml:{task_name}", label,
+                                           _lifecycle_inputs(workflow[step], inputs), timeout, step=step))
+            elif step == "trade":
+                trade = freight_inputs(settings, inputs)
+                resources = []
+                if trade.get("auto_sparkling_water") or trade.get("plan_sparkling_water"):
+                    resources.append("sparkling_water")
+                if trade.get("auto_bento"):
+                    resources.append("bento_count")
+                if resources:
+                    requests.append(RunRequest(logic.PC_PLAYER_DATA_REFRESH_TASK_REF, "货运前数据刷新",
+                                               {"stages": ["profile"], "profile_sections": ["fatigue", *resources]},
+                                               timeout, step="refresh_recovery", parent="trade"))
+                requests.append(RunRequest(logic.PC_TRADE_TASK_REF, label, trade, timeout, "trade_run", step))
+            elif step == "battle":
+                requests.append(RunRequest(logic.PC_BATTLE_TASK_REF, label,
+                                           normalize_battle_editor_inputs(inputs or settings.get("battle")),
+                                           kind="battle_run", step=step))
+            elif step == "rewards":
+                selected = csv_ids(workflow["reward_components"])
+                rewards = {key: inputs.get(key, key in selected) for key in logic.REWARD_COMPONENT_LABELS}
+                if any(type(value) is not bool for value in rewards.values()):
+                    raise ValueError("奖励组件必须为布尔值。")
+                if not any(rewards.values()):
+                    raise ValueError("请选择每日奖励领取或通行证奖励领取。")
+                requests.append(RunRequest(logic.PC_REWARD_COLLECTION_TASK_REF, label, rewards, step=step))
+        except (ValueError, OSError) as exc:
+            raise ValueError(f"{label}：{exc}") from exc
+    return requests, close_on_failure
+
+
+def _affix_config(inputs: dict[str, Any]) -> dict[str, Any]:
+    inputs = normalize_affix_inputs(inputs)
+    target = next((row for row in eligible_affixes() if row.get("id") == inputs["target_affix_id"]), None)
+    if not target:
+        raise ValueError("请从词缀目录中选择目标。")
+    if inputs["comparison"] in {"gte", "eq"}:
+        minimum = decimal_value(str(target["min_value"]))
+        maximum = decimal_value(str(target["max_value"]))
+        step = decimal_value(str(target["step"]))
+        value = decimal_value(inputs["threshold"])
+        if not minimum <= value <= maximum:
+            raise ValueError("要求数值超出目录中的词缀范围。")
+        if inputs["comparison"] == "eq" and step > 0 and (value - minimum) % step:
+            raise ValueError("要求数值不在词缀的数值档位中。")
+    return {"config": inputs}
+
+
+def prepare_tool(settings: Settings, task_ref: str, mode: str, supplied: dict[str, Any]) -> RunRequest:
+    mode = {"planned": "planned_run", "latest": "cache"}.get(mode, mode)
+    tool = TOOLS_BY_REF.get(task_ref)
+    if tool is None:
+        tool = TOOLS_BY_MODE.get((task_ref, mode)) if mode else DEFAULT_TOOLS.get(task_ref)
+    if tool is None:
+        raise ValueError(f"未知独立任务：{task_ref}")
+    if tool.task_id == "consciousness_deep_dive" and not settings.input_bridge_enabled():
+        raise ValueError("请先在「设置 → 游戏与启动」中开启「使用桥接输入器」，再启动识海深潜任务。")
+    kind = "workflow_task"
+    timeout = nonnegative_timeout(settings.preferences().timeout_sec) if tool.use_generic_timeout else 0.0
+    inputs = dict(supplied)
+    if tool.task_id == "trade_preview":
+        inputs = freight_inputs(settings, supplied, preview=True)
+        kind = "trade_preview"
+        timeout = nonnegative_timeout(settings.preferences().timeout_sec)
+    elif tool.task_ref == logic.PC_PLAYER_DATA_REFRESH_TASK_REF:
+        inputs = _with_saved(settings, "tools", inputs, "player_data")
+        stages = inputs["stages"]
+        if not isinstance(stages, list) or not stages:
+            raise ValueError("用户数据更新至少需要选择一个读取阶段。")
+        if "inventory" in stages and not inputs["inventory_categories"]:
+            raise ValueError("仓库阶段至少需要选择道具、材料或装备中的一项。")
+        if "profile" in stages and not inputs["profile_sections"]:
+            raise ValueError("用户信息至少需要选择一个子项。")
+        if "prison_products" in stages or "prison_product_goods" in inputs:
+            inputs["prison_product_goods"] = normalize_prison_product_goods(inputs.get("prison_product_goods"))
+    elif tool.task_id == "affix_refresh":
+        inputs = ({"config": {}} if tool.mode == "read" else _affix_config(_with_saved(
+            settings, "tools", object_value(inputs.get("config", inputs), "词缀参数"), "affix_refresh")))
+    elif tool.task_id in {"calculation_recording", "eternal_scuffle"}:
+        inputs = _with_saved(settings, "tools", inputs, tool.task_id)
+        if tool.task_id == "eternal_scuffle":
+            integer(inputs["coins_per_run"], 1, 5, "每局投入")
+            integer(inputs["run_count"], 1, 9999, "运行次数")
+        elif type(inputs.get("target_progress")) is not int or inputs["target_progress"] not in logic.CALCULATION_RECORDING_TARGETS:
+            raise ValueError("虚演刻录目标进度必须为 20、40、60、80 或 100。")
+    elif tool.task_id == "consciousness_deep_dive" and tool.mode in {"planned_run", "loop"}:
+        inputs = _with_saved(settings, "tools", inputs, "deep_dive")
+        if tool.mode == "planned_run":
+            inputs.pop("count_failed_runs", None)
+    return RunRequest(tool.task_ref, tool.label, inputs, timeout, kind, task_id=tool.task_id, mode=tool.mode)
+
+
+def successful_result(payload: dict[str, Any], result: dict[str, Any]) -> bool:
+    return (
+        logic.extract_status(payload) == "success"
+        and not payload.get("gui_timeout_cancelled")
+        and not payload.get("gui_soft_stop_requested")
+        and result.get("success") is not False
+        and str(result.get("status") or "").lower() not in {"blocked", "error", "failed", "timeout", "cancelled"}
+    )
+
+
+def failure_fields(payload: dict[str, Any], label: str = "") -> dict[str, Any]:
+    failure = present_run_failure(payload, task_label=label)
+    if failure is None:
+        return {}
+    return {"failure_text": failure.text, "failure": {"task": failure.task, "step": failure.step,
+                                                       "message": failure.message, "text": failure.text,
+                                                       "next_step": failure.next_step}}
+
+
+def history_row(raw: dict[str, Any]) -> dict[str, Any]:
+    row = logic.normalize_run_payload(raw)
+    identity = " ".join(str(row.get(key) or "") for key in ("task_name", "task_ref", "task_id")).lower()
+    kinds = (("preview_trade_plan_pc", "trade_preview"), ("passenger", "passenger"),
+             ("battle", "battle"), ("auto_cycle_trade", "trade"), ("combined_commerce", "combined_commerce"))
+    kind = next((kind for key, kind in kinds if key in identity), "task")
+    failure = failure_fields(row)
+    result = {**row, **failure, "history_kind": kind, "cid": logic.extract_run_id(row),
+              "result_text": failure.get("failure_text") or logic.render_result_text(row)}
+    if kind in {"trade", "trade_preview"}:
+        result["trade_summary"] = logic.trade_result_summary(row)
+    return result

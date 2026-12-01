@@ -491,5 +491,5 @@ def test_policy_imports_only_standard_library_and_existing_pure_bento_contract()
     source = Path(policy.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source)
     modules = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-    assert modules == {"__future__", "collections.abc", "typing", "_bento_consumption_policy"}
+    assert modules == {"__future__", "collections.abc", "fractions", "typing", "_bento_consumption_policy"}
     assert not any(isinstance(node, ast.Import) for node in ast.walk(tree))

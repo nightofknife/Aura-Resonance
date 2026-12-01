@@ -167,7 +167,10 @@ def test_update_installs_packaged_file_under_long_nested_path(tmp_path):
     assert Path("\\\\?\\" + str(installed_file)).read_bytes() == b"nested release data"
 
 
-@pytest.mark.parametrize("condition", ["waiting", "offline", "corrupt", "cancelled", "current"])
+@pytest.mark.parametrize("condition", [
+    "github_available", "metadata_offline", "download_offline", "corrupt_github_download",
+    "wrong_mirror_digest", "corrupt_mirror_download", "cancelled", "current",
+])
 def test_vps_queue_and_pinned_fallback(tmp_path, monkeypatch, capsys, condition):
     mirror = "https://update.example.test"
     monkeypatch.setenv(updater.MIRROR_URL_ENV, mirror)
@@ -176,12 +179,12 @@ def test_vps_queue_and_pinned_fallback(tmp_path, monkeypatch, capsys, condition)
     starting_tag = tag if condition == "current" else "v1.9.10"
     root = make_release(tmp_path / "installed", starting_tag)
     source = make_release(tmp_path / "source", tag)
-    github, github_calls = release_server(source)
+    github, _ = release_server(source)
     filename = f"AuraResonance-{tag}-win-x64-cpu.zip"
     base = f"{updater.RELEASES_URL}/download/{tag}/"
     manifest = github(updater._request(updater.LATEST_CHECKSUMS_URL, accept="text/plain")).getvalue()
     payload = github(updater._request(base + filename, accept="application/octet-stream")).getvalue()
-    github_calls.clear()
+    installed_files = snapshot(root)
     requests = []
     polls = iter([2, 1, 0])
 
@@ -191,13 +194,23 @@ def test_vps_queue_and_pinned_fallback(tmp_path, monkeypatch, capsys, condition)
     def request(request, *, timeout):
         url, method = request.full_url, request.get_method()
         requests.append((method, url))
-        if not url.startswith(mirror):
-            if url == base + "SHA256SUMS.txt":
-                return io.BytesIO(manifest)
-            return github(request, timeout=timeout)
+        if url == updater.EXPERIMENTAL_INDEX_URL:
+            if condition == "metadata_offline":
+                raise HTTPError(url, 503, "Offline", {}, io.BytesIO())
+            return json_response({"tag": tag})
+        if url == base + "SHA256SUMS.txt":
+            return io.BytesIO(manifest)
+        if url == base + filename:
+            if condition == "github_available":
+                return io.BytesIO(payload)
+            if condition == "corrupt_github_download":
+                return io.BytesIO(b"X" * len(payload))
+            raise HTTPError(url, 503, "Offline", {}, io.BytesIO())
+        assert url.startswith(mirror)
         path = url.removeprefix(mirror)
         if path == "/channels/experimental":
-            return json_response({"tag": tag, "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()})
+            digest = "0" * 64 if condition == "wrong_mirror_digest" else hashlib.sha256(payload).hexdigest()
+            return json_response({"tag": tag, "size": len(payload), "sha256": digest})
         if path.startswith("/queue/"):
             if method == "PUT":
                 assert json.loads(request.data) == {"tag": tag}
@@ -209,9 +222,7 @@ def test_vps_queue_and_pinned_fallback(tmp_path, monkeypatch, capsys, condition)
                 raise KeyboardInterrupt
             return json_response({"state": "waiting" if ahead else "ready", "ahead": ahead})
         assert path.startswith("/download/")
-        if condition == "offline":
-            raise HTTPError(url, 503, "Offline", {}, io.BytesIO())
-        response = io.BytesIO(payload if condition != "corrupt" else b"X" * len(payload))
+        response = io.BytesIO(b"X" * len(payload) if condition == "corrupt_mirror_download" else payload)
         response.headers = {"Content-Length": str(len(payload))}
         return response
 
@@ -219,28 +230,39 @@ def test_vps_queue_and_pinned_fallback(tmp_path, monkeypatch, capsys, condition)
         with pytest.raises(KeyboardInterrupt):
             updater.perform_update(root, channel="experimental", opener=request)
         assert requests[-1][0] == "DELETE"
-        assert all(url.startswith(mirror) for _, url in requests)
+        assert requests[0] == ("GET", updater.EXPERIMENTAL_INDEX_URL)
+        assert snapshot(root) == installed_files
         assert not list(root.rglob("*.part"))
+        return
+    if condition in {"wrong_mirror_digest", "corrupt_mirror_download"}:
+        with pytest.raises(updater.BothSourcesUnavailable):
+            updater.perform_update(root, channel="experimental", opener=request)
+        assert snapshot(root) == installed_files
+        assert not list(root.rglob("*.part"))
+        assert any(url == base + filename for _, url in requests)
+        assert any(url.startswith(mirror + "/download/") for _, url in requests) == (condition == "corrupt_mirror_download")
         return
     changed = updater.perform_update(root, channel="experimental", opener=request)
     messages = capsys.readouterr().out
+    assert requests[0] == ("GET", updater.EXPERIMENTAL_INDEX_URL)
     if condition == "current":
         assert not changed
-        assert requests == [("GET", mirror + "/channels/experimental")]
+        assert requests == [("GET", updater.EXPERIMENTAL_INDEX_URL), ("GET", base + "SHA256SUMS.txt")]
         return
     assert changed
     assert updater.load_installed_release(root) == (tag, "cpu")
-    assert "前面还有 2 位" in messages and "前面还有 1 位" in messages
     assert "[########################] 100%" in messages
-    if condition in {"offline", "corrupt"}:
-        assert [url for _, url in requests if not url.startswith(mirror)] == [
-            base + "SHA256SUMS.txt", base + filename,
-        ]
-        assert "切换到 GitHub" in messages
-        assert sum(url.startswith(mirror + "/download/") for _, url in requests) == (3 if condition == "offline" else 1)
+    if condition == "github_available":
+        assert all(not url.startswith(mirror) for _, url in requests)
     else:
-        assert all(url.startswith(mirror) for _, url in requests)
-        assert "切换到 GitHub" not in messages
+        assert "前面还有 2 位" in messages and "前面还有 1 位" in messages
+        assert sum(url.startswith(mirror + "/download/") for _, url in requests) == 1
+        primary_requests = [url for _, url in requests if not url.startswith(mirror)]
+        if condition == "metadata_offline":
+            assert set(primary_requests) == {updater.EXPERIMENTAL_INDEX_URL}
+        else:
+            assert primary_requests[:2] == [updater.EXPERIMENTAL_INDEX_URL, base + "SHA256SUMS.txt"]
+            assert set(primary_requests[2:]) == {base + filename}
 
 
 def test_packaged_mirror_endpoint_is_read_from_encoded_resource(tmp_path, monkeypatch):
@@ -281,7 +303,7 @@ def test_mirror_sync_keeps_previous_package_until_new_package_is_verified(tmp_pa
     filename = f"AuraResonance-{stable}-win-x64-cpu.zip"
     new = b"new release"
     digest = hashlib.sha256(new).hexdigest()
-    monkeypatch.setattr(sync_update_mirror, "sync_target", lambda _: (stable, filename, digest))
+    monkeypatch.setattr(sync_update_mirror, "sync_target", lambda _: (stable, filename, digest, None))
 
     def failed(*args):
         raise ValueError("checksum mismatch")
@@ -292,9 +314,9 @@ def test_mirror_sync_keeps_previous_package_until_new_package_is_verified(tmp_pa
     assert json.loads(index.read_text(encoding="utf-8")) == old
     assert (releases / previous).is_dir()
 
-    def verified(partial, tag, name, checksum):
+    def verified(partial, tag, name, checksum, limit):
         partial.write_bytes(new)
-        return sync_update_mirror.verified_size(partial, checksum)
+        return sync_update_mirror.verified_size(partial, checksum, limit)
 
     monkeypatch.setattr(sync_update_mirror, "download_package", verified)
     sync_update_mirror.sync_channel(tmp_path, "stable")

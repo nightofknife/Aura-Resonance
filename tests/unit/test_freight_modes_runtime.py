@@ -5,21 +5,20 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
-from jinja2.nativetypes import NativeEnvironment
 
 from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions import trade_planner_pc_actions as planner_action
 from plans.resonance_pc.src.actions._freight_contract import normalize_planning_inputs, plan_view
 from plans.resonance_pc.src.services.resonance_pc_trade_planner_service import ResonancePcTradePlannerService
+from tests.freight_task_templates import render_run_params
 from tests.unit.test_resonance_pc_freight_mode_solver import product
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full, scripted_planner
 from tests.unit.test_resonance_pc_freight_planner_service import service
 
 
@@ -51,8 +50,7 @@ def test_task_schema_to_action_preserves_modes_and_nullable_books(mode, books, s
             provided["start_city_id"] = "15"
         ok, inputs = InputValidator(None).validate_inputs_against_meta(spec["meta"]["inputs"], provided)
         assert ok, inputs
-        rendered = {key: NativeEnvironment().from_string(value).render(inputs=inputs)
-                    for key, value in spec["steps"]["run"]["params"].items()}
+        rendered = render_run_params(spec, inputs)
         inspect.signature(action).bind(**rendered)
         assert rendered["book_budget"] == books
         assert rendered["book_limit_per_stop"] == stop_limit
@@ -108,9 +106,13 @@ def test_invalid_planning_inputs_are_rejected_before_game(harness, field, value)
 @pytest.mark.parametrize("mode", ["free", "fixed"])
 def test_runtime_forwards_canonical_request_without_old_fields(harness, monkeypatch, mode):
     calls = []
+    route = routes()
+    for leg in route:
+        leg.update(buys=[("goods", 1)], buy_products=["goods"], expected_profit=500_000)
+    plan = scripted_planner(route, book_budget=None)
     def planner(**kwargs):
         calls.append(kwargs)
-        return {"status": "ok", "route": routes(), "book_budget": None, "books_used": 3}
+        return plan(**kwargs)
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
     result = run_full(trade_mode=mode, book_budget=None, target_profit=1000000,
                       fixed_route_city_ids=["15", "11", "15"], auto_sparkling_water=False)
@@ -169,10 +171,11 @@ def test_arrival_failure_logs_reason_and_never_departs(harness, monkeypatch):
 def test_arrival_actual_counts_exclude_unconfirmed_leg_and_start(harness, monkeypatch):
     _, state = harness
     state["block_index"] = 1
+    plan = scripted_planner(routes(), arrival_requirements={
+        "required": {"11": 1, "15": 1}, "status": "met", "planned": {"11": 1, "15": 1}})
     def planner(**kwargs):
-        assert kwargs["required_arrivals"] == {"11": 1, "15": 1}
-        return {"status": "ok", "route": routes(), "arrival_requirements": {
-            "required": {"11": 1, "15": 1}, "status": "met", "planned": {"11": 1, "15": 1}}}
+        assert kwargs["required_arrivals"] == ({"15": 1} if state["completed"] else {"11": 1, "15": 1})
+        return plan(**kwargs)
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
     result = run_full(required_arrivals={"11": 1, "15": 1}, auto_sparkling_water=False)
     assert result["status"] == "blocked"
@@ -219,9 +222,10 @@ def test_fixed_route_plans_from_freeport_with_recognized_city_name(harness, monk
 def test_reposition_is_navigation_only_and_precedes_trade(harness, monkeypatch, blocked):
     operations, state = harness
     leg = routes()[0]
-    planned = {"status": "ok", "route": [routes()[1]], "reposition_route": [leg],
-               "reposition_expected_fatigue": 100, "expected_fatigue_used": 200}
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", lambda **kw: deepcopy(planned))
+    freight_leg = dict(routes()[1], buys=[("goods", 1)], buy_products=["goods"], expected_profit=50)
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", scripted_planner(
+        [freight_leg], reposition_route=[leg], reposition_expected_fatigue=100, expected_fatigue_used=200,
+    ))
     monkeypatch.setattr(trade, "resonance_pc_go_city_main_direct",
                         lambda **kw: {"success": True, "page_state": "city_main"})
     def travel(**kwargs):
@@ -330,9 +334,9 @@ def test_real_service_is_wired_to_preview_and_execution(service, harness, monkey
                "bargain_success_rates_bps": [10000], "raise_success_rates_bps": [10000]}
     preview = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(start_city_id="A", **request))
     actual = run_full(auto_sparkling_water=False, **request)
-    assert preview["status"] == "planned" and actual["status"] == "completed"
+    assert preview["status"] == "planned" and actual["status"] == "completed", (actual.get("error"), actual.get("reason"))
     assert preview["input_snapshot"]["negotiation_max_attempts"] == actual["negotiation_max_attempts"] == 2
-    assert [call["negotiation_max_attempts"] for call in calls] == [2]
+    assert calls and all(call["negotiation_max_attempts"] == 2 for call in calls)
     assert preview["route"] == actual["route"]
     assert preview["expected_fatigue_used_exact"] == actual["expected_fatigue_used_exact"]
     assert preview["book_budget"] is None and actual["resources"]["actual_profit"] is None
@@ -359,7 +363,7 @@ def test_fill_rules_reach_real_fixed_preview_execution_and_plan_logs(
                    resonance_pc_market_data=api.market_data, resonance_pc_trade_planner=api)
     preview = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(start_city_id="A", **request))
     actual = run_full(auto_sparkling_water=False, **request)
-    assert preview["status"] == "planned" and actual["status"] == "completed"
+    assert preview["status"] == "planned" and actual["status"] == "completed", (actual.get("error"), actual.get("reason"))
     assert preview["route"] == actual["route"]
     assert preview["route"][0]["buy_products"] == ["p"]
     assert preview["route"][-1]["leg_type"] == "trade"
@@ -408,14 +412,14 @@ def test_structured_trade_failure_retains_completed_legs_and_never_clears_endpoi
 
 def test_first_station_sale_does_not_raise_but_incoming_goods_do(harness, monkeypatch):
     seen = []
-    original = trade._execute_trade_leg
+    original = trade._execute_city_trade_inside_current_city
     planned = routes()
     planned[0]["raise_to_cap"] = True
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
-                        lambda **kw: {"status": "ok", "route": planned})
-    async def leg(**kwargs):
-        seen.append(kwargs["sell_raise_to_cap"])
-        return await original(**kwargs)
-    monkeypatch.setattr(trade, "_execute_trade_leg", leg)
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", scripted_planner(planned))
+    def sell(**kwargs):
+        if kwargs.get("perform_sale", True):
+            seen.append((kwargs["current_city"], kwargs["sell_raise_to_cap"]))
+        return original(**kwargs)
+    monkeypatch.setattr(trade, "_execute_city_trade_inside_current_city", sell)
     run_full(trade_mode="free", book_policy="fill", negotiation_policy="required", auto_sparkling_water=False)
-    assert seen == [False, True]
+    assert seen == [("岚心城", False), ("海角城", True), ("岚心城", False)]

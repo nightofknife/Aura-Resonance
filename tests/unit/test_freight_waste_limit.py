@@ -5,14 +5,14 @@ import inspect
 import random
 
 import pytest
-from jinja2.nativetypes import NativeEnvironment
 
 from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions._freight_contract import normalize_planning_inputs
 from plans.resonance_pc.src.actions import trade_planner_pc_actions as actions
 from tests.contracts.test_resonance_pc_book_budget_contract import task
+from tests.freight_task_templates import render_run_params
 from tests.unit.test_resonance_pc_freight_mode_solver import assert_oracle, enumerate_oracle, product, solve, solver
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full, scripted_planner
 from tests.unit.test_resonance_pc_freight_planner_service import service, plan
 
 
@@ -167,8 +167,7 @@ def test_task_schema_forwards_waste_limit_to_action(name):
         supplied["start_city_id"] = "1"
     ok, inputs = InputValidator(None).validate_inputs_against_meta(spec["meta"]["inputs"], supplied)
     assert ok, inputs
-    rendered = {key: NativeEnvironment().from_string(value).render(inputs=inputs)
-                for key, value in spec["steps"]["run"]["params"].items()}
+    rendered = render_run_params(spec, inputs)
     action = trade.resonance_pc_auto_cycle_trade_flow if name == "auto_cycle_trade_pc" else trade.resonance_pc_preview_trade_plan_flow
     inspect.signature(action).bind(**rendered)
     assert rendered["book_waste_limit"] == 200
@@ -214,14 +213,15 @@ def test_single_stop_cap_requires_nonnegative_integer_when_books_are_enabled(cap
 def test_execution_request_preserves_fill_waste_limit(harness, monkeypatch):
     from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
     calls = []
+    plan = scripted_planner(routes())
     def planner(**kwargs):
         calls.append(kwargs)
-        return {"status": "ok", "route": routes(), "book_budget": 1, "books_used": 1}
+        return plan(**kwargs)
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
     result = run_full(book_budget=1, book_policy="fill", book_waste_limit=200,
                       auto_sparkling_water=False)
     assert result["success"] is True
-    assert calls[0]["book_waste_limit"] == 200
+    assert len(calls) >= 2 and all(call["book_waste_limit"] == 200 for call in calls)
     assert result["book_waste_limit"] == result["input_snapshot"]["book_waste_limit"] == 200
 
 

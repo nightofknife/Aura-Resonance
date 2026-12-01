@@ -2,18 +2,28 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
+from hashlib import file_digest, sha256
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import ssl
+import sys
 from threading import Lock
 import time
 
 from packages.aura_core.release_manifest import release_version_key
-from packages.aura_core.update_mirror import MAX_REPLY_BYTES, MirrorError, MirrorRelease, parse_mirror_release
+from packages.aura_core.update_mirror import (
+    MAX_MIRROR_INDEX_BYTES,
+    MAX_REPLY_BYTES,
+    MirrorError,
+    MirrorRelease,
+    parse_mirror_release,
+)
+from scripts.release.sync_update_mirror import file_index_name, immutable_asset
 
 
 CHANNELS = {"stable", "experimental"}
@@ -52,7 +62,9 @@ class DownloadQueue:
             now = time.monotonic()
             self._refresh(now)
             current = self.waiting.get(token)
-            if current is not None and current.release == release:
+            if current is not None and (
+                current.release.tag, current.release.sha256, current.release.size
+            ) == (release.tag, release.sha256, release.size):
                 current.expires = now + WAITING_TTL
                 return HTTPStatus.OK
             if current is not None or self.active == token:
@@ -111,8 +123,17 @@ class MirrorServer(ThreadingHTTPServer):
                 return
         super().process_request_thread(connection, address)
 
+    def handle_error(self, request, client_address):
+        LOG.warning("mirror_request_failed reason=%s", type(sys.exception()).__name__)
+
     def asset(self, release):
-        return self.directory / "releases" / "download" / release.tag / release.filename
+        legacy = self.directory / "releases" / "download" / release.tag / release.filename
+        path = immutable_asset(legacy, release.sha256)
+        return path if path.is_file() else legacy
+
+    def file_index(self, release, digest):
+        directory = self.directory / "releases" / "download" / release.tag
+        return immutable_asset(directory / file_index_name(release.filename), digest)
 
     def latest(self, channel):
         path = self.directory / "channels" / f"{channel}.json"
@@ -159,7 +180,9 @@ class MirrorHandler(BaseHTTPRequestHandler):
             except (MirrorError, OSError, ValueError):
                 self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
                 return
-            self._json(HTTPStatus.OK, asdict(release))
+            self._json(HTTPStatus.OK, {key: value for key, value in asdict(release).items() if value is not None})
+        elif route == "indexes":
+            self._file_index(value)
         elif route == "queue" and re.fullmatch(r"[0-9a-f]{32}", value):
             state = self.server.queue.poll(value)
             if state is None:
@@ -170,6 +193,44 @@ class MirrorHandler(BaseHTTPRequestHandler):
             self._download(value)
         else:
             self.send_error(HTTPStatus.NOT_FOUND)
+
+    def _file_index(self, tag):
+        version = release_version_key(tag) if len(tag) <= 48 and tag == tag.strip() else None
+        if version is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        try:
+            release = self.server.latest("stable" if version.stable else "experimental")
+        except FileNotFoundError:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        except (MirrorError, OSError, ValueError):
+            self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        digest, size = release.index_sha256, release.index_size
+        if release.tag != tag or digest is None or size is None:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        try:
+            with self.server.file_index(release, digest).open("rb") as index:
+                if not 0 < size <= MAX_MIRROR_INDEX_BYTES or os.fstat(index.fileno()).st_size != size:
+                    raise MirrorError("Release metadata and file index length differ")
+                payload = index.read(size + 1)
+            if len(payload) != size or sha256(payload).hexdigest() != digest:
+                raise MirrorError("Release metadata and file index differ")
+        except (MirrorError, OSError):
+            self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("ETag", f'"{digest}"')
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            self.wfile.write(payload)
+        except (ConnectionError, TimeoutError, ssl.SSLError):
+            pass
 
     def do_PUT(self):
         route, token = self._route()
@@ -216,20 +277,39 @@ class MirrorHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.CONFLICT)
             return
         start = 0
-        remaining = release.size
+        end = release.size - 1
+        length = remaining = release.size
         try:
-            byte_range = re.fullmatch(r"bytes=([0-9]{1,10})-", self.headers.get("Range", ""))
-            if self.headers.get("If-Range", release.etag) != release.etag:
-                byte_range = None
-            if byte_range:
-                start = int(byte_range[1])
-                if start >= release.size:
+            byte_range = None
+            range_headers = self.headers.get_all("Range", [])
+            if range_headers:
+                if len(range_headers) == 1:
+                    byte_range = re.fullmatch(
+                        r"bytes=([0-9]{1,10})-([0-9]{1,10})?", range_headers[0].strip(" \t"), re.IGNORECASE
+                    )
+                validator_matches = self.headers.get_all("If-Range", [release.etag]) == [release.etag]
+                if byte_range:
+                    start = int(byte_range[1])
+                    if byte_range[2] is not None:
+                        end = int(byte_range[2])
+                if byte_range and byte_range[2] is None and not validator_matches:
+                    byte_range = None
+                    start, end = 0, release.size - 1
+                elif not byte_range or start > end or end >= release.size:
                     self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                     self.send_header("Content-Range", f"bytes */{release.size}")
+                    self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-            remaining = release.size - start
+                elif not validator_matches:
+                    self.send_response(HTTPStatus.PRECONDITION_FAILED)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("ETag", release.etag)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            length = remaining = end - start + 1
             asset = self.server.asset(release)
             try:
                 package = asset.open("rb")
@@ -237,15 +317,22 @@ class MirrorHandler(BaseHTTPRequestHandler):
                 self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
                 return
             with package:
+                if os.fstat(package.fileno()).st_size != release.size:
+                    self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
+                    return
+                # The public alias can be replaced while an earlier ticket is waiting.
+                if asset.name == release.filename and file_digest(package, "sha256").hexdigest() != release.sha256:
+                    self.send_error(HTTPStatus.PRECONDITION_FAILED)
+                    return
                 package.seek(start)
                 self.send_response(HTTPStatus.PARTIAL_CONTENT if byte_range else HTTPStatus.OK)
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("ETag", release.etag)
-                self.send_header("Content-Length", str(remaining))
+                self.send_header("Content-Length", str(length))
                 if byte_range:
-                    self.send_header("Content-Range", f"bytes {start}-{release.size - 1}/{release.size}")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{release.size}")
                 self.end_headers()
                 # Pin the declared length if the mirror is updated during a transfer.
                 while remaining:
@@ -256,7 +343,7 @@ class MirrorHandler(BaseHTTPRequestHandler):
                     remaining -= len(data)
         except (ConnectionError, TimeoutError, ssl.SSLError, EOFError) as exc:
             LOG.warning("download_interrupted tag=%s offset=%s sent=%s size=%s reason=%s",
-                        release.tag, start, release.size - start - remaining, release.size,
+                        release.tag, start, length - remaining, release.size,
                         type(exc).__name__)
         finally:
             self.server.queue.finish(token)
@@ -272,12 +359,15 @@ def main():
     args = parser.parse_args()
     if bool(args.cert) != bool(args.key) or (args.cert is None and args.bind != "127.0.0.1"):
         parser.error("A certificate and key are required for a non-loopback listener")
-    tls = None
-    if args.cert is not None:
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(args.cert, args.key)
-    with MirrorServer((args.bind, args.port), args.mirror, tls=tls) as server:
-        server.serve_forever()
+    try:
+        tls = None
+        if args.cert is not None:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(args.cert, args.key)
+        with MirrorServer((args.bind, args.port), args.mirror, tls=tls) as server:
+            server.serve_forever()
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"Mirror service failed ({type(exc).__name__})\n")
 
 
 if __name__ == "__main__":

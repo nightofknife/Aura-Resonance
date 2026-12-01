@@ -165,16 +165,6 @@ def build(game_root: Path, devtools_src: Path, pythonlibs: Path | None = None) -
     # This inset lies before the icon (whose left edge is x=89), so it contains
     # only the native background and no dynamically drawn number or label.
     state_crop = [6, 5, 56, 49]
-    state_templates = {}
-    for state, record in (("selected", selected), ("unselected", unselected)):
-        state_path = target / f"auto_card_{state}_state.png"
-        Image.open(PLAN / record["template"]).crop(tuple(state_crop)).save(state_path)
-        state_templates[state] = {
-            **record, "template": state_path.relative_to(PLAN).as_posix(),
-            "size": [state_crop[2] - state_crop[0], state_crop[3] - state_crop[1]],
-            "sha256": hashlib.sha256(state_path.read_bytes()).hexdigest(),
-            "crop_from_background": state_crop,
-        }
     native_controls = {
         name: node_control(world_prefab, auto_prefix + suffix)
         for name, suffix in {"setup": "/Btn_Setup", "start": "/Btn_Start", "end": "/Btn_End"}.items()
@@ -205,8 +195,8 @@ def build(game_root: Path, devtools_src: Path, pythonlibs: Path | None = None) -
             "state_roi": [bg["rect_client"][0] + state_crop[0],
                           bg["rect_client"][1] + state_crop[1],
                           state_crop[2] - state_crop[0], state_crop[3] - state_crop[1]],
-            "state_selected": {**state_templates["selected"], "rect_source": prefix + "/Group_On/Img_Bg"},
-            "state_unselected": {**state_templates["unselected"], "rect_source": prefix + "/Group_Off/Img_Bg"},
+            "state_selected": {**selected, "template_crop": state_crop, "rect_source": prefix + "/Group_On/Img_Bg"},
+            "state_unselected": {**unselected, "template_crop": state_crop, "rect_source": prefix + "/Group_Off/Img_Bg"},
             "selected": {**selected, "rect_source": prefix + "/Group_On/Img_Bg"},
             "unselected": {**unselected, "rect_source": prefix + "/Group_Off/Img_Bg"},
             "rect_source": {"click": prefix, "label": label_node["path"],
@@ -272,12 +262,17 @@ def build(game_root: Path, devtools_src: Path, pythonlibs: Path | None = None) -
             parts.append({**part, "roi": [x, y, width, height], "rect_source": node["path"]})
         composite_path = target / f"hud_auto_{state}.png"
         combined.save(composite_path)
+        composite_sha = hashlib.sha256(composite_path.read_bytes()).hexdigest()
+        for part in parts:
+            if part["sha256"] == composite_sha:
+                (PLAN / part["template"]).unlink()
+                part["template"] = composite_path.relative_to(PLAN).as_posix()
         hud_states[state] = {
             "template": composite_path.relative_to(PLAN).as_posix(),
             "roi": [gx, gy, gw, gh], "size": [gw, gh],
             "rect_source": group_node["path"], "parts": parts,
             "identity_eligible": len(parts) == 2,
-            "sha256": hashlib.sha256(composite_path.read_bytes()).hexdigest(),
+            "sha256": composite_sha,
             "pixel_origin": "native sprite layers alpha-composited at their prefab rectangles",
         }
     catalog["native_auto"] = {

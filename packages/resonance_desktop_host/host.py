@@ -1,0 +1,679 @@
+"""Translate desktop IPC to the existing isolated game runner."""
+
+from __future__ import annotations
+
+from collections import deque
+import os
+from pathlib import Path
+import threading
+from typing import Any, Callable
+from uuid import uuid4
+
+from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, Signal, Slot
+
+from packages.aura_core.config.loader import get_config_value
+from packages.aura_core.observability.logging.core_logger import logger
+from packages.aura_core.observability.logging.log_session import get_log_session, resolve_log_root
+from packages.aura_game.executable_locator import find_registry_executables, validate_executable_path
+from packages.resonance_gui import logic
+from packages.resonance_gui.bridge import RunnerBridge
+from packages.resonance_gui.independent_progress_controller import IndependentProgressController
+from packages.resonance_gui.update_checker import find_available_update
+
+from .settings import GAME_EXECUTABLE, GAME_NAME, Settings, object_value
+from .tasks import (
+    TOOLS_BY_REF, RunRequest, failure_fields, history_row, prepare_tool, prepare_workflow, successful_result,
+)
+
+
+class DesktopHost(QObject):
+    request_received = Signal(object)
+    disconnected = Signal()
+    update_check_completed = Signal(str)
+
+    def __init__(self, root: Path, send: Callable[[dict[str, Any]], None]) -> None:
+        super().__init__()
+        self._root = root
+        self._send = send
+        self._settings = Settings(root)
+        self._bridge = RunnerBridge(parent=self)
+        self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
+        self._progress = IndependentProgressController(self._inspector)
+        self._tasks: list[dict[str, Any]] | None = None
+        self._history: list[dict[str, Any]] = []
+        self._target: dict[str, Any] = {}
+        self._bridge_status: dict[str, Any] = {}
+        self._lookup_errors: dict[str, str] = {}
+        self._reinstall_error = ""
+        self._cancel_error = ""
+        self._active: RunRequest | None = None
+        self._cid = ""
+        self._stopping = False
+        self._last_poll: dict[str, Any] | None = None
+        self._latest_progress: dict[str, Any] | None = None
+        self._last_result: dict[str, Any] | None = None
+        self._inspector_view: dict[str, Any] | None = None
+        self._workflow_id = ""
+        self._workflow_active = False
+        self._workflow_error = ""
+        self._workflow_error_payload: dict[str, Any] | None = None
+        self._workflow_steps: dict[str, dict[str, Any]] = {}
+        self._workflow_results: dict[str, dict[str, Any]] = {}
+        self._pending: deque[RunRequest] = deque()
+        self._close_on_failure = False
+        self._recovery_snapshot: dict[str, Any] | None = None
+        self._shutdown = False
+        self._shutdown_error = ""
+        self._closed = False
+        self._connected = True
+        self.request_received.connect(self._receive)
+        self.disconnected.connect(self._on_disconnect)
+        self.update_check_completed.connect(self._publish_available_update, Qt.ConnectionType.QueuedConnection)
+        self._bridge.tasksLoaded.connect(self._tasks_loaded)
+        self._bridge.historyLoaded.connect(self._history_loaded)
+        self._bridge.targetStatusChanged.connect(self._target_loaded)
+        self._bridge.inputBridgeStatusChanged.connect(self._bridge_status_loaded)
+        self._bridge.inputBridgeReinstallFinished.connect(self._bridge_reinstalled)
+        self._bridge.busyChanged.connect(self._busy_changed)
+        self._bridge.taskStarted.connect(self._started)
+        self._bridge.taskDispatched.connect(self._dispatched)
+        self._bridge.runUpdated.connect(self._run_updated)
+        self._bridge.cancelRequested.connect(self._cancel_requested)
+        self._bridge.taskFinished.connect(self._result)
+        self._bridge.taskFailed.connect(self._failure)
+        self._bridge.logMessage.connect(self._log_event)
+        self._bridge.closeCompleted.connect(self._bridge_closed)
+        self._bridge.closeFailed.connect(self._bridge_close_failed)
+        for signal in (self._bridge.tradeProgress, self._bridge.calculationRecordingProgress,
+                       self._bridge.eternalScuffleProgress, self._bridge.affixRefreshProgress,
+                       self._bridge.deepDiveLoopProgress, self._bridge.deepDivePlannedRunProgress):
+            signal.connect(self._backend_progress)
+        self._commands = {
+            "get_state": self._get_state, "get_config": self._get_config, "save_config": self._save_config,
+            "run_workflow": self._run_workflow, "run_tool": self._run_tool, "cancel": self._cancel,
+            "run_trade": self._run_trade, "run_battle": self._run_battle, "preview_trade": self._preview_trade,
+            "history": self._get_history, "target": self._get_target, "bridge_status": self._get_bridge_status,
+            "bridge_reinstall": self._reinstall_bridge, "shutdown": self._request_shutdown,
+            "detect_executable": self._detect_executable, "validate_executable": self._validate_executable,
+        }
+
+    def start_update_check(self) -> None:
+        def run() -> None:
+            if latest_tag := find_available_update(base_path=self._root):
+                try:
+                    self.update_check_completed.emit(latest_tag)
+                except RuntimeError:
+                    return
+
+        threading.Thread(target=run, name="aura-update-check", daemon=True).start()
+
+    @Slot(str)
+    def _publish_available_update(self, latest_tag: str) -> None:
+        if not self._shutdown:
+            self._emit("update_available", {"latest_tag": latest_tag})
+
+    @Slot(object)
+    def _receive(self, message: Any) -> None:
+        request_id = message.get("id") if isinstance(message, dict) else None
+        if type(request_id) not in (str, int):
+            request_id = None
+        try:
+            request = object_value(message, "请求")
+            command = request.get("command")
+            if not isinstance(command, str) or command not in self._commands:
+                raise ValueError(f"未知命令：{command}")
+            if request_id is None:
+                raise ValueError("请求必须包含字符串或整数 ID。")
+            args = object_value(request.get("args", {}), "命令参数")
+            if self._shutdown and command not in {"get_state", "shutdown", "cancel"}:
+                raise RuntimeError("正在退出执行端。")
+            result = self._commands[command](args)
+        except (TypeError, ValueError, OSError, RuntimeError) as exc:
+            self._write({"id": request_id, "ok": False, "error": str(exc)})
+        except Exception as exc:
+            logger.exception("[DesktopHost] command failed")
+            self._write({"id": request_id, "ok": False, "error": str(exc)})
+        else:
+            self._write({"id": request_id, "ok": True, "result": result})
+
+    def _write(self, message: dict[str, Any]) -> None:
+        if not self._connected:
+            return
+        try:
+            self._send(message)
+        except OSError:
+            self._connected = False
+            QTimer.singleShot(0, self._on_disconnect)
+
+    def _emit(self, event: str, data: dict[str, Any]) -> None:
+        self._write({"event": event, "data": data})
+
+    def _route(self) -> dict[str, Any]:
+        active = self._active
+        return {"cid": self._cid, "game_name": logic.PC_GAME_NAME,
+                "active_kind": active.kind if active else "", "kind": active.kind if active else "",
+                "task_ref": active.task_ref if active else "", "task_id": active.task_id if active else "",
+                "mode": active.mode if active else "", "step": active.step if active else "",
+                "parent": active.parent if active else "", "workflow_id": self._workflow_id if self._workflow_active else ""}
+
+    def _state(self) -> dict[str, Any]:
+        state = {**self._route(), "busy": self._busy(), "workflow_active": self._workflow_active,
+                 "stopping": self._stopping, "shutting_down": self._shutdown,
+                 "shutdown_error": self._shutdown_error, "tasks": self._tasks or [],
+                 "tasks_error": self._lookup_errors.get("list_tasks", ""),
+                 "workflow_steps": list(self._workflow_steps.values())}
+        if session := get_log_session():
+            state["log_root"] = str(session.root)
+        return state
+
+    def _publish_state(self) -> None:
+        self._emit("state", self._state())
+
+    def _busy(self) -> bool:
+        return self._active is not None or self._bridge.busy or self._workflow_active
+
+    def _require_idle(self, message: str = "当前有任务正在运行，请稍后再试。") -> None:
+        if self._busy():
+            raise RuntimeError(message)
+
+    def _get_state(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self._shutdown and (self._tasks is None or args.get("refresh_tasks") is True):
+            self._bridge.refresh_tasks()
+        state = self._state()
+        if "log_root" not in state:
+            try:
+                configured = os.environ.get("AURA_LOG_ROOT") or get_config_value(
+                    "logging.log_dir", "logs", base_path=str(self._root),
+                )
+                state["log_root"] = str(resolve_log_root(self._root, configured))
+            except (OSError, TypeError, ValueError):
+                state["log_root"] = None
+        return {**state, "target": self._target, "bridge_status": self._bridge_status,
+                "latest_progress": self._latest_progress, "last_result": self._last_result,
+                "workflow_results": self._workflow_results,
+                "root_path": str(self._root)}
+
+    def _tasks_loaded(self, rows: list[dict[str, Any]]) -> None:
+        self._lookup_errors.pop("list_tasks", None)
+        self._tasks = rows
+        self._publish_state()
+
+    def _get_config(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {"value": self._settings.get(str(args.get("section") or ""), str(args.get("task_id") or ""))}
+
+    def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
+        section = str(args.get("section") or "")
+        value = object_value(args.get("value"), "配置")
+        if section in {"game", "settings"} and "use_input_bridge" in value:
+            enabled = self._settings.input_bridge_enabled()
+            if value["use_input_bridge"] != enabled:
+                self._require_idle("请先停止正在运行的任务，再切换桥接输入器。")
+        result = self._settings.save(section, value, str(args.get("task_id") or ""))
+        if section in {"game", "settings"}:
+            self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
+        return {"value": result}
+
+    def _get_history(self, _args: dict[str, Any]) -> dict[str, Any]:
+        self._lookup_errors.pop("list_runs", None)
+        self._bridge.refresh_history()
+        if error := self._lookup_errors.get("list_runs"):
+            raise RuntimeError(error)
+        return {"rows": self._history}
+
+    def _history_loaded(self, rows: list[dict[str, Any]]) -> None:
+        try:
+            limit = self._settings.preferences().history_limit
+        except (ValueError, TypeError, OverflowError):
+            limit = 50
+        self._history = [history_row(row) for row in rows[:max(limit, 0)]]
+        self._emit("history", {"rows": self._history})
+
+    def _get_target(self, _args: dict[str, Any]) -> dict[str, Any]:
+        self._bridge.refresh_target()
+        return self._target
+
+    def _target_loaded(self, target: dict[str, Any]) -> None:
+        self._target = target
+        self._emit("target", target)
+
+    def _get_bridge_status(self, _args: dict[str, Any]) -> dict[str, Any]:
+        self._bridge.refresh_input_bridge()
+        return self._bridge_status
+
+    def _bridge_status_loaded(self, status: dict[str, Any]) -> None:
+        self._bridge_status = status
+        self._emit("bridge_status", status)
+
+    def _bridge_reinstalled(self, error: str) -> None:
+        self._reinstall_error = error
+
+    def _reinstall_bridge(self, _args: dict[str, Any]) -> dict[str, Any]:
+        self._require_idle("请先停止正在运行的任务，再重装桥接器。")
+        self._reinstall_error = ""
+        self._bridge.reinstall_input_bridge()
+        if self._reinstall_error:
+            raise RuntimeError(self._reinstall_error)
+        return self._bridge_status
+
+    @staticmethod
+    def _validate_executable(args: dict[str, Any]) -> dict[str, Any]:
+        path = validate_executable_path(str(args.get("path") or ""), executable_name=GAME_EXECUTABLE)
+        return {"valid": path is not None, "path": str(path) if path is not None else ""}
+
+    @staticmethod
+    def _detect_executable(args: dict[str, Any]) -> dict[str, Any]:
+        if str(args.get("path") or "").strip():
+            return DesktopHost._validate_executable(args)
+        matches = find_registry_executables(display_name_fragment=GAME_NAME, executable_name=GAME_EXECUTABLE)
+        return {"valid": bool(matches), "path": str(matches[0]) if matches else "",
+                "matches": [str(path) for path in matches]}
+
+    def _run_workflow(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._require_idle()
+        options = object_value(args.get("options", {}), "流程选项")
+        requests, close_on_failure = prepare_workflow(self._settings, args.get("steps"), options)
+        self._workflow_id = uuid4().hex
+        self._workflow_active = True
+        self._workflow_error = ""
+        self._workflow_error_payload = None
+        self._recovery_snapshot = None
+        self._close_on_failure = close_on_failure
+        self._pending = deque(requests)
+        self._workflow_steps = {}
+        self._workflow_results = {}
+        self._last_result = None
+        self._latest_progress = None
+        self._stopping = False
+        self._mark("workflow", "running", "开始执行工作流程。")
+        for request in requests:
+            self._mark(request.step, "waiting", "等待执行", request=request)
+        self._publish_state()
+        QTimer.singleShot(0, self._advance)
+        return {"accepted": True, "workflow_id": self._workflow_id}
+
+    def _run_tool(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._require_idle()
+        request = prepare_tool(self._settings, str(args.get("task_ref") or ""), str(args.get("mode") or ""),
+                               object_value(args.get("inputs", {}), "任务参数"))
+        return self._accept_run(request)
+
+    def _run_trade(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._run_workflow({"steps": [{"id": "trade", "inputs": args.get("inputs", {})}]})
+
+    def _run_battle(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._require_idle()
+        requests, _ = prepare_workflow(self._settings, [{"id": "battle", "inputs": args.get("inputs", {})}], {})
+        requests[0].step = ""
+        return self._accept_run(requests[0])
+
+    def _preview_trade(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._run_tool({"task_ref": logic.PC_TRADE_PREVIEW_TASK_REF, "inputs": args.get("inputs", {})})
+
+    def _accept_run(self, request: RunRequest) -> dict[str, Any]:
+        self._set_active(request)
+        self._last_result = None
+        self._stopping = False
+        self._publish_state()
+        QTimer.singleShot(0, self._dispatch)
+        return {"accepted": True, "task_ref": request.task_ref, "task_id": request.task_id, "mode": request.mode}
+
+    def _set_active(self, request: RunRequest) -> None:
+        self._active = request
+        self._cid = ""
+        self._last_poll = None
+        self._latest_progress = None
+        self._inspector_view = None
+
+    def _advance(self) -> None:
+        if self._shutdown or not self._workflow_active or self._active or self._bridge.busy:
+            return
+        if self._stopping or not self._pending:
+            self._finish_workflow()
+            return
+        request = self._pending.popleft()
+        self._set_active(request)
+        if request.parent:
+            self._mark(request.parent, "running", "准备货运")
+        self._mark(request.step, "running", f"正在执行{request.label}", request=request)
+        self._dispatch()
+
+    def _dispatch(self) -> None:
+        request = self._active
+        if request is None or self._shutdown or self._stopping:
+            return
+        self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
+        if request.task_id and request.mode not in {"cache", "scan", "plan"}:
+            shown_inputs = request.inputs.get("config", request.inputs) if request.task_id == "affix_refresh" else request.inputs
+            if request.task_id == "daily_rewards":
+                shown_inputs = {"component": request.mode}
+            self._progress.begin(request.task_id, shown_inputs, mode=request.mode)
+        if request.kind == "trade_run":
+            inputs = dict(request.inputs)
+            if self._recovery_snapshot is not None:
+                inputs["recovery_snapshot"] = self._recovery_snapshot
+            self._bridge.run_pc_trade(inputs, request.timeout_sec)
+        elif request.kind == "trade_preview":
+            self._bridge.preview_pc_trade(request.inputs, request.timeout_sec)
+        elif request.kind == "battle_run":
+            self._bridge.run_pc_battle(request.inputs, request.timeout_sec)
+        else:
+            self._bridge.run_pc_task(request.task_ref, request.inputs, request.label, request.timeout_sec)
+
+    def _mark(self, step: str, state: str, detail: str, *, request: RunRequest | None = None,
+              result: dict[str, Any] | None = None, cid: str | None = None) -> None:
+        previous = self._workflow_steps.get(step, {})
+        data = {"id": step, "step": step, "state": state, "detail": detail, "workflow_id": self._workflow_id,
+                "label": request.label if request else previous.get("label", "工作流程"),
+                "parent": request.parent if request else previous.get("parent", ""),
+                "task_ref": request.task_ref if request else previous.get("task_ref", ""),
+                "cid": cid if cid is not None else previous.get("cid", "")}
+        self._workflow_steps[step] = data
+        if result is not None and step != "workflow":
+            self._workflow_results[step] = result
+        self._emit("workflow_step", {**data, "result": result} if result is not None else data)
+
+    def _mark_current(self, state: str, detail: str, result: dict[str, Any] | None = None) -> None:
+        request = self._active
+        if not self._workflow_active or not request or not request.step:
+            return
+        self._mark(request.step, state, detail, request=request, cid=self._cid, result=result)
+        if request.parent and state in {"stopping", "cancelled", "failed"}:
+            self._mark(request.parent, state, detail, cid=self._cid)
+
+    def _started(self, item: dict[str, Any]) -> None:
+        self._emit("progress", {**self._route(), "phase": "started", "item": item,
+                                "label": item.get("label", ""), **(self._inspector_view or {})})
+
+    def _dispatched(self, payload: dict[str, Any]) -> None:
+        self._cid = logic.extract_run_id(payload)
+        if self._workflow_active and self._active:
+            self._mark_current("running", f"正在执行{self._active.label}")
+        self._emit("progress", {**payload, **self._route(), "phase": "dispatched"})
+        self._publish_state()
+
+    def _run_updated(self, payload: dict[str, Any]) -> None:
+        if self._active is None or payload == self._last_poll:
+            return
+        self._last_poll = payload
+        if self._active.task_ref == logic.PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF:
+            snapshot = logic.extract_deep_dive_planned_run_result(payload)
+            if snapshot:
+                self._progress.progress(self._active.task_id, snapshot)
+        self._emit("progress", {**payload, **self._route(), "phase": "snapshot", "payload": payload,
+                                **(self._inspector_view or {})})
+
+    def _inspector(self, task_id: str, view: dict[str, Any], state: str) -> None:
+        self._inspector_view = {"task_id": task_id, "view": view, "view_state": state}
+
+    def _backend_progress(self, event: dict[str, Any]) -> None:
+        if self._active is None:
+            return
+        item = self._active
+        if item.task_id:
+            self._progress.progress(item.task_id, event)
+        data = {**event, **self._route(), "phase": "event", **(self._inspector_view or {})}
+        self._latest_progress = data
+        self._emit("progress", data)
+
+    def _cancel(self, _args: dict[str, Any]) -> dict[str, Any]:
+        if not self._busy():
+            return {"accepted": False, "cancel_requested": False, "stopping": False}
+        self._cancel_error = ""
+        if self._workflow_active:
+            self._stop_workflow_steps()
+        if self._bridge.busy:
+            self._bridge.cancel_current()
+        else:
+            self._cancel_before_dispatch()
+            if self._workflow_active:
+                self._finish_workflow()
+        self._publish_state()
+        return {"accepted": not self._cancel_error, "cancel_requested": not self._cancel_error,
+                "message": self._cancel_error, "stopping": self._stopping, "cid": self._cid}
+
+    def _cancel_before_dispatch(self) -> None:
+        if self._active:
+            self._result({"status": "cancelled", "message": "派发前已停止",
+                          "gui_item": {"task_ref": self._active.task_ref, "kind": self._active.kind},
+                          "final_result": {"user_data": {}}})
+        self._active = None
+
+    def _stop_workflow_steps(self) -> None:
+        self._pending.clear()
+        self._stopping = True
+        self._mark_current("stopping", "等待执行端停止确认")
+
+    def _cancel_requested(self, payload: dict[str, Any]) -> None:
+        if self._workflow_active and not self._stopping:
+            self._stop_workflow_steps()
+        self._stopping = True
+        self._emit("progress", {**payload, **self._route(), "phase": "cancel_requested"})
+        self._publish_state()
+
+    def _failure(self, payload: dict[str, Any]) -> None:
+        stage = str(payload.get("stage") or "")
+        if stage in {"list_tasks", "list_runs"}:
+            self._lookup_errors[stage] = str(payload.get("error") or "")
+            self._emit("failure", {**payload, **failure_fields(payload)})
+            return
+        active = self._active
+        data = {**self._route(), **payload, **failure_fields(payload, active.label if active else "")}
+        message = str(data.get("failure_text") or payload.get("error") or "执行中断。")
+        if stage == "poll_run" and payload.get("recoverable"):
+            self._emit("progress", {**data, "phase": "poll_error"})
+            self._log_event(message)
+            return
+        if active and stage == "run_task":
+            if active.task_id:
+                self._progress.finish(active.task_id, {"reason": message}, "failed")
+            if self._workflow_active:
+                self._abort_workflow(message, data)
+        if stage == "cancel_task":
+            self._cancel_error = message
+            if not self._workflow_active:
+                self._stopping = False
+        self._emit("failure", {**data, **(self._inspector_view or {})})
+
+    def _result(self, payload: dict[str, Any]) -> None:
+        active = self._active
+        if active is None:
+            return
+        final = logic.extract_final_result(payload)
+        failure = failure_fields(payload, active.label)
+        data = {**payload, **self._route(), **failure, "business": final,
+                "result_text": failure.get("failure_text") or logic.render_result_text(payload)}
+        if active.kind in {"trade_run", "trade_preview"}:
+            summary = logic.trade_result_summary(payload)
+            if active.kind == "trade_run":
+                passenger = logic.extract_freight_passenger_cleanup_evidence(payload, expected_cid=self._cid)
+                if passenger:
+                    summary["passenger"] = passenger
+            data["trade_summary"] = summary
+        if active.kind == "battle_run":
+            data["battle_cleanup"] = logic.extract_battle_cleanup_evidence(payload, expected_cid=self._cid)
+        if active.task_id:
+            self._complete_inspector(active, data, final)
+            data.update(self._inspector_view or {})
+        self._last_result = data
+        self._emit("result", data)
+        if self._workflow_active:
+            self._complete_workflow_step(active, data, final)
+
+    def _complete_inspector(self, active: RunRequest, data: dict[str, Any], result: dict[str, Any]) -> None:
+        tool = TOOLS_BY_REF[active.task_ref]
+        reason = data.get("failure_text")
+        if tool.result_key:
+            selected = result.get(tool.result_key)
+            business = dict(selected) if isinstance(selected, dict) else {}
+        else:
+            business = dict(data.get("trade_summary") if active.kind == "trade_preview" else result)
+        if reason:
+            business["reason"] = reason
+        status = logic.extract_status(data)
+        state = "success"
+        if status == "cancelled" or data.get("gui_soft_stop_requested"):
+            state = "cancelled"
+        elif reason or not successful_result(data, business) or not business:
+            state = "failed"
+        elif active.task_id == "daily_rewards" and (
+            business.get("success") is not True or business.get("component") != active.mode
+            or business.get("returned_to_main") is not True
+            or business.get("status") not in {"collected", "nothing_to_claim", "skipped_no_reminder"}
+        ):
+            state = "failed"
+        elif active.task_id in {"calculation_recording", "eternal_scuffle"} and business.get("status") != "completed":
+            state = "failed"
+        elif active.mode == "planned_run" and (
+            business.get("success") is not True or business.get("terminal_reached") is not True
+            or business.get("status") != "completed"
+        ):
+            state = "failed"
+        data["task_result"] = business
+        self._progress.finish(active.task_id, business, state)
+
+    def _complete_workflow_step(self, request: RunRequest, payload: dict[str, Any], result: dict[str, Any]) -> None:
+        if self._stopping or self._shutdown:
+            self._mark_current("cancelled", "执行端已确认任务结束", payload)
+            return
+        try:
+            item = payload.get("gui_item")
+            if not isinstance(item, dict) or item.get("task_ref") != request.task_ref:
+                raise ValueError(f"{request.label}返回了不匹配的任务结果。")
+            if request.step == "battle":
+                if (logic.extract_status(payload) != "success" or payload.get("gui_timeout_cancelled")
+                        or payload.get("gui_soft_stop_requested")):
+                    raise ValueError(payload.get("failure_text") or "作战执行异常或被取消。")
+                state, detail = logic.battle_continuation_detail(result)
+            elif not successful_result(payload, result):
+                raise ValueError(payload.get("failure_text") or f"{request.label}未成功完成。")
+            elif request.step == "refresh_recovery":
+                state, detail = self._finish_recovery(result, request.inputs["profile_sections"])
+            elif request.step == "rewards":
+                state, detail = logic.reward_continuation_detail(result, request.inputs)
+            else:
+                state, detail = "success", f"{request.label}已完成"
+        except ValueError as exc:
+            self._abort_workflow(str(exc), payload)
+        else:
+            self._mark_current(state, detail, payload)
+            if request.step in {"battle", "refresh_recovery"}:
+                self._log(detail)
+
+    def _finish_recovery(self, result: dict[str, Any], sections: list[str]) -> tuple[str, str]:
+        player = logic.validate_recovery_refresh(result, sections)
+        self._recovery_snapshot = player
+        fatigue = player["status"]["fatigue"]
+        recovery = player.get("recovery", {})
+        resources = [f"疲劳 {fatigue['current']}/{fatigue['max']}"]
+        if (water := recovery.get("sparkling_water")) is not None and "sparkling_water" in sections:
+            resources.append(f"气泡水 {water['remaining_free_uses']}/{water['daily_free_limit']} 次")
+        if (bento := recovery.get("bento_count")) is not None and "bento_count" in sections:
+            resources.append(f"便当 {bento['count']} 份")
+        return "success", f"货运前数据已刷新：{'，'.join(resources)}，数据已保存（CID: {self._cid}）"
+
+    def _abort_workflow(self, message: str, payload: dict[str, Any]) -> None:
+        if not self._workflow_error:
+            self._workflow_error = message
+            self._workflow_error_payload = payload
+        self._mark_current("failed", message, payload)
+        self._pending = deque(row for row in self._pending if self._close_on_failure and row.step == "close")
+        if self._pending:
+            self._log("流程失败，按设置继续执行关闭游戏。")
+
+    def _finish_workflow(self) -> None:
+        if self._workflow_error:
+            status, message = "failed", self._workflow_error
+        elif self._stopping or self._shutdown:
+            status, message = "cancelled", "流程已停止。"
+        else:
+            status, message = "success", "全部启用任务已完成。"
+        trade_summary = self._workflow_results.get("trade", {}).get("trade_summary", {})
+        attention = logic.freight_passenger_attention(trade_summary.get("passenger"), cancelled=status != "success")
+        if attention:
+            message = f"{message} {attention}"
+        if trade_summary.get("rubbish_recycling_status"):
+            recycling = logic.freight_rubbish_recycling_text(trade_summary)
+            if recycling:
+                message = f"{message} · {recycling}"
+        if status != "success":
+            for step, data in list(self._workflow_steps.items()):
+                if data["state"] == "waiting":
+                    self._mark(step, "skipped", "流程已停止，未执行")
+        self._mark("workflow", status, message, result=self._workflow_error_payload)
+        self._log(message)
+        self._workflow_active = False
+        self._pending.clear()
+        self._recovery_snapshot = None
+        self._stopping = False
+        self._publish_state()
+
+    def _busy_changed(self, busy: bool) -> None:
+        if not busy:
+            self._active = None
+            self._cid = ""
+            if not self._workflow_active:
+                self._stopping = False
+            QTimer.singleShot(0, self._drained)
+        self._publish_state()
+
+    def _drained(self) -> None:
+        if self._shutdown:
+            if self._workflow_active:
+                self._finish_workflow()
+            if not self._closed and not self._shutdown_error:
+                self._bridge.close()
+        else:
+            self._advance()
+
+    def _log_event(self, message: str) -> None:
+        self._emit("log", {**self._route(), "message": message})
+
+    def _log(self, message: str) -> None:
+        logger.info("[DesktopHost] %s", message)
+        self._log_event(message)
+
+    def _request_shutdown(self, args: dict[str, Any]) -> dict[str, Any]:
+        force = args.get("force", False)
+        if type(force) is not bool:
+            raise ValueError("force 必须为布尔值。")
+        self._shutdown = True
+        self._publish_state()
+        QTimer.singleShot(0, self._force_close if force else self._graceful_close)
+        return {"accepted": True, "pending": not self._closed, "force": force}
+
+    def _graceful_close(self) -> None:
+        if self._closed or self._shutdown_error:
+            return
+        if self._workflow_active:
+            self._stop_workflow_steps()
+        if not self._bridge.busy:
+            self._cancel_before_dispatch()
+            self._drained()
+        elif self._active and self._active.kind == "battle_run":
+            # The bridge requires positive native-automation cleanup evidence here.
+            self._bridge.close()
+        else:
+            self._bridge.cancel_current()
+
+    def _force_close(self) -> None:
+        if not self._closed:
+            self._bridge.request_shutdown(force=True)
+            self._bridge.close()
+
+    def _bridge_closed(self) -> None:
+        self._closed = True
+        QTimer.singleShot(0, QCoreApplication.quit)
+
+    def _bridge_close_failed(self, message: str) -> None:
+        self._shutdown_error = message
+        self._emit("failure", {**self._route(), "stage": "shutdown", "error": message, "failure_text": message})
+        self._publish_state()
+
+    @Slot()
+    def _on_disconnect(self) -> None:
+        self._connected = False
+        self._shutdown = True
+        self._graceful_close()
+        if not self._closed:
+            # The controller is gone. Give its child time to finish cancellation.
+            QTimer.singleShot(30_000, self._force_close)

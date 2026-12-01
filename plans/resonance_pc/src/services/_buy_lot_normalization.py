@@ -1,8 +1,25 @@
-"""Plan-private buy-lot row normalization shared by market and planner loaders."""
+"""Buy-lot metadata validation and row normalization for market and planner loaders."""
 
 from __future__ import annotations
 
 from typing import Any, Callable, Dict
+
+
+DEFAULT_BUY_LOT_SCHEMA_VERSION = "1.0.0"
+
+
+def validate_buy_lot_schema(
+    payload: Any, *, expected_version: str, error_factory: Callable[..., Exception]
+) -> str:
+    if not isinstance(payload, dict):
+        raise error_factory(code="buy_lot_invalid", message="buy_lot payload must be an object.")
+    version = str(payload.get("schema_version") or "").strip()
+    if version != expected_version:
+        raise error_factory(
+            code="buy_lot_invalid",
+            message=f"Unsupported buy_lot schema_version '{version}', expected '{expected_version}'.",
+        )
+    return version
 
 
 def normalize_city_product_buy_lot(

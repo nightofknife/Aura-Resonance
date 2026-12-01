@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 import yaml
-from jinja2.nativetypes import NativeEnvironment
+from tests.freight_task_templates import render_run_params
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -121,7 +121,7 @@ def test_task_schema_and_template_forward_interval():
     for value in [0.1, 0.5, 3.5, 60]:
         ok, inputs = validator.validate_inputs_against_meta(spec["meta"]["inputs"], {"auto_pickup": True, "auto_pickup_interval_sec": value})
         assert ok, inputs
-        params = {key: NativeEnvironment().from_string(expr).render(inputs=inputs) for key, expr in spec["steps"]["run"]["params"].items()}
+        params = render_run_params(spec, inputs)
         inspect.signature(trade.resonance_pc_auto_cycle_trade_flow).bind(**params)
         assert params["auto_pickup_interval_sec"] == value
     ok, defaults = validator.validate_inputs_against_meta(spec["meta"]["inputs"], {})

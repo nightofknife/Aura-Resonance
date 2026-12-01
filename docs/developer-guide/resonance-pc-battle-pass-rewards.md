@@ -55,7 +55,7 @@
 异常带 `code/message/detail`，含最后页面、当前通行证、已处理项及点击次数。
 
 运行素材位于 `templates/rewards/battle_pass/`，参数目录为
-`data/meta/battle_pass_templates_pc.json`。站场入口与「标准手册」徽标位于 `templates/navigation/station_main/`。
+`data/meta/battle_pass_templates_pc.json`。主页锚点引用 `templates/navigation/global/city_main.png`。站场入口与「标准手册」徽标位于 `templates/navigation/station_main/`。
 弹层图标为 46×45，二值遮罩只包含白色主体，排除文字、加号和黑色背景。
 先用带遮罩的平方差确认白色笔画，再在同一帧、同一位置、同一遮罩内确认笔画的灰度变化，
 避免将浅色面板当作图标；不引入其他弹层锚点。两次匹配阈值分别为 0.9 和 0.5。

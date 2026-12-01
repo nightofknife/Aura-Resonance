@@ -3,7 +3,7 @@ auto_cycle_trade_pc:
     role: user_task
     domain: 商贸运输
     title: Exact Auto Trade (PC)
-    description: Plan one exact full-budget route from a frozen market snapshot and execute it once.
+    description: Plan freight segments from a frozen market snapshot and replan after each settled segment.
     entry_point: true
     inputs:
       - name: market_source_mode
@@ -12,6 +12,13 @@ auto_cycle_trade_pc:
         default: automatic
         enum: [automatic, columba, mirror]
         description: 行情来源（自动、科伦巴直连或蜜瓜转接）。
+      - name: market_refresh_interval_minutes
+        type: number
+        required: false
+        default: 10
+        strict_integer: true
+        min: 1
+        description: 商品价格刷新间隔（分钟）。规划前复用有效期内的行情，到期重新获取。
       - name: market_proxy_mode
         type: string
         required: false
@@ -77,6 +84,12 @@ auto_cycle_trade_pc:
         required: false
         default: 750
         min: 1
+      - name: carriage_pool
+        type: dict
+        additionalProperties: true
+        required: false
+        default: {}
+        description: 各车型可填本趟可调度总数，或用 mounted 与 reserve 分别填写车上可卸和车库备用节数。空表保持当前编组。
       - name: book_budget
         type: number
         strict_integer: true
@@ -264,6 +277,11 @@ auto_cycle_trade_pc:
         required: false
         default: false
         description: 不定线路至少到达一次设有垃圾处理中心的城市，并在首次到站时回收。
+      - name: plan_sparkling_water
+        type: boolean
+        required: false
+        default: false
+        description: 安排本次货运至少喝一次免费气泡水。
       - name: city_tax_rates_bps
         type: dict
         required: false
@@ -1479,12 +1497,16 @@ auto_cycle_trade_pc:
       action: aura.run_task
       params:
         task_ref: tasks:trade_start_preflight_pc.yaml:trade_start_preflight_pc
-        inputs: {}
+        inputs:
+          auto_passenger: "{{ inputs.auto_passenger }}"
+        result_assertions:
+          ok: true
     run:
       action: resonance_pc.auto_cycle_trade_flow
       depends_on: preflight
       params:
         market_source_mode: "{{ inputs.market_source_mode | default('automatic') }}"
+        market_refresh_interval_minutes: "{{ inputs.market_refresh_interval_minutes | default(10) }}"
         market_proxy_mode: "{{ inputs.market_proxy_mode | default('automatic') }}"
         market_proxy_port: "{{ inputs.market_proxy_port | default(none) }}"
         auto_passenger: "{{ inputs.auto_passenger | default(false) }}"
@@ -1498,6 +1520,8 @@ auto_cycle_trade_pc:
         target_profit: "{{ inputs.target_profit }}"
         fatigue_budget: "{{ inputs.fatigue_budget | default(700) }}"
         cargo_capacity: "{{ inputs.cargo_capacity | default(750) }}"
+        carriage_pool: "{{ inputs.carriage_pool | default({}) }}"
+        preflight_carriage_snapshot: "{{ nodes.preflight.output.carriage_snapshot }}"
         book_budget: "{{ inputs.book_budget | default(0) }}"
         book_limit_per_stop: "{{ inputs.book_limit_per_stop | default(none) }}"
         book_profit_threshold: "{{ inputs.book_profit_threshold | default(500000) }}"
@@ -1511,6 +1535,7 @@ auto_cycle_trade_pc:
         required_arrivals: "{{ inputs.required_arrivals | default({}) }}"
         ignore_unmet_arrivals: "{{ inputs.ignore_unmet_arrivals | default(false) }}"
         require_rubbish_recycling: "{{ inputs.require_rubbish_recycling | default(false) }}"
+        plan_sparkling_water: "{{ inputs.plan_sparkling_water | default(false) }}"
         city_prestige: "{{ inputs.city_prestige | default({'default': 20, 'overrides': {}}) }}"
         city_tax_rates_bps: "{{ inputs.city_tax_rates_bps | default({}) }}"
         product_unlocks: "{{ inputs.product_unlocks | default({'mode': 'all', 'product_ids': []}) }}"
@@ -1548,6 +1573,7 @@ auto_cycle_trade_pc:
         trade_result: "{{ nodes.run.output }}"
   returns:
     auto_passenger: "{{ nodes.finish.output.auto_passenger | default(false) }}"
+    carriage_snapshot: "{{ nodes.preflight.output.carriage_snapshot }}"
     passenger: "{{ nodes.finish.output.passenger | default(none) }}"
     expected_passenger_revenue: "{{ nodes.finish.output.expected_passenger_revenue | default(none) }}"
     expected_combined_profit: "{{ nodes.finish.output.expected_combined_profit | default(none) }}"
@@ -1628,6 +1654,9 @@ auto_cycle_trade_pc:
     assumptions: "{{ nodes.finish.output.assumptions }}"
     warnings: "{{ nodes.finish.output.warnings }}"
     route: "{{ nodes.finish.output.route }}"
+    committed_segment: "{{ nodes.finish.output.committed_segment | default(none) }}"
+    provisional_route: "{{ nodes.finish.output.provisional_route | default([]) }}"
+    visit_offset: "{{ nodes.finish.output.visit_offset | default(0) }}"
     execution: "{{ nodes.finish.output.execution }}"
     final_sale: "{{ nodes.finish.output.final_sale }}"
     trade_goods_investment: "{{ nodes.finish.output.trade_goods_investment | default(none) }}"

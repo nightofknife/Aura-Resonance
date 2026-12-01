@@ -21,37 +21,21 @@ from .logic import (
 from .black_moon_catalog import normalize_black_moon_settings
 from .affix_catalog import normalize_affix_inputs
 from .battle_plan import default_battle_editor_inputs, normalize_battle_editor_inputs
+from .trade_catalog import PC_TRADE_CITY_OPTIONS
 from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SETTINGS, normalize_passenger_settings
+from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     validate_book_limit_per_stop,
 )
-from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
-
-
-PC_TRADE_CITY_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("1", "修格里城"),
-    ("2", "铁盟哨站"),
-    ("3", "七号自由港"),
-    ("4", "澄明数据中心"),
-    ("5", "阿妮塔战备工厂"),
-    ("6", "阿妮塔能源研究所"),
-    ("7", "荒原站"),
-    ("8", "曼德矿场"),
-    ("9", "淘金乐园"),
-    ("10", "阿妮塔发射中心"),
-    ("11", "海角城"),
-    ("12", "云岫桥基地"),
-    ("13", "汇流塔"),
-    ("14", "远星大桥"),
-    ("15", "岚心城"),
-    ("16", "栖羽站"),
-    ("17", "塔图站"),
-    ("18", "黑月游乐城"),
-    ("19", "贡露城"),
-    ("20", "维蒂林场"),
-    ("21", "武林源"),
+from packages.resonance_shared.market_proxy import (
+    DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
+    normalize_market_proxy,
+    validate_market_refresh_interval_minutes,
+    validate_market_source,
 )
+
+
 ALL_PC_TRADE_CITY_IDS = [city_id for city_id, _name in PC_TRADE_CITY_OPTIONS]
 DEFAULT_PC_TRADE_CITY_IDS = [
     city_id for city_id in ALL_PC_TRADE_CITY_IDS if city_id != "21"
@@ -83,6 +67,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "start_city_id": "",
     "fatigue_budget": 700,
     "cargo_capacity": 750,
+    "carriage_pool": {},
     "book_budget": 0,
     "book_limit_per_stop": 0,
     "trade_mode": "free",
@@ -107,6 +92,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "required_arrivals": {},
     "ignore_unmet_arrivals": False,
     "require_rubbish_recycling": False,
+    "plan_sparkling_water": False,
     "city_prestige": {"default": 20, "overrides": {}},
     "city_tax_rates_bps": {},
     "product_unlocks": {"mode": "all", "product_ids": []},
@@ -143,6 +129,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "start_city_id",
     "fatigue_budget",
     "cargo_capacity",
+    "carriage_pool",
     "book_budget",
     "book_limit_per_stop",
     "trade_mode",
@@ -167,6 +154,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "required_arrivals",
     "ignore_unmet_arrivals",
     "require_rubbish_recycling",
+    "plan_sparkling_water",
     "city_prestige",
     "city_tax_rates_bps",
     "product_unlocks",
@@ -174,6 +162,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
 TRADE_PREVIEW_REQUEST_KEYS = (
     *TRADE_PREVIEW_INPUT_KEYS,
     "market_proxy_mode", "market_proxy_port", "market_source_mode",
+    "market_refresh_interval_minutes",
 )
 
 
@@ -351,12 +340,21 @@ class ResonanceConfigRepository:
                         values.get("market_proxy_port"),
                         allow_incomplete=True,
                     )
-                    return {**proxy, "market_source_mode": validate_market_source(
-                        values.get("market_source_mode", "automatic"),
-                    )}
+                    source = validate_market_source(values.get("market_source_mode", "automatic"))
+                    try:
+                        interval = validate_market_refresh_interval_minutes(
+                            values.get("market_refresh_interval_minutes", DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES)
+                        )
+                    except ValueError:
+                        interval = DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES
+                    return {**proxy, "market_source_mode": source, "market_refresh_interval_minutes": interval}
             except (TypeError, ValueError):
                 pass
-        return {**normalize_market_proxy("automatic", None), "market_source_mode": "automatic"}
+        return {
+            **normalize_market_proxy("automatic", None),
+            "market_source_mode": "automatic",
+            "market_refresh_interval_minutes": DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
+        }
 
     def save_market_proxy(self, values: Mapping[str, Any]) -> None:
         normalized = normalize_market_proxy(
@@ -365,6 +363,11 @@ class ResonanceConfigRepository:
             allow_incomplete=True,
         )
         normalized["market_source_mode"] = validate_market_source(values.get("market_source_mode", "automatic"))
+        normalized["market_refresh_interval_minutes"] = (
+            validate_market_refresh_interval_minutes(values["market_refresh_interval_minutes"])
+            if "market_refresh_interval_minutes" in values
+            else self.load_market_proxy()["market_refresh_interval_minutes"]
+        )
         self._save_freight_inputs_json(MARKET_PROXY_KEY, normalized)
 
     def load_trade_preview_inputs(self) -> dict[str, Any]:
@@ -527,6 +530,7 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     if type(merged["auto_passenger"]) is not bool:
         raise ValueError("附加客运开关必须为布尔值。")
     merged["passenger_options"] = normalize_passenger_settings(merged["passenger_options"], migrate_legacy=True)
+    merged["carriage_pool"] = normalize_carriage_pool(merged["carriage_pool"])
     merged["city_tax_rates_bps"] = validate_city_tax_rates_bps(merged["city_tax_rates_bps"])
     merged["allow_stale_market"] = validate_allow_stale_market(merged["allow_stale_market"])
     if merged["trade_mode"] not in ("free", "fixed"):
@@ -570,6 +574,8 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("忽略指定到达次数的选项必须为布尔值。")
     if type(merged["require_rubbish_recycling"]) is not bool:
         raise ValueError("倒一次垃圾开关必须为布尔值。")
+    if type(merged["plan_sparkling_water"]) is not bool:
+        raise ValueError("至少喝一次气泡水开关必须为布尔值。")
     budget = merged["book_budget"]
     if budget is not None and (type(budget) is not int or budget < 0):
         raise ValueError("进货书必须为非负整数或无限。")

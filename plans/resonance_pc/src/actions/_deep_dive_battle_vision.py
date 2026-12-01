@@ -7,14 +7,14 @@ import cv2
 import numpy as np
 
 from ._deep_dive_match_cache import exact_roi_cache
+from ._deep_dive_template_paths import template_path
 
 ROOT = Path(__file__).resolve().parents[2] / "templates/deep_dive/consciousness_deep_dive_single_run"
 
 
 @lru_cache(maxsize=None)
 def template(name):
-    path = (ROOT.parent / 'deep_dive_events/result_exit.png' if name == 'reward_exit_prompt'
-            else ROOT / (name + '.png'))
+    path = template_path(ROOT, name)
     image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if image is None:
         raise FileNotFoundError(name)

@@ -2,13 +2,21 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
-from typing import Any, Callable, Mapping
+from pathlib import Path
+from typing import Any, Callable, Dict, Mapping, Optional
 
 from packages.aura_core.observability.logging.core_logger import logger
+from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from packages.aura_core.scheduler.operation_scope import OperationScope, OperationTimeout, current_operation_scope
 
+from ..services._rubbish_recycling_config import (
+    RUBBISH_RECYCLING_CONFIG_PATH as _CITY_CONFIG_PATH,
+    load_rubbish_recycling_cities,
+)
+from ..services.city_shop_data_pc_service import ResonancePcCityShopDataService
 from ._rubbish_recycling_vision import RECYCLING_CENTER_TOLERANCE, observe_recycling_page
 from .city_shop_navigation_pc_actions import enter_resolved_city_shop
 
@@ -43,6 +51,74 @@ class RubbishRecyclingError(RuntimeError):
 
     def to_dict(self) -> dict:
         return {"code": self.code, "message": self.message, "detail": self.detail}
+
+
+_PLAN_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LOCATION_FILE_PATH = "data/meta/location_pc.json"
+
+
+def check_rubbish_recycling_cancelled() -> None:
+    if is_current_task_cancel_requested():
+        raise asyncio.CancelledError("Rubbish recycling cancelled")
+
+
+def _raise_error(code: str, message: str, detail: Optional[Dict[str, Any]] = None) -> None:
+    logger.error("Rubbish recycling failed code=%s message=%s detail=%s", code, message, detail or {})
+    raise RubbishRecyclingError(code=code, message=message, detail=detail)
+
+
+def _resolve_plan_path(path: str) -> Path:
+    raw = Path(str(path or "").strip())
+    return raw if raw.is_absolute() else _PLAN_ROOT / raw
+
+
+def _load_city_config(config_file_path: str = _CITY_CONFIG_PATH) -> Dict[str, Dict[str, str]]:
+    path = _resolve_plan_path(config_file_path)
+    try:
+        return load_rubbish_recycling_cities(path)
+    except FileNotFoundError:
+        _raise_error("rubbish_city_config_not_found", "rubbish city configuration was not found", {"path": str(path)})
+    except json.JSONDecodeError as exc:
+        _raise_error(
+            "rubbish_city_config_invalid",
+            "rubbish city configuration is not valid JSON",
+            {"path": str(path), "cause": str(exc)},
+        )
+    except ValueError as exc:
+        _raise_error(
+            "rubbish_city_config_invalid",
+            str(exc),
+            {"path": str(path)},
+        )
+
+
+def resolve_rubbish_recycling_city(
+    *,
+    city_id: Any = None,
+    city_name: Any = None,
+    city_key: Any = None,
+    config_file_path: str = _CITY_CONFIG_PATH,
+) -> Optional[Dict[str, str]]:
+    cities = _load_city_config(config_file_path)
+    normalized_id = str(city_id or "").strip()
+    if normalized_id and normalized_id in cities:
+        return {"city_id": normalized_id, **cities[normalized_id]}
+    normalized_name = str(city_name or "").strip()
+    normalized_key = str(city_key or "").strip().lower()
+    for candidate_id, candidate in cities.items():
+        if normalized_name and normalized_name == candidate.get("city_name"):
+            return {"city_id": candidate_id, **candidate}
+        if normalized_key and normalized_key == str(candidate.get("city_key") or "").lower():
+            return {"city_id": candidate_id, **candidate}
+    return None
+
+
+def is_rubbish_recycling_arrival(leg: Mapping[str, Any]) -> bool:
+    return resolve_rubbish_recycling_city(
+        city_id=leg.get("to_city_id"),
+        city_name=leg.get("to_city"),
+        city_key=leg.get("to_city_key"),
+    ) is not None
 
 
 class _RecyclingFlow:
@@ -321,3 +397,42 @@ def run_rubbish_recycling(*, city: Mapping, station: Mapping, app: Any, vision: 
                           check_cancelled=check_cancelled, interaction=interaction).run(
         city_panel_confirmed=city_panel_confirmed,
     )
+
+
+def execute_rubbish_recycling_from_city_panel(
+    *, city_name: str, app: Any, vision: Any,
+    resonance_pc_city_shop_data: ResonancePcCityShopDataService | None,
+    location_file_path: str = DEFAULT_LOCATION_FILE_PATH,
+    city_panel_confirmed: bool = False,
+    interaction=None,
+    check_cancelled: Callable[[], None] = check_rubbish_recycling_cancelled,
+) -> Dict[str, Any]:
+    check_cancelled()
+    if app is None or vision is None or resonance_pc_city_shop_data is None:
+        raise RuntimeError("app/vision/resonance_pc_city_shop_data services are required")
+    city = resolve_rubbish_recycling_city(city_name=city_name)
+    if city is None:
+        _raise_error(
+            "rubbish_city_not_eligible",
+            "the current city is not configured for rubbish recycling",
+            {"city_name": city_name},
+        )
+    point = resonance_pc_city_shop_data.resolve_shop_point(
+        city_name=city["city_name"],
+        shop_name=city["shop_name"],
+        location_file_path=location_file_path,
+    )
+    logger.info(
+        "Rubbish recycling started city_id=%s city=%s station=(%s,%s)",
+        city["city_id"], city["city_name"], point["x"], point["y"],
+    )
+    result = run_rubbish_recycling(
+        city=city, station=point, app=app, vision=vision, check_cancelled=check_cancelled,
+        city_panel_confirmed=city_panel_confirmed, interaction=interaction,
+    )
+    logger.info(
+        "Rubbish recycling completed city=%s status=%s initial_state=%s final_state=%s elapsed_ms=%s",
+        result["city_name"], result["status"], result["initial_state"],
+        result["final_state"], result["elapsed_ms"],
+    )
+    return result

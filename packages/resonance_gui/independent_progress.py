@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import Any
 
-from .config_repository import PC_TRADE_CITY_OPTIONS
-from .logic import expected_profit_per_fatigue, market_fallback_notice
+from .logic import expected_profit_per_fatigue, freight_planned_water_text, market_fallback_notice, market_price_status_text
+from .trade_catalog import PC_TRADE_CITY_NAMES
 
 
 def _map(value: Any) -> Mapping:
@@ -88,16 +88,16 @@ def _trade(p: Mapping, inputs: Mapping, state: str) -> dict:
     plan = summary if summary and state == "running" else p
     city = _map(p.get("initial_city"))
     city_key = city.get("city_name") or p.get("current_city") or city.get("city_id") or inputs.get("start_city_id")
-    city_name = dict(PC_TRADE_CITY_OPTIONS).get(city_key, city_key)
+    city_name = PC_TRADE_CITY_NAMES.get(city_key, city_key)
     mode = p.get("trade_mode") or inputs.get("trade_mode")
     basis = [("试算起点", city_name), ("线路模式", {"fixed": "固定线路", "free": "不定线路"}.get(mode))]
     rows = []
     focus = ("预计净收益", "等待试算" if state == "idle" else "等待方案")
     meter = None
     stage = p.get("stage")
-    title = "等待货运试算" if state == "idle" else "正在更新市场行情"
+    title = "等待货运试算" if state == "idle" else "正在获取商品价格"
     if stage == "market" and p.get("state") == "completed":
-        title = "行情已就绪"
+        title = market_price_status_text(data.get("source"))
     elif stage == "planning":
         title = "正在计算货运方案"
         if p.get("state") == "progress":
@@ -132,10 +132,14 @@ def _trade(p: Mapping, inputs: Mapping, state: str) -> dict:
     if state in {"cancelled", "failed"} or title == "本次未生成可执行路线":
         focus = ("本次方案", "未确认可执行路线")
         meter = None
+    if water := freight_planned_water_text(plan):
+        rows.append(("气泡水", water))
     market = dict(plan)
     if stage == "market" and data.get("source"):
         market.update(market_source=data["source"], market_fetched_at=data.get("fetched_at"),
                       market_stale_reason=data.get("stale_reason"))
+    if stage != "market" and market.get("market_source"):
+        basis.append(("商品价格", market_price_status_text(market["market_source"])))
     note = _error(p) if state in {"failed", "cancelled"} else market_fallback_notice(market)
     return _view(title, note=note, focus=focus, meter=meter,
                  groups=[("路线与成本", rows), ("试算依据", basis)])

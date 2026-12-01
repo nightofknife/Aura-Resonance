@@ -50,7 +50,7 @@ def test_options_are_strict_and_do_not_mutate_shared_defaults():
 
 
 @pytest.mark.parametrize("changes", [
-    {"seat_capacity": True}, {"seat_capacity": 0}, {"flyer_target": "10"},
+    {"seat_capacity": True}, {"seat_capacity": -1}, {"flyer_target": "10"},
     {"flyer_target": 1.0}, {"transport_level": 101}, {"seat_level": 0},
     {"scores": {"comfort": False}}, {"scores": {"invented": 1}},
     {"furniture_bonus_bps": -1}, {"cleanliness_bps": 10001},
@@ -59,6 +59,13 @@ def test_options_are_strict_and_do_not_mutate_shared_defaults():
 def test_invalid_parameters_are_rejected(changes):
     with pytest.raises(ValueError):
         normalize_passenger_options({"seat_capacity": 64, **changes})
+
+
+def test_freight_only_formation_cannot_recruit_passengers(simple_model):
+    options = normalize_passenger_options({"seat_capacity": 0, "flyer_target": 10})
+    assert not planner.can_plan_passenger_trip(options, None, ["A", "B"])
+    plan = planner.build_passenger_plan(route("A", "B"), options, inventory=100)
+    assert plan["trips"] == [] and plan["expected_flyers_used"] == 0
 
 
 def test_server_day_boundary_is_utc_plus_eight_at_five():

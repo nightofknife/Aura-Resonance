@@ -7,7 +7,7 @@ import json
 from typing import Any
 
 from packages.resonance_shared.battle_schedule import (
-    WEEKDAYS, WEEKDAY_LABELS, battle_game_day, normalize_battle_day,
+    WEEKDAYS, WEEKDAY_LABELS, battle_game_day, normalize_battle_day, normalize_battle_week,
 )
 from .battle_catalog import STRUCTURAL_STAGE_LABELS, battle_catalog_path
 
@@ -49,21 +49,7 @@ def normalize_battle_editor_inputs(values: Mapping[str, Any]) -> dict[str, Any]:
     if is_week:
         if "weekly_plan" in values and any(key in values for key in ("jobs", "structural_types")):
             raise ValueError("周计划不能与当天作战输入同时保存。")
-        week = values.get("weekly_plan", values)
-        if not isinstance(week, Mapping):
-            raise ValueError("每周作战计划必须是对象。")
-        if "days" in week:
-            if set(week) - {"days", "schema_version"}:
-                raise ValueError("每周作战计划包含未知字段。")
-            version = week.get("schema_version", 1)
-            if type(version) is not int or version != 1:
-                raise ValueError("不支持的每周作战计划版本。")
-            days = week["days"]
-        else:
-            days = week
-        if not isinstance(days, Mapping) or set(days) - set(WEEKDAYS):
-            raise ValueError("周计划只接受 mon 到 sun 七个星期键。")
-        normalized = {day: normalize_battle_day(days.get(day, {})) for day in WEEKDAYS}
+        normalized = normalize_battle_week(values.get("weekly_plan", values))
     else:
         legacy = normalize_battle_day(values)
         catalog = json.loads(battle_catalog_path().read_text(encoding="utf-8"))

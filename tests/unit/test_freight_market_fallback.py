@@ -18,7 +18,7 @@ from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.services import resonance_pc_market_data_service as market
 from plans.resonance_pc.src.services.resonance_pc_freight_parameters import FREIGHT_PLANNING_KEYS
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full
+from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full, scripted_planner
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,8 +72,9 @@ def test_cache_default_or_false_blocks_before_planning_and_trade(harness, monkey
     assert final["success"] is False and final["bento_consumption"]["triggered"] is False
     spec = yaml.safe_load((ROOT / "plans/resonance_pc/tasks/auto_cycle_trade_pc.yaml").read_text("utf-8"))["auto_cycle_trade_pc"]
     env = NativeEnvironment(undefined=StrictUndefined)
+    nodes = {"preflight": {"output": {"carriage_snapshot": None}}, "finish": {"output": final}}
     for field, template in spec["returns"].items():
-        value = env.from_string(template).render(nodes={"finish": {"output": final}})
+        value = env.from_string(template).render(nodes=nodes)
         assert not isinstance(value, Undefined), field
 
 
@@ -83,9 +84,15 @@ def test_allowed_cache_and_fresh_continue_with_truthful_provenance(harness, monk
     operations, _ = harness
     install_market(monkeypatch, stale)
     planner_calls = []
+    route = routes()
+    for leg in route:
+        leg.update(buy_products=["样品"], buy_product_ids=["sample"],
+                   buys=[{"product_id": "sample", "quantity": 1}], expected_profit_exact="100")
+    next_plan = scripted_planner(route, warnings=["existing warning"])
+
     def plan(**kwargs):
         planner_calls.append(kwargs)
-        return {"status": "ok", "route": routes(), "warnings": ["existing warning"]}
+        return next_plan(**kwargs)
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", plan)
     bus = Bus()
     result = run_full(trade_mode=mode, fixed_route_city_ids=["15", "11", "15"],
@@ -95,7 +102,8 @@ def test_allowed_cache_and_fresh_continue_with_truthful_provenance(harness, monk
     assert result["market_source"] == ("fallback_cache" if stale else "refresh")
     assert result["market_refreshed"] is not stale and result["market_fallback_blocked"] is False
     assert result["input_snapshot"]["allow_stale_market"] is allowed
-    assert "allow_stale_market" not in planner_calls[0]
+    assert planner_calls and all("allow_stale_market" not in call for call in planner_calls)
+    assert {call["snapshot_id"] for call in planner_calls} == {"old-market" if stale else "new-market"}
     assert "existing warning" in result["warnings"]
     assert any("历史行情" in warning for warning in result["warnings"]) is stale
     market = next(e for e in bus.events if e["stage"] == "market" and e["state"] == "completed")
@@ -153,6 +161,7 @@ def test_preview_still_allows_cache(monkeypatch):
 def test_manual_market_proxy_is_forwarded_to_refresh_only(harness, monkeypatch, preview):
     refresh_calls = []
     planner_calls = []
+    next_plan = scripted_planner(routes())
 
     def refresh(**kwargs):
         refresh_calls.append(kwargs)
@@ -160,7 +169,7 @@ def test_manual_market_proxy_is_forwarded_to_refresh_only(harness, monkeypatch, 
 
     def plan(**kwargs):
         planner_calls.append(kwargs)
-        return {"status": "ok", "route": routes()}
+        return next_plan(**kwargs)
 
     monkeypatch.setattr(trade, "resonance_pc_market_refresh", refresh)
     monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", plan)
@@ -174,9 +183,11 @@ def test_manual_market_proxy_is_forwarded_to_refresh_only(harness, monkeypatch, 
         result = run_full(auto_sparkling_water=False, **settings)
 
     assert result["success"] is True
-    assert len(refresh_calls) == len(planner_calls) == 1
+    assert len(refresh_calls) == 1
+    assert len(planner_calls) == (1 if preview else 3)
+    assert {call["snapshot_id"] for call in planner_calls} == {"new-market"}
     assert {key: refresh_calls[0][key] for key in settings} == settings
-    assert not (settings.keys() & planner_calls[0].keys())
+    assert all(not (settings.keys() & call.keys()) for call in planner_calls)
 
 
 def test_manual_market_proxy_overrides_windows_bypass_without_automatic_retry(tmp_path, monkeypatch):

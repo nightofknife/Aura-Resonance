@@ -9,7 +9,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from shutil import copyfile
 import sys
 
 sys.dont_write_bytecode = True
@@ -56,7 +55,7 @@ def render_pass_reminder(native):
     return image, mask, [source]
 
 
-def save_render(key, image, mask, source, recipe, profile):
+def save_render(key, image, mask, source, recipe, profile, *, shared_masks=None):
     import numpy as np
     image_path = NATIVE / f"{key}.png"
     image.save(image_path)
@@ -71,7 +70,12 @@ def save_render(key, image, mask, source, recipe, profile):
         else:
             from PIL import Image
             path = NATIVE / f"{key}.mask.png"
-            Image.fromarray(pixels.astype(np.uint8)).save(path)
+            mask_image = Image.fromarray(pixels.astype(np.uint8))
+            if shared_masks is None:
+                mask_image.save(path)
+            else:
+                from _template_png import save_unique_png
+                path, _ = save_unique_png(mask_image, path, shared_masks)
             encoding = "uint8_binary_png"
         item.update(mask=path.relative_to(PLAN).as_posix(), mask_sha256=sha(path), mask_encoding=encoding)
     else:
@@ -81,21 +85,16 @@ def save_render(key, image, mask, source, recipe, profile):
     return item, provenance
 
 
-def reuse_shared(key, profile):
+def city_main_template(profile):
     from PIL import Image
-    source = PLAN / "templates/rewards/daily" / f"{key}.png"
-    target = NATIVE / source.name
-    copyfile(source, target)
-    item = {**profile, "template": target.relative_to(PLAN).as_posix(), "mask": None,
-            "size": list(Image.open(source).size), "sha256": sha(target)}
-    mask = source.with_name(f"{key}.mask.png")
-    if profile["mask_encoding"] != "none":
-        target_mask = NATIVE / mask.name
-        copyfile(mask, target_mask)
-        item.update(mask=target_mask.relative_to(PLAN).as_posix(), mask_sha256=sha(target_mask))
-    provenance = {"file": item["template"], "mask": item["mask"], "sha256": item["sha256"],
-                  "mask_sha256": item.get("mask_sha256"), "source": [{"runtime_file": source.relative_to(ROOT).as_posix(), "sha256": sha(source)}],
-                  "note": "Exact reuse of approved daily runtime asset; not regenerated native pixels."}
+    source = PLAN / "templates/navigation/global/city_main.png"
+    digest = sha(source)
+    with Image.open(source) as image:
+        size = list(image.size)
+    item = {**profile, "template": source.relative_to(PLAN).as_posix(), "mask": None,
+            "size": size, "sha256": digest}
+    provenance = {"file": item["template"], "mask": None, "sha256": digest, "mask_sha256": None,
+                  "source": [{"runtime_file": source.relative_to(ROOT).as_posix(), "sha256": digest}]}
     return item, provenance
 
 
@@ -151,13 +150,15 @@ def main():
     templates["pass_reminder"], sources["pass_reminder"] = save_render(
         "pass_reminder", image, mask, source, {"mask_alpha_floor": 224, "client_scale": native.SCALE},
         profiles["pass_reminder"])
+    tab_masks = {}
     for key, recipe in recipes.items():
-        renderer = render_tab if recipe["renderer_family"] == "tabs" else render_button
+        is_tab = recipe["renderer_family"] == "tabs"
+        renderer = render_tab if is_tab else render_button
         image, mask, source = renderer(native, recipe)
-        templates[key], sources[key] = save_render(key, image, mask, source, recipe, profiles[key])
+        templates[key], sources[key] = save_render(key, image, mask, source, recipe, profiles[key],
+                                                   shared_masks=tab_masks if is_tab else None)
     templates["reward_title"], sources["reward_title"] = save_reward_icon(profiles["reward_title"])
-    for key in ("city_main",):
-        templates[key], sources[key] = reuse_shared(key, profiles[key])
+    templates["city_main"], sources["city_main"] = city_main_template(profiles["city_main"])
     write_json(CATALOG, {"schema_version": 1, "client_size": [1280, 720],
         "provenance": "development/template_sources/rewards/battle_pass/native_provenance.json", "templates": templates})
     write_json(OUT / "native_provenance.json", {"kind": "native_battle_pass_templates", "client_reference": [1280, 720],
@@ -166,7 +167,7 @@ def main():
             "Text and layout use approved Pillow reconstruction recipes, not Unity dynamic rendering.",
             "Historical screenshot scores do not verify newly regenerated images or independent live behavior.",
             "Reward icon uses only the white box component of the daily title; the plus and text are excluded.",
-            "Home anchor reused byte-for-byte from the daily runtime asset."]})
+            "Home anchor comes from the shared navigation template."]})
     print(json.dumps({key: item["size"] for key, item in templates.items()}, ensure_ascii=False))
 
 

@@ -8,7 +8,7 @@ from decimal import Decimal
 from copy import deepcopy
 
 from PySide6.QtCore import QSize, QTimer, Qt, Signal, QSignalBlocker, QRegularExpression
-from PySide6.QtGui import QBrush, QColor, QRegularExpressionValidator
+from PySide6.QtGui import QBrush, QColor, QIcon, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QButtonGroup,
     QAbstractItemView,
@@ -47,7 +47,6 @@ from PySide6.QtWidgets import (
 from ..config_repository import (
     DEFAULT_PC_TRADE_CITY_IDS,
     MAX_BOOK_LIMIT_PER_STOP,
-    PC_TRADE_CITY_OPTIONS,
     TRADE_PREVIEW_INPUT_KEYS,
     TRADE_PREVIEW_REQUEST_KEYS,
     ResonanceConfigRepository,
@@ -60,14 +59,19 @@ from ..logic import (
     validate_city_tax_rates_bps,
     FREIGHT_NET_PROFIT_NOTE,
     freight_book_stop_note,
+    freight_leg_scope,
+    freight_formation_text,
     freight_currency_error,
     freight_settlement_lines,
     freight_passenger_summary_text,
     freight_passenger_attention,
     freight_rubbish_recycling_result,
     freight_rubbish_recycling_text,
+    freight_planned_water_fields,
+    freight_planned_water_text,
     extract_freight_passenger_cleanup_evidence,
     market_fallback_notice,
+    market_price_status_text,
     validate_allow_stale_market,
     TradeProgressState,
     expected_profit_per_fatigue,
@@ -89,8 +93,11 @@ from packages.resonance_shared.freight_parameters import (
     freight_control_state, normalize_fatigue_medicine_limits, validate_freight_recovery_thresholds,
 )
 from packages.resonance_shared.market_proxy import normalize_market_proxy
+from packages.resonance_shared.carriage_parameters import CARRIAGE_TYPES, normalize_carriage_pool
 from ..run_failure import present_run_failure
-from ..trade_catalog import TradeProductGroup, load_trade_product_groups, trade_product_ids
+from ..trade_catalog import (
+    PC_TRADE_CITY_NAMES, PC_TRADE_CITY_OPTIONS, TradeProductGroup, load_trade_product_groups, trade_product_ids,
+)
 from ..black_moon_catalog import BlackMoonCatalogError, load_black_moon_catalog, normalize_black_moon_settings
 from .freight_passenger_panel import FreightPassengerPanel
 from .black_moon_purchase_dialog import BlackMoonPurchaseDialog
@@ -152,7 +159,7 @@ class CityPrestigeDialog(QDialog):
             row = index % rows_per_column
             column = section * 2
             label = QLabel(city_name, self)
-            parent_name = dict(PC_TRADE_CITY_OPTIONS).get(parent_cities.get(city_id))
+            parent_name = PC_TRADE_CITY_NAMES.get(parent_cities.get(city_id))
             if parent_name:
                 label.setToolTip(f"声望按{parent_name}计算；此处自定义声望会归一到该父城。实际税率覆盖仍按本城独立生效。")
             elif city_id in ("18", "12"):
@@ -493,7 +500,7 @@ class TradePage(QWidget):
     def _set_parameter_help(self) -> None:
         descriptions = {
             "fatigue_budget": "本次货运的规划疲劳上限；固定线路的起点导航消耗也计入预算。",
-            "cargo_capacity": "规划时使用的货舱总容量，请填写游戏中实际可用的容量。",
+            "cargo_capacity": "填写开局编组的完整货舱容量。运行时按换入和卸下的车型调整。",
             "book_usage": "不用书、有限书数或不限书数；不用书仍购买基础库存中的盈利商品，有限书数是整趟任务的总额度。",
             "book_budget": "本次完整货运最多使用的进货书总数。",
             "book_limit_per_stop": "0 表示单站不限。正数限制每次停靠进货使用的总本数，收益优先和优先满仓均受限。起始站也计入，重访同一城市按新的停靠计算。",
@@ -690,7 +697,7 @@ class TradePage(QWidget):
         self.mode_buttons: dict[str, QCheckBox] = {}
         modes = QButtonGroup(content)
         for mode, caption, tooltip in (
-            ("free", "不定线路", "在所选城市中自动规划完整路线；可设置预计收益目标。"),
+            ("free", "不定线路", "在所选城市中选择本段并预估后续路线，可设置预计收益目标。"),
             ("fixed", "固定线路", "按指定顺序规划，在疲劳上限内尽量接近上限，允许最后部分圈。"),
         ):
             button = QCheckBox(caption, content)
@@ -720,6 +727,15 @@ class TradePage(QWidget):
         else:
             self.start_city.hide()
         self.budget_parameters = parameter_fields(layout, *budget_fields)
+        self._carriage_pool: dict[str, Any] = {}
+        self.carriage_pool_button = parameter_button("设置车厢", content)
+        self.carriage_pool_button.clicked.connect(self._edit_carriage_pool)
+        self.carriage_pool_note = QLabel(content)
+        parameter_row(layout, "可调度车厢", self.carriage_pool_button, self.carriage_pool_note)
+        self.plan_sparkling_water = FreightSwitch("至少喝一次气泡水", content)
+        self.plan_sparkling_water.setToolTip("在现有路线中选预计能喝最多杯免费气泡水的休息区，同杯数优先较早站。试算使用已保存的数据，正式运行按现场读数执行。")
+        self.plan_sparkling_water.toggled.connect(self._route_constraint_changed)
+        parameter_row(layout, "至少喝一次气泡水", self.plan_sparkling_water)
         self.nonfixed_panel = self._build_free_route_selector(content)
         self.fixed_panel = self._build_fixed_route_selector(content)
         layout.addWidget(self.nonfixed_panel)
@@ -760,13 +776,13 @@ class TradePage(QWidget):
         parameter_row(rows, "最低到达次数", self.arrivals_button, self.arrivals_note)
         self.ignore_unmet_arrivals = QCheckBox("无法满足时，按普通跑商规划", settings)
         self.ignore_unmet_arrivals.setToolTip("仅移除指定到达次数，保留候选城市、终点、收益目标和疲劳预算等其他设置。")
-        self.ignore_unmet_arrivals.toggled.connect(self._arrival_inputs_changed)
+        self.ignore_unmet_arrivals.toggled.connect(self._route_constraint_changed)
         rows.addWidget(self.ignore_unmet_arrivals, 0, Qt.AlignmentFlag.AlignLeft)
         parameter_divider(rows)
 
         self.require_rubbish_recycling = FreightSwitch("倒一次垃圾", settings)
         self.require_rubbish_recycling.setToolTip("路线必须至少驶入一次有垃圾处理中心的站点，出发时所在城市不计。正式货运到站后会执行回收。")
-        self.require_rubbish_recycling.toggled.connect(self._arrival_inputs_changed)
+        self.require_rubbish_recycling.toggled.connect(self._route_constraint_changed)
         parameter_row(rows, "倒一次垃圾", self.require_rubbish_recycling)
         parameter_divider(rows)
 
@@ -855,7 +871,14 @@ class TradePage(QWidget):
         self.market_source_mode.setToolTip(
             "自动优先使用科伦巴，失败时尝试蜜瓜转接。两个固定选项只访问所选来源，均遵循连接方式设置。"
         )
-        parameter_row(layout, "行情来源", self.market_source_mode)
+        self.market_refresh_interval_minutes = self._spin(1, 2_147_483_647)
+        self.market_refresh_interval_minutes.setSuffix(" 分钟")
+        self.market_refresh_interval_minutes.setKeyboardTracking(False)
+        self.market_refresh_interval_minutes.setToolTip(
+            "货运和试算共用。需要商品价格时，间隔内复用上次成功获取的价格，到期后重新拉取。"
+        )
+        parameter_fields(layout, ("行情来源", self.market_source_mode),
+                         ("商品价格刷新间隔", self.market_refresh_interval_minutes))
         self.market_proxy_mode = QComboBox(content)
         self.market_proxy_mode.addItem("自动连接", "automatic")
         self.market_proxy_mode.addItem("手动代理", "manual")
@@ -1056,10 +1079,9 @@ class TradePage(QWidget):
         return panel
 
     def add_route_city(self, city_id: str) -> None:
-        names = dict(PC_TRADE_CITY_OPTIONS)
-        if city_id not in names:
+        if city_id not in PC_TRADE_CITY_NAMES:
             raise ValueError("未知线路城市")
-        item = QListWidgetItem(names[city_id])
+        item = QListWidgetItem(PC_TRADE_CITY_NAMES[city_id])
         item.setData(Qt.ItemDataRole.UserRole, city_id)
         self.fixed_route.addItem(item)
 
@@ -1080,7 +1102,8 @@ class TradePage(QWidget):
             target_enabled=self.target_profit_enabled.isChecked(),
             negotiation=str(self.negotiation_policy.currentData()), water=self.auto_sparkling_water.isChecked(),
             bento=self.auto_bento.isChecked(), medicine=self.use_fatigue_medicine.isChecked())
-        self.mode_note.setText("在所选城市中规划完整路线，可设置预计收益目标。" if state["free"] else "按线路顺序访问；闭环可循环，开放线路走完结束。")
+        self.mode_note.setText("每段结束后，根据剩余疲劳和传单重新选路。"
+                               if state["free"] else "按指定站序逐段规划。闭环可循环，开放线路走完结束。")
         self.nonfixed_panel.setVisible(state["free"])
         self.fixed_panel.setVisible(state["fixed"])
         self.arrivals_button.setEnabled(state["free"] and not self._busy)
@@ -1156,6 +1179,7 @@ class TradePage(QWidget):
         for widget in (self.auto_sparkling_water, self.auto_bento, self.use_fatigue_medicine):
             widget.toggled.connect(self._sync_parameter_controls)
         self.market_source_mode.currentIndexChanged.connect(self._save_market_proxy)
+        self.market_refresh_interval_minutes.valueChanged.connect(self._save_market_proxy)
         self.market_proxy_mode.currentIndexChanged.connect(self._save_market_proxy)
         self.market_proxy_port.textChanged.connect(self._save_market_proxy)
 
@@ -1163,9 +1187,12 @@ class TradePage(QWidget):
         values = self._settings.load_market_proxy()
         mode = values["market_proxy_mode"]
         port = values["market_proxy_port"]
-        with (QSignalBlocker(self.market_source_mode), QSignalBlocker(self.market_proxy_mode),
-              QSignalBlocker(self.market_proxy_port)):
+        with (QSignalBlocker(self.market_source_mode), QSignalBlocker(self.market_refresh_interval_minutes),
+              QSignalBlocker(self.market_proxy_mode), QSignalBlocker(self.market_proxy_port)):
             self.market_source_mode.setCurrentIndex(self.market_source_mode.findData(values["market_source_mode"]))
+            self.market_refresh_interval_minutes.setValue(
+                min(values["market_refresh_interval_minutes"], self.market_refresh_interval_minutes.maximum())
+            )
             self.market_proxy_mode.setCurrentIndex(self.market_proxy_mode.findData(mode))
             self.market_proxy_port.setText(str(port) if port is not None else "")
         self._sync_market_proxy_controls()
@@ -1173,6 +1200,7 @@ class TradePage(QWidget):
 
     def _sync_market_proxy_controls(self) -> None:
         self.market_source_mode.setEnabled(not self._busy)
+        self.market_refresh_interval_minutes.setEnabled(not self._busy)
         self.market_proxy_mode.setEnabled(not self._busy)
         self.market_proxy_port.setEnabled(not self._busy and self.market_proxy_mode.currentData() == "manual")
 
@@ -1181,6 +1209,7 @@ class TradePage(QWidget):
         port = int(text) if text.isdecimal() else 0
         values = {
             "market_source_mode": self.market_source_mode.currentData(),
+            "market_refresh_interval_minutes": self.market_refresh_interval_minutes.value(),
             "market_proxy_mode": self.market_proxy_mode.currentData(),
             "market_proxy_port": port if 1 <= port <= 65535 else None,
         }
@@ -1198,7 +1227,7 @@ class TradePage(QWidget):
     def _market_proxy_request(self) -> dict[str, Any]:
         values = self._settings.load_market_proxy()
         proxy = normalize_market_proxy(values["market_proxy_mode"], values["market_proxy_port"])
-        return {**proxy, "market_source_mode": values["market_source_mode"]}
+        return {**values, **proxy}
 
     def _on_recovery_threshold_changed(self, *_args: object) -> None:
         if self._restoring or not self._form_ready:
@@ -1209,7 +1238,7 @@ class TradePage(QWidget):
 
     def _planning_key(self, inputs: Mapping[str, Any] | None = None) -> dict[str, Any]:
         source = inputs if inputs is not None else self.collect_ui_state()
-        planning_keys = (*FREIGHT_PLANNING_KEYS, "start_city_id", "auto_passenger", "passenger_options")
+        planning_keys = (*FREIGHT_PLANNING_KEYS, "start_city_id", "auto_passenger", "passenger_options", "carriage_pool", "plan_sparkling_water")
         data = normalize_trade_task_inputs({key: source[key] for key in planning_keys if key in source})
         return deepcopy({key: data[key] for key in planning_keys if key in data})
 
@@ -1441,6 +1470,11 @@ class TradePage(QWidget):
         self.rubbish_recycling_summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.rubbish_recycling_summary_label.hide()
         result_layout.addWidget(self.rubbish_recycling_summary_label)
+        self.planned_water_summary_label = QLabel("", self.result_band)
+        self.planned_water_summary_label.setWordWrap(True)
+        self.planned_water_summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.planned_water_summary_label.hide()
+        result_layout.addWidget(self.planned_water_summary_label)
         self.reason_label = QLabel("", self.result_band)
         self.reason_label.setWordWrap(True)
         self.reason_label.setProperty("status", "error")
@@ -1483,11 +1517,11 @@ class TradePage(QWidget):
         if self.preview_mode:
             self.preview_button = QPushButton("计算方案", band)
             self.preview_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
-            self.preview_button.setToolTip("更新市场行情并从所选起始城市计算方案；不会操作游戏")
+            self.preview_button.setToolTip("按刷新间隔获取商品价格，再从所选起始城市计算方案。试算只生成路线预览。")
             self.preview_button.clicked.connect(self._request_preview)
             layout.addWidget(self.preview_button)
         else:
-            self.start_button = QPushButton("开始跑商", band)
+            self.start_button = QPushButton("开始任务", band)
             self.start_button.setObjectName("primaryButton")
             self.start_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
             self.start_button.clicked.connect(self._request_start)
@@ -1564,8 +1598,7 @@ class TradePage(QWidget):
         grid = QGridLayout(content)
         grid.addWidget(QLabel("参与规划", content), 0, 0)
         grid.addWidget(QLabel("最低到达次数", content), 0, 1)
-        known_cities = dict(PC_TRADE_CITY_OPTIONS)
-        options = known_cities.copy()
+        options = dict(PC_TRADE_CITY_NAMES)
         # An older draft may reference a city that is no longer available.
         for city in self._required_arrivals:
             options.setdefault(city, f"城市 {city}（已移除）")
@@ -1573,7 +1606,7 @@ class TradePage(QWidget):
         for row, (city, name) in enumerate(options.items(), 1):
             selected = QCheckBox(name, content)
             selected.setChecked(city in self._available_city_ids)
-            selected.setEnabled(city in known_cities)
+            selected.setEnabled(city in PC_TRADE_CITY_NAMES)
             selected.setAccessibleName(f"{name}参与规划")
             field = QSpinBox(content)
             field.setRange(0, 2147483647)
@@ -1595,7 +1628,7 @@ class TradePage(QWidget):
         layout.addWidget(scroll, 1)
 
         def select_all(checked: bool) -> None:
-            for city in known_cities:
+            for city in PC_TRADE_CITY_NAMES:
                 fields[city][0].setChecked(checked)
 
         actions = QHBoxLayout()
@@ -1626,7 +1659,7 @@ class TradePage(QWidget):
             for city, (selected, field, join, clear) in fields.items():
                 count += int(selected.isChecked())
                 conflict = not selected.isChecked() and field.value() > 0
-                join.setVisible(conflict and city in known_cities)
+                join.setVisible(conflict and city in PC_TRADE_CITY_NAMES)
                 clear.setVisible(conflict)
                 if conflict:
                     conflicts.append(options[city])
@@ -1650,12 +1683,11 @@ class TradePage(QWidget):
             with QSignalBlocker(self.ignore_unmet_arrivals):
                 self.ignore_unmet_arrivals.setChecked(fallback.isChecked())
             self._sync_city_controls()
-            self._arrival_inputs_changed()
+            self._route_constraint_changed()
         dialog.deleteLater()
 
     def _arrival_conflict_names(self) -> list[str]:
-        names = dict(PC_TRADE_CITY_OPTIONS)
-        return [names.get(city, str(city)) for city, count in self._required_arrivals.items()
+        return [PC_TRADE_CITY_NAMES.get(city, str(city)) for city, count in self._required_arrivals.items()
                 if count > 0 and city not in self._available_city_ids]
 
     def _arrival_constraint_error(self) -> str:
@@ -1666,11 +1698,69 @@ class TradePage(QWidget):
             return f"{'、'.join(conflicts)}有最低到达次数要求，但未参与规划。请在「设置次数」中修正或启用普通跑商回退。"
         return ""
 
-    def _arrival_inputs_changed(self, *_args: object) -> None:
+    def _route_constraint_changed(self, *_args: object) -> None:
         if not self._form_ready or self._restoring:
             return
         self._on_planning_inputs_changed()
         self.save_ui_state()
+
+    def _set_carriage_pool(self, pool: Mapping[str, Any]) -> None:
+        self._carriage_pool = normalize_carriage_pool(pool)
+        summary = "、".join(
+            f"{name} × {stock['mounted'] + stock['reserve'] if isinstance(stock, dict) else stock}"
+            for name, stock in self._carriage_pool.items()
+        )
+        self.carriage_pool_note.setText(summary or "保持当前编组")
+
+    def _edit_carriage_pool(self) -> None:
+        dialog = QDialog(self.parameter_panel)
+        dialog.setWindowTitle("可调度车厢")
+        layout = QVBoxLayout(dialog)
+        hint = QLabel("填写本趟可调度的总节数，包含车上允许卸下的车厢和车库备用。固定保留的车厢不计入。", dialog)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        split = QCheckBox("指定同型车厢的车上可卸节数", dialog)
+        split.setChecked(any(isinstance(stock, dict) for stock in self._carriage_pool.values()))
+        layout.addWidget(split)
+        form = QGridLayout()
+        layout.addLayout(form)
+        form.addWidget(QLabel("车型", dialog), 0, 0)
+        form.addWidget(QLabel("可调度总数", dialog), 0, 1)
+        mounted_label = QLabel("车上可卸", dialog)
+        form.addWidget(mounted_label, 0, 2)
+        mounted_label.setVisible(split.isChecked())
+        split.toggled.connect(mounted_label.setVisible)
+        fields = {}
+        for row, name in enumerate(CARRIAGE_TYPES, start=1):
+            stock = self._carriage_pool.get(name, 0)
+            count = self._spin(0, 2_147_483_647)
+            count.setSuffix(" 节")
+            count.setValue(stock["mounted"] + stock["reserve"] if isinstance(stock, dict) else stock)
+            mounted = self._spin(-1, count.value())
+            mounted.setSpecialValueText("自动")
+            mounted.setValue(stock["mounted"] if isinstance(stock, dict) else -1)
+            mounted.setToolTip("自动时优先计入车上同型可卸车厢。指定后，余数为车库备用。")
+            count.valueChanged.connect(mounted.setMaximum)
+            mounted.setVisible(split.isChecked())
+            split.toggled.connect(mounted.setVisible)
+            form.addWidget(QLabel(name, dialog), row, 0)
+            form.addWidget(count, row, 1)
+            form.addWidget(mounted, row, 2)
+            fields[name] = (count, mounted)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted and not self._busy:
+            pool = {}
+            for name, (count, mounted) in fields.items():
+                if count.value():
+                    pool[name] = ({"mounted": mounted.value(), "reserve": count.value() - mounted.value()}
+                                  if split.isChecked() and mounted.value() >= 0 else count.value())
+            self._set_carriage_pool(pool)
+            self._on_planning_inputs_changed()
+            self.save_ui_state()
+        dialog.deleteLater()
 
     def _edit_city_prestige(self) -> None:
         dialog = CityPrestigeDialog(
@@ -1757,15 +1847,15 @@ class TradePage(QWidget):
         if self.start_city is None:
             return
         current_city_id = str(self.start_city.currentData() or "")
-        selected = set(dict(PC_TRADE_CITY_OPTIONS)) if self.trade_mode() == "fixed" else set(self.selected_city_ids())
+        selected = set(PC_TRADE_CITY_NAMES) if self.trade_mode() == "fixed" else set(self.selected_city_ids())
         self.start_city.blockSignals(True)
         self.start_city.clear()
         self.start_city.addItem("请选择起始城市", "")
         for city_id, city_name in PC_TRADE_CITY_OPTIONS:
             if city_id in selected:
                 self.start_city.addItem(city_name, city_id)
-        if current_city_id and current_city_id not in selected and current_city_id in dict(PC_TRADE_CITY_OPTIONS):
-            self.start_city.addItem(f"{dict(PC_TRADE_CITY_OPTIONS)[current_city_id]}（未参与规划）", current_city_id)
+        if current_city_id and current_city_id not in selected and current_city_id in PC_TRADE_CITY_NAMES:
+            self.start_city.addItem(f"{PC_TRADE_CITY_NAMES[current_city_id]}（未参与规划）", current_city_id)
         index = self.start_city.findData(current_city_id)
         self.start_city.setCurrentIndex(max(index, 0))
         self.start_city.blockSignals(False)
@@ -1814,6 +1904,7 @@ class TradePage(QWidget):
             raise ValueError("货运模式必须为 free 或 fixed。")
         self.fatigue_budget.setValue(self._input_integer(values, "fatigue_budget", 700))
         self.cargo_capacity.setValue(self._input_integer(values, "cargo_capacity", 750, minimum=1))
+        self._set_carriage_pool(values.get("carriage_pool", {}))
         budget = values.get("book_budget", 0)
         if budget is not None and (type(budget) is not int or budget < 0):
             raise ValueError("进货书必须为非负整数或无限。")
@@ -1831,6 +1922,7 @@ class TradePage(QWidget):
         self._required_arrivals = dict(values.get("required_arrivals") or {})
         self.ignore_unmet_arrivals.setChecked(bool(values.get("ignore_unmet_arrivals", False)))
         self.require_rubbish_recycling.setChecked(bool(values.get("require_rubbish_recycling", False)))
+        self.plan_sparkling_water.setChecked(bool(values.get("plan_sparkling_water", False)))
         self.book_policy.setCurrentIndex(max(self.book_policy.findData(values.get("book_policy", "profit")), 0))
         self.negotiation_policy.setCurrentIndex(max(self.negotiation_policy.findData(values.get("negotiation_policy", "auto")), 0))
         self.fixed_route.clear()
@@ -1846,17 +1938,17 @@ class TradePage(QWidget):
         raw_city_ids = values.get("available_city_ids")
         self._available_city_ids = set(DEFAULT_PC_TRADE_CITY_IDS) if raw_city_ids is None else {
             str(city) for city in raw_city_ids
-        } & dict(PC_TRADE_CITY_OPTIONS).keys()
+        } & PC_TRADE_CITY_NAMES.keys()
         self._sync_start_city_options()
         if self.start_city is not None:
             restored_start = str(values.get("start_city_id") or "")
-            if restored_start and self.start_city.findData(restored_start) < 0 and restored_start in dict(PC_TRADE_CITY_OPTIONS):
-                self.start_city.addItem(f"{dict(PC_TRADE_CITY_OPTIONS)[restored_start]}（未参与规划）", restored_start)
+            if restored_start and self.start_city.findData(restored_start) < 0 and restored_start in PC_TRADE_CITY_NAMES:
+                self.start_city.addItem(f"{PC_TRADE_CITY_NAMES[restored_start]}（未参与规划）", restored_start)
             start_city_index = self.start_city.findData(restored_start)
             self.start_city.setCurrentIndex(max(start_city_index, 0))
         required_end_city_ids = values.get("required_end_city_ids")
         self._automatic_end = required_end_city_ids is None
-        self._end_city_ids = {str(city) for city in required_end_city_ids or []} & dict(PC_TRADE_CITY_OPTIONS).keys()
+        self._end_city_ids = {str(city) for city in required_end_city_ids or []} & PC_TRADE_CITY_NAMES.keys()
         prestige = values.get("city_prestige") if isinstance(values.get("city_prestige"), Mapping) else {}
         self._city_tax_rates_bps = validate_city_tax_rates_bps(values.get("city_tax_rates_bps", {}))
         self._city_prestige_default = max(1, min(int(prestige.get("default", 20)), 20))
@@ -1972,7 +2064,9 @@ class TradePage(QWidget):
             "auto_passenger": passenger_enabled,
             "passenger_options": passenger_options,
             "fatigue_budget": self.fatigue_budget.value(),
+            "plan_sparkling_water": self.plan_sparkling_water.isChecked(),
             "cargo_capacity": self.cargo_capacity.value(),
+            "carriage_pool": dict(self._carriage_pool),
             "trade_mode": mode,
             "book_budget": None if self.book_usage.currentData() == "unlimited" else self.book_budget.value() if self.book_usage.currentData() == "finite" else 0,
             "book_limit_per_stop": self.book_limit_per_stop.value(),
@@ -2269,6 +2363,7 @@ class TradePage(QWidget):
         self.market_warning_label.hide()
         self.rubbish_recycling_summary_label.clear()
         self.rubbish_recycling_summary_label.hide()
+        self.planned_water_summary_label.hide()
         self._active_mode = "run"
         self._current_cid = str(payload.get("cid") or extract_run_id(payload))
         self._progress = TradeProgressState(cid=self._current_cid)
@@ -2331,14 +2426,13 @@ class TradePage(QWidget):
             self.city_value.setText(self._progress.current_city)
         if self._progress.snapshot_id:
             self.snapshot_value.setText(self._progress.snapshot_id)
-        if self._progress.route:
+        if isinstance(self._progress.last_data.get("route"), list):
             if self._progress.stage == "planning":
                 self._route_statuses = {
-                    index: "pending" for index in range(len(self._progress.route))
+                    index: "completed" if freight_leg_scope(index, self._progress.summary) == "已完成" else "pending"
+                    for index in range(len(self._progress.route))
                 }
-            self._render_route(
-                self._progress.route, book_limit_per_stop=self._progress.summary.get("book_limit_per_stop"),
-            )
+            self._render_route(self._progress.route, summary=self._progress.summary)
         if self._progress.leg_index is not None:
             status = self._progress.state
             if self._progress.stage not in {"leg", "arrival"} and status == "completed":
@@ -2367,6 +2461,8 @@ class TradePage(QWidget):
         self._last_result = dict(payload)
         status = extract_status(payload)
         summary = trade_result_summary(payload)
+        summary.update({**freight_planned_water_fields(self._progress.summary),
+                        **freight_planned_water_fields(summary)})
         summary.update(freight_rubbish_recycling_result(summary, self._progress.summary))
         passenger = extract_freight_passenger_cleanup_evidence(payload, expected_cid=self._current_cid)
         if not passenger and not isinstance(summary.get("passenger"), Mapping):
@@ -2393,7 +2489,7 @@ class TradePage(QWidget):
         if summary.get("final_city"):
             self.city_value.setText(str(summary["final_city"]))
         if summary.get("route") or recycling_blocked:
-            self._render_route(summary["route"], book_limit_per_stop=summary.get("book_limit_per_stop"))
+            self._render_route(summary["route"], summary=summary)
         if business_status in {"success", "completed", "ok"}:
             for index in range(len(summary.get("route") or [])):
                 self._route_statuses[index] = "completed"
@@ -2450,18 +2546,14 @@ class TradePage(QWidget):
         no_plan_detail = (RUBBISH_RECYCLING_UNREACHABLE_MESSAGE
                           if summary.get("planning_status") == RUBBISH_RECYCLING_UNREACHABLE
                           else str(summary.get("reason") or "当前规划参数下无可执行路线"))
-        self.stage_detail.setText(
-            no_plan_detail if no_plan
-            else "行情更新失败，已使用本地市场快照"
-            if summary.get("market_source") == "fallback_cache"
-            else "本方案使用蜜瓜转接行情" if summary.get("market_source") in {"mirror", "mirror_fallback"}
-            else "行情已更新，本方案使用最新快照"
-        )
+        self.stage_detail.setText(no_plan_detail if no_plan else market_price_status_text(summary.get("market_source")))
+        if self._carriage_pool and not no_plan:
+            self.stage_detail.setText(self.stage_detail.text() + "。试算采用填写的开局货舱容量，正式运行时读取编组并安排换厢。")
         if summary.get("snapshot_id"):
             self.snapshot_value.setText(str(summary["snapshot_id"]))
         if summary.get("initial_city"):
             self.city_value.setText(str(summary["initial_city"]))
-        self._render_route(summary.get("route") or [], book_limit_per_stop=summary.get("book_limit_per_stop"))
+        self._render_route(summary.get("route") or [], summary=summary)
         self._route_statuses = {
             index: "pending" for index in range(len(summary.get("route") or []))
         }
@@ -2487,7 +2579,7 @@ class TradePage(QWidget):
         self.city_value.setText(str(summary.get("final_city") or summary.get("initial_city") or "--"))
         self.stage_title.setText("历史方案")
         self.stage_detail.setText("历史结果，只读")
-        self._render_route(summary.get("route") or [], book_limit_per_stop=summary.get("book_limit_per_stop"))
+        self._render_route(summary.get("route") or [], summary=summary)
         self._route_statuses = {index: "completed" for index in range(len(summary.get("route") or []))}
         self._apply_route_statuses()
         self._render_result(summary)
@@ -2519,9 +2611,11 @@ class TradePage(QWidget):
             self.fatigue_budget,
             self.cargo_capacity,
             self.arrival_timeout_minutes,
+            self.plan_sparkling_water,
             self.auto_sparkling_water,
             self.auto_bento,
             self.passenger_panel,
+            self.carriage_pool_button,
             self.prison_products_button,
             self.bento_priority_panel,
             *(getattr(self, key) for key in FREIGHT_RECOVERY_THRESHOLD_KEYS),
@@ -2645,9 +2739,14 @@ class TradePage(QWidget):
                 self._busy and (not self.preview_mode or self._active_mode == "preview")
             )
 
-    def _render_route(self, route: list[dict[str, Any]], *, book_limit_per_stop: int | None = None) -> None:
+    def _render_route(self, route: list[dict[str, Any]], *, book_limit_per_stop: int | None = None,
+                      summary: Mapping[str, Any] | None = None) -> None:
+        summary = summary or {}
+        book_limit_per_stop = summary.get("book_limit_per_stop", book_limit_per_stop)
         self.route_tree.clear()
         for index, leg in enumerate(route):
+            scope = freight_leg_scope(index, summary)
+            prefix = f"{scope} · " if scope else ""
             products = ", ".join(route_product_lines(leg)) or (
                 "无盈利商品导航" if leg.get("selection_reason") == "no_profitable_products_transition"
                 else "仅迁移"
@@ -2663,7 +2762,7 @@ class TradePage(QWidget):
                 negotiations.append("到站抬价")
             item = QTreeWidgetItem(
                 [
-                    f"{index + 1}. {leg.get('from_city', '--')}  ->  {leg.get('to_city', '--')}",
+                    f"{prefix}{index + 1}. {leg.get('from_city', '--')}  ->  {leg.get('to_city', '--')}",
                     products,
                     resources,
                     " / ".join(negotiations) or "--",
@@ -2672,6 +2771,7 @@ class TradePage(QWidget):
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, index)
+            item.setData(5, Qt.ItemDataRole.UserRole, scope)
             notes = self._route_planning_notes(leg)
             stop_note = freight_book_stop_note(leg, book_limit_per_stop)
             if stop_note:
@@ -2741,6 +2841,12 @@ class TradePage(QWidget):
         for row in range(self.route_tree.topLevelItemCount()):
             item = self.route_tree.topLevelItem(row)
             status = self._route_statuses.get(row, "pending")
+            scope = item.data(5, Qt.ItemDataRole.UserRole)
+            if scope == "后续预览":
+                item.setText(5, "预览")
+                item.setToolTip(5, "本段结束后重算")
+                item.setIcon(5, QIcon())
+                continue
             item.setText(5, "")
             item.setIcon(5, self.style().standardIcon(pixmaps.get(status, pixmaps["pending"])))
             item.setToolTip(5, labels.get(status, "待执行"))
@@ -2756,7 +2862,9 @@ class TradePage(QWidget):
 
     def _render_planning_summary(self, summary: Mapping[str, Any]) -> None:
         self._update_market_notice(summary)
-        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger"), summary))
+        self.passenger_summary_label.setText("\n".join(filter(None, (
+            freight_formation_text(summary), freight_passenger_summary_text(summary.get("passenger"), summary),
+        ))))
         self.passenger_summary_label.setVisible(bool(self.passenger_summary_label.text()))
         self._render_rubbish_recycling(summary)
         self._render_overview(summary, route=self._progress.route)
@@ -2785,7 +2893,9 @@ class TradePage(QWidget):
 
     def _render_result(self, summary: Mapping[str, Any]) -> None:
         self._update_market_notice(summary)
-        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger"), summary))
+        self.passenger_summary_label.setText("\n".join(filter(None, (
+            freight_formation_text(summary), freight_passenger_summary_text(summary.get("passenger"), summary),
+        ))))
         self.passenger_summary_label.setVisible(bool(self.passenger_summary_label.text()))
         self._render_rubbish_recycling(summary)
         status = str(summary.get("status") or "")
@@ -2825,6 +2935,9 @@ class TradePage(QWidget):
         self.rubbish_recycling_summary_label.setVisible(bool(text))
 
     def _render_overview(self, summary: Mapping[str, Any], *, route: list[dict[str, Any]]) -> None:
+        water = freight_planned_water_text(summary)
+        self.planned_water_summary_label.setText(f"气泡水 · {water}" if water else "")
+        self.planned_water_summary_label.setVisible(bool(water))
         self.result_values["trade_mode"].setText({"free": "不定线路", "fixed": "固定线路"}.get(str(summary.get("trade_mode")), "--"))
         planning_status = str(summary.get("planning_status") or "--")
         self.result_values["planning_status"].setText({
@@ -2852,7 +2965,7 @@ class TradePage(QWidget):
             f"{ratio:,.2f} / 疲劳" if ratio is not None else "--"
         )
         city_count = len(route) + 1 if route else 0
-        self.result_values["route"].setText(f"{len(route)} 段 / {city_count} 城" if route else "--")
+        self.result_values["route"].setText(f"{len(route)} 航段 / {city_count} 站次" if route else "--")
         books = self._display(summary.get("books_used"))
         self.result_values["books"].setText(
             f"计划共 {books} 本" if summary.get("auto_book") else books
@@ -2872,6 +2985,7 @@ class TradePage(QWidget):
         self.passenger_summary_label.hide()
         self.rubbish_recycling_summary_label.clear()
         self.rubbish_recycling_summary_label.hide()
+        self.planned_water_summary_label.hide()
         self.result_captions["average_book_profit"].hide()
         self.result_values["average_book_profit"].hide()
 
@@ -2894,11 +3008,10 @@ class TradePage(QWidget):
         if progress.stage == "trade_goods_investment":
             return trade_goods_investment_detail(progress.last_data, progress.state)
         if progress.stage == "market":
-            source = str(progress.last_data.get("source") or "")
             if progress.state == "started":
-                return "正在刷新市场行情"
+                return "正在获取商品价格"
             if progress.state == "completed":
-                return "刷新失败，使用本地快照" if source == "fallback_cache" else "市场行情已更新"
+                return market_price_status_text(progress.last_data.get("source"))
         if progress.from_city or progress.to_city:
             leg = ""
             if progress.leg_index is not None and progress.leg_count:

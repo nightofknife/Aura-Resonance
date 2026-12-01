@@ -2,6 +2,7 @@
 
 正式运行目录为 `templates/rewards/daily/`，匹配目录为
 `data/meta/daily_reward_templates_pc.json`，路径均相对 `plans/resonance_pc/`。
+主页锚点引用 `templates/navigation/global/city_main.png`。可领取与未完成状态各自保留图标，共用相同的卡片遮罩。
 运行时只读取正式 PNG、遮罩及匹配参数，不依赖游戏资源、开发工具或本文目录。
 
 本批正式素材逐文件复制自用户已审阅的候选，没有在任务实现期间重绘、重新校正或执行匹配。

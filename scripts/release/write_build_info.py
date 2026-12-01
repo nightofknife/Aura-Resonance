@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from importlib import metadata
 import json
 import platform
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from scripts.release.release_contract import file_sha256, load_contract, parse_hashed_lock, tree_fingerprint
 
@@ -79,6 +79,10 @@ def write_information(root: Path, information: dict) -> Path:
     destination.write_text(json.dumps(information, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if information["profile"] != "overlay":
+        qt_runtime = Path("runtime", "AuraResonanceRuntime.exe")
+        wpf_runtime = Path("runtime", "wpf", "Aura.Wpf.exe")
+        has_wpf_runtime = (root / wpf_runtime).is_file()
+        gui_runtime = wpf_runtime if has_wpf_runtime else qt_runtime
         text_lines = [
             f"release_name={information['release_directory']}",
             f"release_label={information['release_label']}",
@@ -97,8 +101,10 @@ def write_information(root: Path, information: dict) -> Path:
             "entrypoint=run.ps1",
             "gui=true",
             "gui_entrypoint=AuraResonanceGui.exe",
-            "gui_runtime=runtime\\AuraResonanceRuntime.exe",
+            f"gui_runtime={PureWindowsPath(gui_runtime)}",
         ]
+        if has_wpf_runtime and (root / qt_runtime).is_file():
+            text_lines.append(f"legacy_qt_runtime={PureWindowsPath(qt_runtime)}")
         (root / "BUILD-INFO.txt").write_text("\n".join(text_lines) + "\n", encoding="utf-8")
     return destination
 

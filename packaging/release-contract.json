@@ -6,6 +6,7 @@
   },
   "artifacts": {
     "cpu": "AuraResonance-{label}-win-x64-cpu.zip",
+    "cpu_files": "AuraResonance-{label}-win-x64-cpu.files.json.gz",
     "gpu": "AuraResonance-{label}-win-x64-gpu.zip",
     "overlay": "AuraResonance-{label}-nvidia-cu13-overlay.zip",
     "checksums": "SHA256SUMS.txt"
@@ -16,7 +17,20 @@
       "requirements_lock": "requirements/release-cpu.lock.txt",
       "release_directory": "AuraResonance-{label}-win-x64-cpu",
       "execution_provider": "cpu",
-      "onnxruntime_distribution": "onnxruntime"
+      "onnxruntime_distribution": "onnxruntime",
+      "dotnet_sdk": "10.0.x",
+      "required_files": [
+        "runtime/AuraDesktopHost.exe",
+        "runtime/wpf/Aura.Wpf.deps.json",
+        "runtime/wpf/Aura.Wpf.exe",
+        "runtime/wpf/Aura.Wpf.dll",
+        "runtime/wpf/Aura.Wpf.runtimeconfig.json",
+        "runtime/wpf/coreclr.dll",
+        "runtime/wpf/hostfxr.dll",
+        "runtime/wpf/hostpolicy.dll",
+        "runtime/wpf/PresentationFramework.dll",
+        "runtime/wpf/wpfgfx_cor3.dll"
+      ]
     },
     "gpu": {
       "requirements_input": "requirements/release-gpu.txt",
@@ -75,6 +89,7 @@
       "plans/resonance_pc/assets/input_bridge/licenses/nlohmann-json.txt",
       "plans/resonance_pc/assets/deep_dive_solver/aura_deep_dive_solver.dll",
       "plans/resonance_pc/assets/deep_dive_solver/vcomp140.dll",
+      "plans/resonance_pc/assets/freight_solver/aura_freight_solver.dll",
       "plans/resonance_pc/templates/commerce/investment/cape_island/controls/income_entry.png",
       "plans/resonance_pc/templates/commerce/investment/cape_island/masks/income_entry.png",
       "run.ps1",
@@ -118,6 +133,8 @@
       "config.yaml",
       "runtime/aura.exe",
       "runtime/AuraResonanceRuntime.exe",
+      "runtime/AuraDesktopHost.exe",
+      "runtime/wpf/**",
       "runtime/_internal/base_library.zip",
       "runtime/_internal/onnxruntime/**",
       "runtime/_internal/onnxruntime-*.dist-info/**",

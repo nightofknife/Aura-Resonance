@@ -8,6 +8,7 @@ Invalid inputs raise ValueError, while valid no-op plans have planned=False.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from fractions import Fraction
 from typing import Any
 
 from ._bento_consumption_policy import (
@@ -84,6 +85,100 @@ def select_last_water_arrival(
                 "city_id": city_id, "city_key": leg.get("to_city_key", city_id),
                 "city_name": name,
             }
+    return result
+
+
+def planned_water_cups(current_fatigue: int, free_uses: int) -> int:
+    """Whole free cups that leave at least one point of fatigue."""
+    _integer(current_fatigue, "current_fatigue")
+    _integer(free_uses, "free_uses")
+    return min(free_uses, max(0, (current_fatigue - 1) // 50))
+
+
+def _projected_negotiation_fatigue(leg: Mapping, kind: str) -> Fraction | None:
+    field = f"expected_{kind}_fatigue"
+    value = leg.get(f"{field}_exact", leg.get(field))
+    if value is None:
+        return None if leg.get(f"{kind}_to_cap") else Fraction(0)
+    cost = Fraction(str(value))
+    if cost < 0:
+        raise ValueError(f"{field} must not be negative")
+    return cost
+
+
+def select_planned_water_stop(
+    route: list[dict], rest_lookup: Callable[[str], bool], *,
+    current_fatigue: int | None, free_uses: int | None, city_index: int = 0,
+    after_trade: bool = False, include_current: bool = True, reposition_fatigue: int = 0,
+    current_sale_completed: bool = False,
+) -> dict:
+    """Pick the earliest stop offering the most free cups on an existing route.
+
+    Forecasts use post-trade fatigue at each city, including the final sale.
+    At startup the baseline can precede positioning. An observed city baseline
+    may already include its local trades. Both normal and towed travel accrue
+    the leg's movement fatigue. The game allows readings over the profile max.
+    """
+    route = _route(route)
+    _integer(city_index, "city_index")
+    _integer(reposition_fatigue, "reposition_fatigue")
+    if city_index > len(route):
+        raise ValueError("city_index exceeds the route's terminal city")
+    result = {
+        "planned": False, "reason": "no_route", "city_index": None, "city_id": None,
+        "city_key": None, "city_name": None, "estimated_fatigue": None, "drink_count": 0,
+        "free_uses": free_uses, "fallback_city_index": None,
+    }
+    if not route:
+        return result
+    if free_uses is None:
+        return {**result, "reason": "free_uses_unavailable"}
+    _integer(free_uses, "free_uses")
+    if free_uses == 0:
+        return {**result, "reason": "no_remaining_free_uses"}
+
+    stops = {}
+    rest_by_city = {}
+    for index in range(city_index if include_current else city_index + 1, len(route) + 1):
+        leg, side = (route[index - 1], "to") if index else (route[0], "from")
+        city_id = leg[f"{side}_city_id"]
+        name = leg.get(f"{side}_city", city_id)
+        if name not in rest_by_city:
+            rest_by_city[name] = rest_lookup(name)
+        if rest_by_city[name]:
+            stops[index] = {"city_index": index, "city_id": city_id, "city_name": name,
+                            "city_key": leg.get(f"{side}_city_key", city_id)}
+    if not stops:
+        return {**result, "reason": "no_eligible_rest_stop"}
+    last_stop = max(stops)
+    result["fallback_city_index"] = last_stop
+    if current_fatigue is None:
+        return {**result, "reason": "fatigue_unavailable"}
+    fatigue = Fraction(_integer(current_fatigue, "current_fatigue") + reposition_fatigue)
+    result["reason"] = "insufficient_fatigue"
+    for index in range(city_index, last_stop + 1):
+        costs = []
+        if index > city_index:
+            movement = route[index - 1].get("travel_fatigue")
+            costs.append(_integer(movement, "travel_fatigue") if movement is not None else None)
+        if index > city_index or not after_trade:
+            if index and (index > city_index or not current_sale_completed):
+                costs.append(_projected_negotiation_fatigue(route[index - 1], "raise"))
+            if index < len(route):
+                costs.append(_projected_negotiation_fatigue(route[index], "bargain"))
+        if None in costs:
+            if not result["planned"]:
+                result["reason"] = "route_fatigue_unavailable"
+            break
+        fatigue += sum(costs)
+        if index in stops:
+            estimated = int(fatigue)
+            cups = planned_water_cups(estimated, free_uses)
+            if cups > result["drink_count"]:
+                result.update(stops[index], planned=True, reason="selected",
+                              estimated_fatigue=estimated, drink_count=cups)
+                if cups == free_uses:
+                    break
     return result
 
 

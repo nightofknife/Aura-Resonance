@@ -87,6 +87,7 @@ def main():
     import cv2
     import numpy as np
     from PIL import Image, ImageDraw
+    from tools._template_png import save_unique_png
 
     paths = args.source or [SOURCES / f"{name}.png" for name in SOURCE_NAMES[:4]]
     if len(paths) != 4:
@@ -118,11 +119,12 @@ def main():
         })
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    crops_by_hash = {}
 
     def asset(name, index, rect):
-        path = OUTPUT / f"{name}.png"
-        clients[index-1].crop(box(rect)).save(path)
-        return {"image": path.relative_to(PLAN).as_posix(), "sha256": digest(path),
+        crop = clients[index-1].crop(box(rect))
+        path, checksum = save_unique_png(crop, OUTPUT / f"{name}.png", crops_by_hash)
+        return {"image": path.relative_to(PLAN).as_posix(), "sha256": checksum,
                 "source_capture": f"capture_{index}", "source_bbox_xywh": list(rect)}
 
     templates = {}

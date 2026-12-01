@@ -9,6 +9,7 @@ import functools
 import json
 import math
 import threading
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -58,20 +59,24 @@ from ._city_shop_entry import CityShopEntryError, probe_menu_template, valid_pro
 from .city_shop_navigation_pc_actions import enter_resolved_city_shop
 from .market_data_pc_actions import _market_request_options, resonance_pc_market_refresh
 from .purchase_book_pc_actions import resonance_pc_use_purchase_books
-from .rubbish_recycling_pc_actions import (
-    _execute_rubbish_recycling_from_city_panel,
+from ._rubbish_recycling_flow import (
+    execute_rubbish_recycling_from_city_panel as _execute_rubbish_recycling_from_city_panel,
     is_rubbish_recycling_arrival,
 )
 from ._sparkling_water_policy import validate_recovery_snapshot
 from ._freight_recovery_policy import (
     select_last_water_arrival, estimate_remaining_consumption,
-    plan_water_use, validate_bento_priority, validate_recovery_thresholds,
+    plan_water_use, select_planned_water_stop, validate_bento_priority, validate_recovery_thresholds,
 )
 from ._freight_threshold_recovery import FreightRecoverySession
+from ._freight_segment_ledger import SegmentLedger
+from ._freight_action_journal import FreightActionJournal
+from ._freight_carriage import CarriageStock, validate_carriage_snapshot
 from ._freight_fatigue_medicine import consume_fatigue_medicine
 from packages.resonance_shared.freight_parameters import normalize_fatigue_medicine_limits
+from packages.resonance_shared.market_proxy import DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES
 from ._fatigue_observation import fatigue_window_key
-from ._player_data_persistence import load_pc_user_info
+from ._player_data_persistence import PlayerDataPersistenceError, load_pc_user_info
 from ._trade_buy_selection import (
     TradeBuySelectionError, load_product_templates, select_buy_products,
 )
@@ -81,6 +86,7 @@ from ._freight_contract import (
 )
 from ._freight_trailer_policy import FreightTrailerPlan, validate_trailer_options
 from packages.resonance_shared.passenger_parameters import normalize_passenger_settings, resolve_flyer_target
+from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from ._freight_passenger_session import FreightPassengerSession
 from ._passenger_startup import read_passenger_startup
 from .passenger_pc_actions import PassengerPcError
@@ -334,7 +340,16 @@ def _with_trade_progress(func: Callable[..., Any]) -> Callable[..., Any]:
                 terminal = result.get("status") if result.get("status") in {"blocked", "cancelled"} else "failed" if failed else "completed"
                 await reporter.emit("task", terminal, data={"status": result.get("status")})
             return result
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            if isinstance(exc, asyncio.CancelledError) or (
+                isinstance(exc, CityTradeFlowError) and exc.code == "trade_cancelled"
+            ):
+                if reporter is not None:
+                    try:
+                        await reporter.emit("task", "cancelled", data={"status": "cancelled"})
+                    except (Exception, asyncio.CancelledError):
+                        logger.debug("PC trade cancellation progress could not be reported", exc_info=True)
+                raise
             if "preview" not in func.__name__:
                 await capture_failure(exc, origin="action_boundary")
             if reporter is not None:
@@ -1578,6 +1593,8 @@ def _execute_city_trade_inside_current_city(
     city_shop_data: ResonancePcCityShopDataService,
     progress_context: Optional[Dict[str, Any]] = None,
     shop_entry: Optional[Dict[str, Any]] = None,
+    perform_sale: bool = True,
+    return_to_main: bool = True,
 ) -> Dict[str, Any]:
     progress_token = _WORKER_PROGRESS_CONTEXT.set(dict(progress_context or {}))
     try:
@@ -1592,7 +1609,7 @@ def _execute_city_trade_inside_current_city(
             ocr=ocr,
             vision=vision,
             city_shop_data=city_shop_data,
-            shop_entry=shop_entry,
+            shop_entry=shop_entry, perform_sale=perform_sale, return_to_main=return_to_main,
         )
     finally:
         _WORKER_PROGRESS_CONTEXT.reset(progress_token)
@@ -1611,6 +1628,8 @@ def _execute_city_trade_inside_current_city_scoped(
     vision: Any,
     city_shop_data: ResonancePcCityShopDataService,
     shop_entry: Optional[Dict[str, Any]] = None,
+    perform_sale: bool = True,
+    return_to_main: bool = True,
 ) -> Dict[str, Any]:
     products = [str(item).strip() for item in (buy_products or []) if str(item).strip()]
     logger.info(
@@ -1641,29 +1660,17 @@ def _execute_city_trade_inside_current_city_scoped(
         if shop_menu_ready is None:
             # Investment returns from an inner page; never retry a city coordinate here.
             shop_menu_ready = _wait_for_shop_menu_ready(app, vision)
-    sell_node = _open_trade_page(kind="sell", app=app, vision=vision)
-    sell = resonance_pc_sell_goods_on_sell_page(
-        raise_to_cap=bool(sell_raise_to_cap),
-        negotiation_max_attempts=negotiation_max_attempts,
-        app=app,
-        ocr=ocr,
-        vision=vision,
-    )
-    if sell.get("success") is not True or sell.get("page_state") != "shop_page":
-        _raise_error("sell_transaction_not_confirmed", "Cannot buy after an unconfirmed sale", sell)
-    sold_confirmed = bool(sell.get("sold_confirmed"))
-    log_method = logger.info if sold_confirmed else logger.warning
-    log_method(
-        "[CityTrade] phase=sell_returned city=%s action_success=%s sold_confirmed=%s sell_result=%s declared_page_state=%s will_continue_to_buy=%s sell=%s context=%s",
-        current_city,
-        bool(sell.get("success")),
-        sold_confirmed,
-        sell.get("sell_result"),
-        sell.get("page_state"),
-        bool(products),
-        sell,
-        dict(_WORKER_PROGRESS_CONTEXT.get()),
-    )
+    sell_node = None
+    sell = None
+    if perform_sale:
+        sell_node = _open_trade_page(kind="sell", app=app, vision=vision)
+        sell = resonance_pc_sell_goods_on_sell_page(
+            raise_to_cap=bool(sell_raise_to_cap), negotiation_max_attempts=negotiation_max_attempts,
+            app=app, ocr=ocr, vision=vision,
+        )
+        if sell.get("success") is not True or sell.get("page_state") != "shop_page":
+            _raise_error("sell_transaction_not_confirmed", "Cannot proceed after an unconfirmed sale", sell)
+    sold_confirmed = bool(sell and sell.get("sold_confirmed"))
     buy = None
     if products:
         logger.info(
@@ -1701,12 +1708,12 @@ def _execute_city_trade_inside_current_city_scoped(
         sold_confirmed,
         bool(products),
         buy_confirmed,
-        sell.get("page_state"),
+        (sell or {}).get("page_state"),
         buy.get("page_state") if isinstance(buy, dict) else None,
         dict(_WORKER_PROGRESS_CONTEXT.get()),
     )
-    main = resonance_pc_go_city_main_direct(app=app, vision=vision)
-    if main.get("success") is not True or main.get("page_state") != "city_main":
+    main = resonance_pc_go_city_main_direct(app=app, vision=vision) if return_to_main else None
+    if return_to_main and (main.get("success") is not True or main.get("page_state") != "city_main"):
         _raise_error("trade_main_not_restored", "City trade did not return to main", {
             **main, "city_trade": {"success": True, "page_state": "shop_page",
                                   "current_city": current_city, "sell": sell, "buy": buy}})
@@ -1715,12 +1722,12 @@ def _execute_city_trade_inside_current_city_scoped(
         current_city,
         sold_confirmed,
         buy_confirmed,
-        main.get("page_state"),
+        "city_main" if return_to_main else "shop_page",
         dict(_WORKER_PROGRESS_CONTEXT.get()),
     )
     return {
         "success": True,
-        "page_state": "city_main",
+        "page_state": "city_main" if return_to_main else "shop_page",
         "current_city": current_city,
         "sell_raise_to_cap": bool(sell_raise_to_cap),
         "buy_bargain_to_cap": bool(buy_bargain_to_cap),
@@ -1853,6 +1860,27 @@ def _has_recovery_rest_point(city_name: str, city_shop_data) -> bool:
             raise
         return False
     return True
+
+
+def _plan_freight_water_stop(plan: dict, player: dict, city_shop_data: ResonancePcCityShopDataService) -> dict:
+    """Schedule against the freight solver's chosen route and the available player data."""
+    status = player.get("status")
+    fatigue = status.get("fatigue") if isinstance(status, dict) else None
+    current = fatigue.get("current") if isinstance(fatigue, dict) else None
+    free_uses = None
+    if isinstance(player.get("recovery"), dict):
+        try:
+            free_uses, _ = _water_counts(player)
+        except ValueError:
+            pass  # An incomplete preview cache has no reliable quota.
+    return {
+        "enabled": True,
+        **select_planned_water_stop(
+            plan.get("route") or [], lambda city: _has_recovery_rest_point(city, city_shop_data),
+            current_fatigue=current if type(current) is int and current >= 0 else None, free_uses=free_uses,
+            reposition_fatigue=plan.get("reposition_expected_fatigue", 0),
+        ),
+    }
 
 
 async def _call_recovery_action(action_name: str, params: dict, *, context, engine) -> dict:
@@ -2016,7 +2044,7 @@ def _make_freight_recovery_session(*, water_enabled, bento_enabled, water_start,
                                   bento_start, bento_stop, priority, context, engine,
                                   app, ocr, vision, city_shop_data, persistent_data, market_data,
                                   medicine_enabled=False, medicine_start=600, medicine_stop=100,
-                                  medicine_limits=None):
+                                  medicine_limits=None, planned_water=None, route=None):
     async def refresh(page_state):
         current = await _refresh_recovery_fatigue(page_state=page_state, context=context, engine=engine)
         reporter = _ACTIVE_PROGRESS_REPORTER.get()
@@ -2074,8 +2102,16 @@ def _make_freight_recovery_session(*, water_enabled, bento_enabled, water_start,
         else:
             await reporter.emit(stage, state, **fields)
 
+    def replan_water(city_index, current_fatigue, include_current):
+        planned_water.update(select_planned_water_stop(
+            route, lambda city: _has_recovery_rest_point(city, city_shop_data),
+            current_fatigue=current_fatigue, free_uses=planned_water["free_uses"],
+            city_index=city_index, after_trade=True, include_current=include_current,
+        ))
+
     return FreightRecoverySession(
         water_enabled=water_enabled, bento_enabled=bento_enabled,
+        planned_water=planned_water, replan_water=replan_water if planned_water is not None else None,
         water_start=water_start, water_stop=water_stop, bento_start=bento_start, bento_stop=bento_stop,
         priority=priority, refresh_fatigue=refresh,
         water_counts=lambda: _water_counts(load_pc_user_info(persistent_data)),
@@ -2354,6 +2390,13 @@ async def _execute_route(
     trailer_plan: FreightTrailerPlan | None = None,
     recovery_session: FreightRecoverySession | None = None,
     passenger_session: FreightPassengerSession | None = None,
+    visit_offset: int = 0,
+    preview_leg_count: int | None = None,
+    visit_trade=None,
+    journal=None,
+    segment_number: int = 0,
+    wants_passengers: bool = False,
+    opening_visits: list | None = None,
 ) -> Dict[str, Any]:
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
     route_state = await resonance_pc_trade_route_execution_init(route=route, state_store=state_store)
@@ -2364,27 +2407,68 @@ async def _execute_route(
     rubbish_recycling_attempted = False
     selection = sparkling_water_plan if sparkling_water_plan is not None else {}
     water_result: Dict[str, Any] = {"triggered": False, "status": "not_triggered", "reason": selection.get("reason")}
-    purchase_visits: list[dict] = []
+    purchase_visits: list[dict] = list(opening_visits or [])
+    count = preview_leg_count if preview_leg_count is not None else len(route)
+    declined_batch = False
+
+    async def report_passenger_interruption(exc: BaseException, status: str, *,
+                                            travel=None, city_index=None) -> None:
+        if passenger_session is None:
+            return
+        snapshot = passenger_session.mark_failure(exc, travel=travel, city_index=city_index)
+        if isinstance(getattr(recovery_context, "data", None), dict):
+            recovery_context.data["freight_passenger"] = snapshot
+        logger.error("[FreightPassenger] interrupted snapshot=%s",
+                     json.dumps(snapshot, ensure_ascii=False, default=str))
+        if reporter is not None:
+            await reporter.emit("passenger_planning", status, data={"passenger": snapshot})
+
+    async def boundary_cancellation(
+        city_index: int, *, travel: Optional[Dict[str, Any]] = None, wait: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        try:
+            if wait:
+                await _sleep_with_cancel_async(2.0)
+            else:
+                _check_trade_cancelled()
+        except CityTradeFlowError as exc:
+            if exc.code != "trade_cancelled":
+                raise
+            cancelled = {"status": "cancelled", "reason": exc.code, "should_continue": False,
+                         "error": exc.to_dict()}
+            evidence = evidence_from(exc)
+            attach_evidence(cancelled["error"], evidence)
+            attach_evidence(cancelled, evidence)
+            await report_passenger_interruption(exc, "cancelled", travel=travel, city_index=city_index)
+            return cancelled
+        return None
+
     try:
-        for index, leg in enumerate(route):
+        for local_index, leg in enumerate(route):
+            index = visit_offset + local_index
             progress_fields = {
                 "leg_index": index,
-                "leg_count": len(route),
+                "leg_count": count,
                 "city_index": index,
-                "city_count": len(route) + 1,
+                "city_count": count + 1,
                 "from_city": str(leg.get("from_city") or ""),
                 "to_city": str(leg.get("to_city") or ""),
                 "current_city": str(leg.get("from_city") or ""),
             }
             if reporter is not None:
                 await reporter.emit("leg", "started", **progress_fields, data={"leg": dict(leg)})
+            failure = await boundary_cancellation(
+                index, travel=leg_results[-1].get("travel") if leg_results else None,
+            )
+            if failure:
+                break
             try:
                 if index == 0 and passenger_session is not None:
                     initialized = await passenger_session.initialize(
                         page_state=page_state, app=app, ocr=ocr, vision=vision,
                         ensure_main=_passenger_ensure_main)
                     page_state = initialized["page_state"]
-                if index == 0 and auto_black_moon_local_purchase:
+                if index == 0 and auto_black_moon_local_purchase and opening_visits is None:
                     rest = await _execute_freight_rest_stop(
                         city_name=str(leg.get("from_city") or ""), city_index=0, page_state=page_state,
                         purchase_table=black_moon_purchase_table or {},
@@ -2398,8 +2482,9 @@ async def _execute_route(
                 leg_result = await _execute_trade_leg(
                     index=index,
                     leg=leg,
+                    visit_trade=visit_trade, journal=journal, segment_number=segment_number,
                     sell_raise_to_cap=(
-                        bool(route[index - 1].get("raise_to_cap")) if index > 0 else False
+                        bool(route[local_index - 1].get("raise_to_cap")) if local_index > 0 else False
                     ),
                     page_state=page_state,
                     negotiation_max_attempts=negotiation_max_attempts,
@@ -2429,11 +2514,12 @@ async def _execute_route(
                        if trailer_plan is not None and trailer_plan.should_use("route", index) else {}),
                 )
             except Exception as exc:
-                if not hasattr(exc, "code"):
+                if not hasattr(exc, "code") and visit_trade is None:
                     raise
-                failure = {"status": "cancelled" if "cancel" in str(exc.code) else "failed",
-                           "reason": str(exc.code), "failed_leg_index": index,
-                           "error": {"code": str(exc.code), "message": str(exc),
+                code = str(getattr(exc, "code", type(exc).__name__))
+                failure = {"status": "cancelled" if "cancel" in code else "failed",
+                           "reason": code, "failed_leg_index": index,
+                           "error": {"code": code, "message": str(exc),
                                      "detail": dict(getattr(exc, "detail", {}) or {})}}
                 attach_evidence(failure["error"], evidence_from(exc))
                 attach_evidence(failure, evidence_from(exc))
@@ -2442,21 +2528,26 @@ async def _execute_route(
                 if isinstance(confirmed_trade, dict):
                     failed_leg["city_trade"] = confirmed_trade
                 confirmed_travel = failure["error"]["detail"].get("travel")
+                failure_city_index = index
                 if isinstance(confirmed_travel, dict):
                     failed_leg["travel"] = confirmed_travel
                     if confirmed_travel.get("success") is True:
+                        failure_city_index = index + 1
                         await resonance_pc_trade_route_execution_update(
                             run_key=route_run_key, leg=leg,
                             travel_status=str(confirmed_travel.get("status") or "ok"),
                             reason=None, blocked_at=None, fatigue_medicine_used=[],
                             fatigue_medicine_use_count=0, state_store=state_store)
                 if passenger_session is not None:
-                    passenger_session.mark_failure(exc, travel=confirmed_travel, city_index=index)
-                    failed_leg["passenger"] = passenger_session.snapshot()
+                    failed_leg["passenger"] = passenger_session.mark_failure(
+                        exc, travel=confirmed_travel, city_index=failure_city_index)
                 leg_results.append(failed_leg)
                 page_state = "unknown"
                 if reporter:
-                    await reporter.emit("leg", failure["status"], **progress_fields, data=failure)
+                    data = dict(failure)
+                    if "passenger" in failed_leg:
+                        data["passenger"] = failed_leg["passenger"]
+                    await reporter.emit("leg", failure["status"], **progress_fields, data=data)
                 break
             page_state = str(leg_result.get("page_state") or "city_main")
             if bool((leg_result.get("rubbish_recycling") or {}).get("triggered")):
@@ -2499,11 +2590,13 @@ async def _execute_route(
                         leg_result["sparkling_water"] = water_result
                 except Exception as exc:
                     # Preserve the existing drinking-only exception contract.
-                    if (recovery_session is None and not auto_black_moon_local_purchase) or not hasattr(exc, "code"):
+                    if visit_trade is None and ((recovery_session is None and not auto_black_moon_local_purchase)
+                                                or not hasattr(exc, "code")):
                         raise
-                    failure = {"status": "cancelled" if "cancel" in str(exc.code) else "failed",
-                               "reason": str(exc.code), "failed_leg_index": index,
-                               "error": {"code": str(exc.code), "message": str(exc),
+                    code = str(getattr(exc, "code", type(exc).__name__))
+                    failure = {"status": "cancelled" if "cancel" in code else "failed",
+                               "reason": code, "failed_leg_index": index,
+                               "error": {"code": code, "message": str(exc),
                                          "detail": dict(getattr(exc, "detail", {}) or {})}}
                     attach_evidence(failure["error"], evidence_from(exc))
                     attach_evidence(failure, evidence_from(exc))
@@ -2537,15 +2630,23 @@ async def _execute_route(
             leg_result["status"] = "blocked" if blocked else "completed"
             leg_results.append(leg_result)
             if reporter is not None:
+                data = {"travel": travel}
+                if "passenger" in leg_result:
+                    data["passenger"] = leg_result["passenger"]
                 await reporter.emit(
                     "leg",
                     "blocked" if blocked else "completed",
                     **progress_fields,
-                    data={"travel": travel},
+                    data=data,
                 )
-            if blocked:
+            # Recruitment was safely declined after procurement. The cargo has now reached its buyer.
+            declined_batch = (not blocked and local_index == 0 and wants_passengers
+                              and leg_result.get("passenger_recruited") is False)
+            failure = await boundary_cancellation(
+                index if blocked else index + 1, travel=travel, wait=not (blocked or declined_batch),
+            )
+            if failure or blocked or declined_batch:
                 break
-            await _sleep_with_cancel_async(2.0)
         summary = await resonance_pc_trade_route_execution_summary(route_run_key, state_store=state_store)
         if failure:
             summary.update(failure)
@@ -2570,7 +2671,10 @@ async def _execute_route(
             for item in leg_results
         )
         store_status = str(summary.get("status") or "").lower()
-        if not failure and store_status == "ok":
+        if declined_batch and completed_leg_count == 1 and not failure:
+            summary.update(status="completed", should_continue=False, route_count=1,
+                           current_leg=None, completed_leg_count=1, passenger_declined=True)
+        elif not failure and store_status == "ok":
             if route and len(leg_results) == len(route) == completed_leg_count:
                 summary.update(status="completed", should_continue=False,
                                completed_leg_count=completed_leg_count, route_count=len(route))
@@ -2614,15 +2718,9 @@ async def _execute_route(
         )
         return summary
     except BaseException as exc:
-        if passenger_session is not None:
-            snapshot = passenger_session.mark_failure(exc)
-            if recovery_context is not None and isinstance(getattr(recovery_context, "data", None), dict):
-                recovery_context.data["freight_passenger"] = snapshot
-            logger.error("[FreightPassenger] interrupted snapshot=%s",
-                         json.dumps(snapshot, ensure_ascii=False, default=str))
-            if reporter is not None:
-                await reporter.emit("passenger_planning", "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed",
-                                    data={"passenger": snapshot})
+        await report_passenger_interruption(
+            exc, "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed",
+        )
         raise
     finally:
         if route_run_key:
@@ -2656,36 +2754,42 @@ async def _execute_trade_leg(
     trailer_payment: str = "gold",
     recovery_session: FreightRecoverySession | None = None,
     passenger_session: FreightPassengerSession | None = None,
+    visit_trade=None,
+    journal=None,
+    segment_number: int = 0,
 ) -> Dict[str, Any]:
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
     progress_fields = dict(progress_fields or {})
-    if page_state == "city_main":
-        _check_trade_cancelled()
-        await tracked_to_thread(resonance_pc_open_city_panel_from_main, app=app, vision=vision)
-        page_state = "city_panel"
-    elif page_state != "city_panel":
-        _raise_error(
-            "unexpected_page_state_before_city_trade",
-            "Route execution expected city_panel or city_main.",
-            {"page_state": page_state, "leg": leg},
-        )
+    if visit_trade is not None:
+        city_trade = await visit_trade(index, leg, sell_raise_to_cap, page_state, progress_fields)
+    else:
+        if page_state == "city_main":
+            _check_trade_cancelled()
+            await tracked_to_thread(resonance_pc_open_city_panel_from_main, app=app, vision=vision)
+            page_state = "city_panel"
+        elif page_state != "city_panel":
+            _raise_error(
+                "unexpected_page_state_before_city_trade",
+                "Route execution expected city_panel or city_main.",
+                {"page_state": page_state, "leg": leg},
+            )
 
-    city_trade = await _execute_freight_city_trade(
-        auto_trade_goods_investment=bool(auto_trade_goods_investment and index > 0),
-        trade_goods_investment_mode=trade_goods_investment_mode,
-        context=context, engine=engine,
-        current_city=str(leg.get("from_city") or ""),
-        buy_products=list(leg.get("buy_products") or []),
-        books_used=int(leg.get("books_used") or 0),
-        sell_raise_to_cap=bool(sell_raise_to_cap),
-        buy_bargain_to_cap=bool(leg.get("bargain_to_cap")),
-        negotiation_max_attempts=negotiation_max_attempts,
-        app=app,
-        ocr=ocr,
-        vision=vision,
-        city_shop_data=city_shop_data,
-        progress_context=progress_fields,
-    )
+        city_trade = await _execute_freight_city_trade(
+            auto_trade_goods_investment=bool(auto_trade_goods_investment and index > 0),
+            trade_goods_investment_mode=trade_goods_investment_mode,
+            context=context, engine=engine,
+            current_city=str(leg.get("from_city") or ""),
+            buy_products=list(leg.get("buy_products") or []),
+            books_used=int(leg.get("books_used") or 0),
+            sell_raise_to_cap=bool(sell_raise_to_cap),
+            buy_bargain_to_cap=bool(leg.get("bargain_to_cap")),
+            negotiation_max_attempts=negotiation_max_attempts,
+            app=app,
+            ocr=ocr,
+            vision=vision,
+            city_shop_data=city_shop_data,
+            progress_context=progress_fields,
+        )
     page_state = str(city_trade.get("page_state") or "city_main")
     if city_trade.get("success") is not True or page_state != "city_main":
         _raise_error("city_trade_not_confirmed", "Trade failed; departure is disabled", city_trade)
@@ -2702,6 +2806,7 @@ async def _execute_trade_leg(
             raise
         page_state = recovered["page_state"]
 
+    recruited = None
     if passenger_session is not None:
         try:
             recruited = await passenger_session.before_departure(
@@ -2722,62 +2827,67 @@ async def _execute_trade_leg(
         if reporter is not None:
             reporter.resources.update(actual_fatigue=None, estimated_fatigue=None, fatigue_source=None)
     try:
-        travel = await tracked_to_thread(
-            resonance_pc_intercity_depart_and_wait,
-            to_city_name=str(leg.get("to_city") or ""),
-            from_city_name=str(leg.get("from_city") or ""),
-            enter_station_timeout_seconds=arrival_timeout_seconds,
-            auto_pickup=auto_pickup,
-            **({"auto_escort": True} if auto_escort else {}),
-            auto_pickup_interval_sec=auto_pickup_interval_sec,
-            location_file_path="data/meta/location_pc.json",
-            city_search_region=[130, 120, 1000, 500],  # exclude top HUD; bottom unchanged
-            drag_center=[640, 360],
-            drag_span_px=900,
-            max_search_steps=12,
-            fallback_enabled=True,
-            target_match_mode="contains",
-            click_y_offset=-15,
-            drag_duration_sec=1.0,
-            drag_hold_sec=0.5,
-            app=app,
-            ocr=ocr,
-            vision=vision,
-            **({"capture_departure_fatigue": True} if recovery_session is not None else {}),
-            **({"expect_passenger_settlement": True}
-               if passenger_session is not None and passenger_session.loaded_destination is not None
-               and passenger_session.loaded_destination.get("city_index") == index + 1 else {}),
-            **({"use_trailer": True, "trailer_daily_first_n": trailer_daily_first_n,
-                "trailer_payment": trailer_payment} if use_trailer else {}),
-        )
+        async def depart():
+            return await tracked_to_thread(
+                resonance_pc_intercity_depart_and_wait,
+                to_city_name=str(leg.get("to_city") or ""),
+                from_city_name=str(leg.get("from_city") or ""),
+                enter_station_timeout_seconds=arrival_timeout_seconds,
+                auto_pickup=auto_pickup,
+                **({"auto_escort": True} if auto_escort else {}),
+                auto_pickup_interval_sec=auto_pickup_interval_sec,
+                location_file_path="data/meta/location_pc.json",
+                city_search_region=[130, 120, 1000, 500],  # exclude top HUD; bottom unchanged
+                drag_center=[640, 360],
+                drag_span_px=900,
+                max_search_steps=12,
+                fallback_enabled=True,
+                target_match_mode="contains",
+                click_y_offset=-15,
+                drag_duration_sec=1.0,
+                drag_hold_sec=0.5,
+                app=app,
+                ocr=ocr,
+                vision=vision,
+                **({"capture_departure_fatigue": True} if recovery_session is not None else {}),
+                **({"expect_passenger_settlement": True}
+                   if passenger_session is not None and passenger_session.loaded_destination is not None
+                   and passenger_session.loaded_destination.get("city_index") == index + 1 else {}),
+                **({"use_trailer": True, "trailer_daily_first_n": trailer_daily_first_n,
+                    "trailer_payment": trailer_payment} if use_trailer else {}),
+            )
+        travel = (await journal.run(segment_number, index, "travel", depart,
+                                    intent={"from": leg["from_city_id"], "to": leg["to_city_id"]})
+                  if journal else await depart())
     except BaseException as exc:
+        exc.detail = {**(getattr(exc, "detail", None) or {}), "city_trade": city_trade}
         if passenger_session is not None:
             passenger_session.mark_failure(exc, city_index=index)
-            if isinstance(getattr(exc, "detail", None), dict):
-                exc.detail = {**exc.detail, "city_trade": city_trade,
-                              "passenger": passenger_session.snapshot()}
+            exc.detail["passenger"] = passenger_session.snapshot()
         raise
     if recovery_session is not None:
         recovery_session.observe_travel(travel, travel_fatigue_cost)
+    travel_status = str(travel.get("status") or "ok").lower()
+    if travel.get("success") is False and travel_status != "blocked":
+        _raise_error("trade_arrival_not_confirmed", "到站未确认", {"travel": travel, "city_trade": city_trade})
     if reporter is not None:
-        travel_status = str(travel.get("status") or "ok").lower()
         arrival_fields = dict(progress_fields)
-        arrival_fields["current_city"] = str(leg.get("to_city") or "")
-        arrival_fields["city_index"] = (
-            int(progress_fields.get("city_index", index))
-            if travel_status == "blocked"
-            else int(progress_fields.get("city_index", index)) + 1
-        )
+        arrival_fields["city_index"] = int(progress_fields.get("city_index", index))
+        if travel_status == "blocked":
+            arrival_fields["current_city"] = str(leg.get("from_city") or "")
+        else:
+            arrival_fields["city_index"] += 1
+            arrival_fields["current_city"] = str(leg.get("to_city") or "")
         await reporter.emit(
             "arrival",
             "blocked" if travel_status == "blocked" else "completed",
             **arrival_fields,
             data={"travel": dict(travel)},
         )
-    travel_status = str(travel.get("status") or "ok").lower()
     page_state = str(travel.get("page_state") or (
         "unknown" if travel_status == "blocked" and travel.get("trailer_service") else "city_main"
     ))
+    passenger_failure = None
     if passenger_session is not None:
         if travel.get("success") is True and travel_status not in {"blocked", "failed", "cancelled"}:
             try:
@@ -2792,7 +2902,7 @@ async def _execute_trade_leg(
                                   "passenger": passenger_session.snapshot()}
                 raise
         else:
-            passenger_session.mark_failure(
+            passenger_failure = passenger_session.mark_failure(
                 CityTradeFlowError(str(travel.get("reason") or "passenger_travel_unconfirmed"),
                                    "Travel with passengers did not complete", {"travel": travel}),
                 travel=travel, city_index=index)
@@ -2826,6 +2936,7 @@ async def _execute_trade_leg(
             )
             page_state = str(cape_island_investment.get("page_state") or "city_main")
         except Exception as exc:
+            exc.detail = {**(getattr(exc, "detail", None) or {}), "city_trade": city_trade, "travel": travel}
             if reporter is not None:
                 await reporter.emit(
                     "investment",
@@ -2873,6 +2984,7 @@ async def _execute_trade_leg(
             )
             page_state = str(rubbish_recycling.get("page_state") or "city_panel")
         except Exception as exc:
+            exc.detail = {**(getattr(exc, "detail", None) or {}), "city_trade": city_trade, "travel": travel}
             if reporter is not None:
                 await reporter.emit(
                     "rubbish_recycling",
@@ -2896,6 +3008,8 @@ async def _execute_trade_leg(
         "city_trade": city_trade,
         **({"recovery": recovered["recovery"]} if recovered and "recovery" in recovered else {}),
         "travel": travel,
+        **({"passenger_recruited": bool(recruited.get("triggered"))} if recruited else {}),
+        **({"passenger": passenger_failure} if passenger_failure is not None else {}),
         "cape_island_investment": cape_island_investment,
         "rubbish_recycling": rubbish_recycling,
         "page_state": page_state,
@@ -3277,7 +3391,12 @@ async def _preview_trade_plan_from_start_city(
     market_options: dict[str, Any] | None = None,
     require_rubbish_recycling: bool = False,
     negotiation_max_attempts: int = DEFAULT_NEGOTIATION_MAX_ATTEMPTS,
+    carriage_pool: Optional[Dict[str, Any]] = None,
+    plan_sparkling_water: bool = False,
+    resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
+    persistent_data: PersistentDataService | None = None,
 ) -> Dict[str, Any]:
+    carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
     request = normalize_planning_inputs(locals())
     normalized_start_city_id = str(start_city_id or "").strip()
@@ -3285,6 +3404,10 @@ async def _preview_trade_plan_from_start_city(
         raise ValueError("start_city_id is required")
     if start_mismatch(request, normalized_start_city_id):
         result = plan_view(fixed_start_stop(request), request, kind="preview")
+        if plan_sparkling_water:
+            result["input_snapshot"]["plan_sparkling_water"] = True
+            result["sparkling_water_plan"] = {"mode": "route_plan", "enabled": True, "planned": False,
+                "reason": "no_route", "route_plan": _plan_freight_water_stop(result, {}, resonance_pc_city_shop_data)}
         result.update(success=False, status="stopped", preview=True, page_state="not_applicable")
         result.update(initial_city={"city_id": normalized_start_city_id, "source": "user_input"},
                       market_refreshed=False, market_source=None, market_stale_reason=None,
@@ -3298,18 +3421,18 @@ async def _preview_trade_plan_from_start_city(
             "market",
             "started",
             current_city=normalized_start_city_id,
-            data={"source": "refresh"},
         )
     _check_trade_cancelled()
     market = await tracked_to_thread(
         resonance_pc_market_refresh,
-        force=True,
+        force=False,
         resonance_pc_market_data=resonance_pc_market_data,
-        **(market_options or {}),
+        **(market_options or {"market_refresh_interval_minutes": DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES}),
     )
     snapshot_id = str(market.get("snapshot_id") or "")
     stale = bool(market.get("stale"))
     market_source = "fallback_cache" if stale else market.get("market_source", "refresh")
+    market_refreshed = market.get("market_refreshed", not stale)
     cities = market.get("cities") if isinstance(market.get("cities"), dict) else {}
     city_payload = cities.get(normalized_start_city_id)
     start_city_name = (
@@ -3323,8 +3446,12 @@ async def _preview_trade_plan_from_start_city(
             "completed",
             current_city=start_city_name,
             snapshot_id=snapshot_id,
-            data={"source": market_source, "stale_reason": market.get("stale_reason"),
-                  "fetched_at": market.get("fetched_at")},
+            data={
+                "source": market_source,
+                "market_refreshed": market_refreshed,
+                "stale_reason": market.get("stale_reason"),
+                "fetched_at": market.get("fetched_at"),
+            },
         )
         await reporter.emit(
             "planning",
@@ -3346,11 +3473,27 @@ async def _preview_trade_plan_from_start_city(
         plan = await tracked_to_thread(
             resonance_pc_trade_plan_optimal_route,
             current_city_id=normalized_start_city_id,
+            segmented=True,
             **request,
             snapshot_id=market.get("snapshot_id"),
             resonance_pc_trade_planner=resonance_pc_trade_planner,
         )
-    plan = plan_view(plan, request, kind="preview")
+    water_plan = None
+    if plan_sparkling_water:
+        player = {}
+        if persistent_data is not None:
+            try:
+                player = await tracked_to_thread(load_pc_user_info, persistent_data)
+            except PlayerDataPersistenceError as exc:
+                logger.info("[FreightRecovery] preview player data unavailable: %s", exc)
+        route_plan = _plan_freight_water_stop(plan, player, resonance_pc_city_shop_data)
+        water_plan = {"mode": "route_plan", "enabled": True, "route_plan": route_plan,
+                      "source": "cached_player_data", "planned": route_plan["planned"],
+                      "reason": route_plan["reason"]}
+        plan["sparkling_water_plan"] = water_plan
+    plan = plan_view(plan, request, kind="preview", water_plan=water_plan)
+    if plan_sparkling_water:
+        plan["input_snapshot"]["plan_sparkling_water"] = True
     _log_freight_plan(plan, request, kind="preview")
     route = plan["route"]
     if passenger_settings is not None:
@@ -3369,6 +3512,9 @@ async def _preview_trade_plan_from_start_city(
             snapshot_id=snapshot_id,
             data=planning_event_data(plan),
         )
+    plan["carriage_pool"] = dict(carriage_pool or {})
+    plan["formation_source"] = "live_data_required" if carriage_pool else "configured_capacity"
+    plan["visit_offset"] = 0
     plan["auto_passenger"] = auto_passenger
     result = dict(plan)
     result.update(
@@ -3376,7 +3522,7 @@ async def _preview_trade_plan_from_start_city(
             "success": plan["planning_status"] == "ok" and bool(route),
             "status": "planned" if plan["planning_status"] == "ok" and route else "stopped",
             "preview": True,
-            "market_refreshed": not stale,
+            "market_refreshed": market_refreshed,
             "market_source": market_source,
             "market_stale_reason": market.get("stale_reason"),
             "market_fetched_at": market.get("fetched_at"),
@@ -3400,6 +3546,8 @@ async def _preview_trade_plan_from_start_city(
 @requires_services(
     resonance_pc_market_data="resonance_pc_market_data",
     resonance_pc_trade_planner="resonance_pc_trade_planner",
+    resonance_pc_city_shop_data="resonance_pc_city_shop_data",
+    persistent_data="core/persistent_data",
     event_bus="core/event_bus",
 )
 @_with_trade_progress
@@ -3439,9 +3587,16 @@ async def resonance_pc_preview_trade_plan_flow(
     market_source_mode: str = "automatic",
     require_rubbish_recycling: bool = False,
     negotiation_max_attempts: int = 5,
+    market_refresh_interval_minutes: int = 10,
+    carriage_pool: Optional[Dict[str, Any]] = None,
+    plan_sparkling_water: bool = False,
+    resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
+    persistent_data: PersistentDataService | None = None,
 ) -> Dict[str, Any]:
     del event_bus, context
-    market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
+    market_options = _market_request_options(
+        market_proxy_mode, market_proxy_port, market_source_mode, market_refresh_interval_minutes,
+    )
     return await _preview_trade_plan_from_start_city(
         start_city_id=start_city_id,
         fatigue_budget=fatigue_budget,
@@ -3473,7 +3628,9 @@ async def resonance_pc_preview_trade_plan_flow(
         resonance_pc_trade_planner=resonance_pc_trade_planner,
         reporter=_ACTIVE_PROGRESS_REPORTER.get(),
         auto_passenger=auto_passenger, passenger_options=passenger_options,
-        market_options=market_options,
+        market_options=market_options, carriage_pool=carriage_pool,
+        plan_sparkling_water=plan_sparkling_water, resonance_pc_city_shop_data=resonance_pc_city_shop_data,
+        persistent_data=persistent_data,
     )
 
 
@@ -3522,7 +3679,7 @@ def _market_fallback_blocked_result(
     name="resonance_pc.auto_cycle_trade_flow",
     public=True,
     read_only=False,
-    description="Plan and execute one exact full-budget ResonancePc trade route from city-main UI.",
+    description="按剩余行程选择下一段客货路线和编组，在段末按实际回执重算。",
 )
 @requires_services(
     app="plans/aura_base/app",
@@ -3607,10 +3764,17 @@ async def resonance_pc_auto_cycle_trade_flow(
     market_source_mode: str = "automatic",
     require_rubbish_recycling: bool = False,
     interaction: Any = None,
+    market_refresh_interval_minutes: int = 10,
+    carriage_pool: Optional[Dict[str, Any]] = None,
+    preflight_carriage_snapshot: Mapping[str, Any] | None = None,
+    plan_sparkling_water: bool = False,
 ) -> Dict[str, Any]:
     del event_bus
-    market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
+    market_options = _market_request_options(
+        market_proxy_mode, market_proxy_port, market_source_mode, market_refresh_interval_minutes,
+    )
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
+    carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
     request = normalize_planning_inputs(locals())
     validate_trailer_options(auto_trailer, trailer_daily_first_n, trailer_payment)
@@ -3660,9 +3824,9 @@ async def resonance_pc_auto_cycle_trade_flow(
     if use_fatigue_medicine:
         validate_recovery_thresholds(fatigue_medicine_start_threshold, fatigue_medicine_stop_threshold,
                                      resource="fatigue_medicine")
-    if (auto_sparkling_water or auto_bento) and (context is None or engine is None):
+    if (auto_sparkling_water or plan_sparkling_water or auto_bento) and (context is None or engine is None):
         raise RuntimeError("Automatic recovery requires the current execution context and engine")
-    if auto_sparkling_water:
+    if auto_sparkling_water or plan_sparkling_water:
         recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
         if persistent_data is None:
             raise RuntimeError("Automatic sparkling water requires persistent_data")
@@ -3695,6 +3859,11 @@ async def resonance_pc_auto_cycle_trade_flow(
     ):
         raise RuntimeError("auto_cycle_trade_flow requires app/ocr/vision/data/planner/state services")
 
+    carriage_roster = (
+        validate_carriage_snapshot(preflight_carriage_snapshot)
+        if preflight_carriage_snapshot is not None else None
+    )
+    journal = FreightActionJournal()
     passenger_startup = None
     passenger_summary = None
     passenger_active = False
@@ -3725,9 +3894,9 @@ async def resonance_pc_auto_cycle_trade_flow(
             if not passenger_active:
                 passenger_summary.update(status="skipped", stop_reason="cabin_occupied")
             elif passenger_settings["max_flyers"] is None:
-                passenger_summary["max_flyers"] = resolve_flyer_target({
-                    "transport_level": passenger_startup["transport_level"],
-                })
+                passenger_summary["max_flyers"] = resolve_flyer_target(
+                    {"transport_level": passenger_startup["transport_level"]},
+                )
         if context is not None:
             context.data["freight_passenger"] = passenger_summary
         logger.info("[FreightPassenger] startup=%s", json.dumps(passenger_summary, ensure_ascii=False, default=str))
@@ -3736,6 +3905,19 @@ async def resonance_pc_auto_cycle_trade_flow(
                 "passenger_startup", "completed" if passenger_active else "skipped",
                 data={"passenger": passenger_summary},
             )
+
+    stock = None
+    if carriage_pool and not (passenger_startup and passenger_startup["occupied_seats"]):
+        seats = passenger_startup["seat_capacity"] if passenger_startup else None
+        if carriage_roster is None:
+            if context is None or engine is None:
+                raise RuntimeError("列车盘点需要当前任务上下文与执行引擎")
+            stock = await CarriageStock.read(carriage_pool, context=context, engine=engine,
+                                             cargo_capacity=cargo_capacity, seat_capacity=seats)
+        else:
+            counts, train_capacity = carriage_roster
+            stock = CarriageStock(counts, carriage_pool, cargo_capacity=cargo_capacity,
+                                  seat_capacity=seats, train_capacity=train_capacity)
 
     # The only market refresh for this task happens after current-city recognition
     # and before the exact full-route plan is built.
@@ -3760,7 +3942,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     _check_trade_cancelled()
     refresh = await tracked_to_thread(
         resonance_pc_market_refresh,
-        force=True,
+        force=False,
         resonance_pc_market_data=resonance_pc_market_data,
         **market_options,
     )
@@ -3768,7 +3950,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     blocked_market = stale and not allow_stale_market
     market_metadata = {
         "market_source": "fallback_cache" if stale else refresh.get("market_source", "refresh"),
-        "market_refreshed": not stale,
+        "market_refreshed": refresh.get("market_refreshed", not stale),
         "market_stale_reason": refresh.get("stale_reason"),
         "market_fetched_at": refresh.get("fetched_at"),
         "market_fallback_blocked": blocked_market,
@@ -3776,6 +3958,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     market_message = (
         "行情更新失败，未允许使用历史行情，货运已停止。" if blocked_market else
         "行情更新失败，已按设置使用历史行情继续货运，成交价格与预计收益可能不准确。" if stale else
+        "已复用刷新间隔内的商品价格。" if market_metadata["market_source"] == "fresh_cache" else
         "行情刷新完成。"
     )
     if reporter is not None:
@@ -3785,6 +3968,7 @@ async def resonance_pc_auto_cycle_trade_flow(
             current_city=str(current.get("city_name") or ""),
             snapshot_id=str(refresh.get("snapshot_id") or ""),
             data={"source": market_metadata["market_source"],
+                  "market_refreshed": market_metadata["market_refreshed"],
                   "stale_reason": market_metadata["market_stale_reason"],
                   "fetched_at": market_metadata["market_fetched_at"],
                   "market_fallback_blocked": blocked_market, "message": market_message},
@@ -3851,6 +4035,11 @@ async def resonance_pc_auto_cycle_trade_flow(
                 resonance_pc_trade_plan_optimal_route,
                 current_city=str(current.get("city_name") or ""),
                 current_city_key=str(current.get("city_key") or ""),
+                segmented=True,
+                **({"formation_candidates": await tracked_to_thread(
+                        stock.candidates, check_cancelled=_check_trade_cancelled),
+                    "current_formation_id": stock.current_id}
+                   if stock is not None else {}),
                 **request,
                 snapshot_id=refresh.get("snapshot_id"),
                 resonance_pc_trade_planner=resonance_pc_trade_planner,
@@ -3880,6 +4069,15 @@ async def resonance_pc_auto_cycle_trade_flow(
         "stop_threshold": sparkling_water_stop_threshold,
         "visits": [],
     }
+    route_water = None
+    if plan_sparkling_water:
+        route_water = _plan_freight_water_stop(plan, recovery_snapshot, resonance_pc_city_shop_data)
+        water_plan.update(route_plan=route_water, enabled=True,
+                          mode="thresholds" if auto_sparkling_water else "route_plan",
+                          planned=auto_sparkling_water or route_water["planned"],
+                          reason="threshold_driven" if auto_sparkling_water else route_water["reason"])
+    # A later segment may visit a rest stop that the initial route did not include.
+    water_route = list(route) if route_water is not None else []
     recovery_session = (_make_freight_recovery_session(
         water_enabled=auto_sparkling_water, bento_enabled=auto_bento,
         water_start=sparkling_water_start_threshold, water_stop=sparkling_water_stop_threshold,
@@ -3889,8 +4087,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         market_data=resonance_pc_market_data,
         medicine_enabled=use_fatigue_medicine, medicine_start=fatigue_medicine_start_threshold,
         medicine_stop=fatigue_medicine_stop_threshold,
-        medicine_limits=medicine_limits,
-    ) if auto_sparkling_water or auto_bento or use_fatigue_medicine else None)
+        medicine_limits=medicine_limits, planned_water=route_water, route=water_route,
+    ) if auto_sparkling_water or plan_sparkling_water or auto_bento or use_fatigue_medicine else None)
     if recovery_session is not None and plan.get("status") == "ok" and route:
         start_fatigue = _read_start_fatigue_snapshot(recovery_snapshot, app)
         if start_fatigue is not None:
@@ -3948,29 +4146,37 @@ async def resonance_pc_auto_cycle_trade_flow(
     plan["auto_passenger"] = auto_passenger
     plan.update(market_metadata)
     plan["input_snapshot"]["allow_stale_market"] = allow_stale_market
+    if plan_sparkling_water:
+        plan["input_snapshot"]["plan_sparkling_water"] = True
     if stale:
         plan["warnings"] = [*list(plan.get("warnings") or []), market_message]
-    if auto_trade_goods_investment:
-        for visit in plan["city_visits"]:
-            if visit["city_index"] == 0:
-                continue
-            phases = visit["phases"]
-            sale_index = next(index for index, phase in enumerate(phases)
-                              if phase["key"] in {"sell", "final_sale"})
-            phases.insert(sale_index, {"key": "trade_goods_investment",
-                                       "status": "waiting", "reason": None})
-    if auto_black_moon_local_purchase:
-        for visit in plan["city_visits"]:
-            city = resonance_pc_city_shop_data.resolve_city(visit["city_name"])
-            eligible = bool(selected_black_moon_items and city["city_key"] in black_moon_catalog["eligible_cities"]
-                            and _has_recovery_rest_point(visit["city_name"], resonance_pc_city_shop_data))
-            phases = visit["phases"]
-            rest_index = next(index for index, phase in enumerate(phases)
-                              if phase["key"] in {"sparkling_water", "trade_goods_investment", "sell", "final_sale"})
-            phases.insert(rest_index, {"key": "black_moon_local_purchase",
-                                       "status": "waiting" if eligible else "skipped",
-                                       "reason": None if eligible else "empty_selection" if not selected_black_moon_items
-                                       else "not_applicable"})
+    plan.update(carriage_pool=carriage_pool, initial_formation_id=stock.current_id if stock else None,
+                formation_source="startup" if stock else "configured_capacity", visit_offset=0)
+
+    def decorate_visits(visits):
+        if auto_trade_goods_investment:
+            for visit in visits:
+                if visit["city_index"] == 0:
+                    continue
+                phases = visit["phases"]
+                sale_index = next(index for index, phase in enumerate(phases)
+                                  if phase["key"] in {"sell", "final_sale"})
+                phases.insert(sale_index, {"key": "trade_goods_investment",
+                                           "status": "waiting", "reason": None})
+        if auto_black_moon_local_purchase:
+            for visit in visits:
+                city = resonance_pc_city_shop_data.resolve_city(visit["city_name"])
+                eligible = bool(selected_black_moon_items and city["city_key"] in black_moon_catalog["eligible_cities"]
+                                and _has_recovery_rest_point(visit["city_name"], resonance_pc_city_shop_data))
+                phases = visit["phases"]
+                rest_index = next(index for index, phase in enumerate(phases)
+                                  if phase["key"] in {"sparkling_water", "trade_goods_investment", "sell", "final_sale"})
+                phases.insert(rest_index, {"key": "black_moon_local_purchase",
+                                           "status": "waiting" if eligible else "skipped",
+                                           "reason": None if eligible else "empty_selection" if not selected_black_moon_items
+                                           else "not_applicable"})
+
+    decorate_visits(plan["city_visits"])
     if reporter is not None:
         await reporter.emit(
             "planning",
@@ -4023,9 +4229,70 @@ async def resonance_pc_auto_cycle_trade_flow(
         if reposition_execution["success"] is not True:
             execution.update(reposition_execution)
     if plan.get("status") == "ok" and route and (reposition_execution is None or reposition_execution["success"]):
-        execution = await _execute_route(
-            route=route,
-            start_page_state=page_state,
+        from ._freight_segment_executor import run_freight_segments
+
+        ledger = SegmentLedger(request, plan)
+        ledger.record_reposition(plan, reposition_execution)
+
+        def update_water_route(state, remaining_route, sale):
+            if route_water is None or recovery_session.completed_water_cups:
+                return
+            # Recovery callbacks use absolute visit indices, even if the suffix changes.
+            water_route[:] = [*state.route, *remaining_route]
+            arrival = recovery_session.ledger.current_fatigue
+            negotiation = (sale.get("sell") or {}).get("negotiation") or {}
+            sell_cost = negotiation.get("actual_fatigue_used", 0 if not negotiation.get("requested_to_cap") else None)
+            current = arrival + sell_cost if arrival is not None and type(sell_cost) is int else None
+            route_water.update(select_planned_water_stop(
+                water_route, recovery_session.has_rest, current_fatigue=current, free_uses=route_water["free_uses"],
+                city_index=state.visit_offset, current_sale_completed=True,
+            ))
+            if not auto_sparkling_water:
+                water_plan.update(planned=route_water["planned"], reason=route_water["reason"])
+
+        async def replan(city_id, state, formations, sale):
+            remaining = state.next_request(city_id)
+            if remaining is None:
+                update_water_route(state, [], sale)
+                return {"status": "segment_goal_reached", "route": []}
+            if passenger_session is not None:
+                allowance = max(0, passenger_session.target - passenger_session.flyers_used)
+                remaining.update(passenger_inventory=passenger_session.inventory,
+                                 passenger_target=allowance, passenger_max_flyers=allowance)
+            _check_trade_cancelled()
+            with trade_solver_progress(solver_progress_callback):
+                if formations is not None:
+                    candidates = await tracked_to_thread(
+                        formations.candidates, check_cancelled=_check_trade_cancelled,
+                    )
+                    remaining.update(formation_candidates=candidates,
+                                     current_formation_id=formations.current_id)
+                next_plan = await tracked_to_thread(
+                    resonance_pc_trade_plan_optimal_route, **remaining, segmented=True,
+                    snapshot_id=refresh.get("snapshot_id"), resonance_pc_trade_planner=resonance_pc_trade_planner,
+                )
+            update_water_route(state, next_plan.get("route") or [], sale)
+            if reporter is not None and next_plan.get("route"):
+                projection = plan_view(
+                    state.project_replan(next_plan, reposition_route=plan.get("reposition_route")),
+                    request, kind="run", auto_bento=auto_bento, water_plan=water_plan,
+                    auto_medicine=use_fatigue_medicine, investment=auto_cape_island_investment,
+                    rubbish=auto_rubbish_recycling, auto_passenger=passenger_active,
+                )
+                projection["sparkling_water_plan"] = water_plan
+                if route_water is not None:
+                    projection["sparkling_water"] = {"completed_count": recovery_session.completed_water_cups}
+                decorate_visits(projection["city_visits"])
+                data = {**planning_event_data(projection), "visit_offset": state.visit_offset,
+                        "completed_route": list(state.route), "committed_segment": next_plan["committed_segment"],
+                        "provisional_route": next_plan["provisional_route"]}
+                await reporter.emit("planning", "completed", city_index=state.visit_offset,
+                                    leg_count=len(projection["route"]), data=data)
+            return next_plan
+
+        execution, final_sale = await run_freight_segments(
+            plan=plan, start_page_state=page_state, ledger=ledger, stock=stock, journal=journal,
+            replan=replan,
             negotiation_max_attempts=normalized_negotiation_max_attempts,
             arrival_timeout_seconds=normalized_arrival_timeout_seconds,
             auto_pickup=auto_pickup,
@@ -4053,88 +4320,23 @@ async def resonance_pc_auto_cycle_trade_flow(
             **({"trailer_plan": trailer_plan} if auto_trailer else {}),
             **({"recovery_session": recovery_session} if recovery_session is not None else {}),
         )
-        page_state = str(execution.get("page_state") or "city_main")
-
-        if passenger_session is not None and execution.get("status") == "completed":
-            passenger_state = passenger_session.snapshot()
-            if passenger_state.get("loaded_destination") is not None or passenger_state.get("requires_manual_completion"):
-                execution.update(status="failed", reason="passenger_batch_unsettled")
-                passenger_session.mark_failure(CityTradeFlowError(
-                    "passenger_batch_unsettled", "Freight ended with an unsettled passenger batch"))
-
-        if str(execution.get("status") or "").lower() == "completed":
-            endpoint_city = str(route[-1].get("to_city") or "")
-            logger.info("[FinalSale] phase=started city=%s page_state=%s", endpoint_city, page_state)
-            if page_state == "city_main":
-                _check_trade_cancelled()
-                await tracked_to_thread(resonance_pc_open_city_panel_from_main, app=app, vision=vision)
-                page_state = "city_panel"
-            if reporter is not None and not auto_trade_goods_investment:
-                await reporter.emit(
-                    "final_sale",
-                    "started",
-                    city_index=len(route),
-                    city_count=len(route) + 1,
-                    leg_count=len(route),
-                    current_city=endpoint_city,
-                    data={"raise_to_cap": bool(route[-1].get("raise_to_cap"))},
-                )
-            try:
-                if recovery_session is not None:
-                    recovery_session.invalidate_fatigue()
-                final_sale = await _execute_freight_city_trade(
-                    auto_trade_goods_investment=auto_trade_goods_investment,
-                    trade_goods_investment_mode=trade_goods_investment_mode,
-                    context=context, engine=engine,
-                    current_city=endpoint_city,
-                    buy_products=[],
-                    books_used=0,
-                    sell_raise_to_cap=bool(route[-1].get("raise_to_cap")),
-                    buy_bargain_to_cap=False,
-                    negotiation_max_attempts=normalized_negotiation_max_attempts,
-                    app=app,
-                    ocr=ocr,
-                    vision=vision,
-                    city_shop_data=resonance_pc_city_shop_data,
-                    progress_context={
-                        "leg_index": len(route),
-                        "leg_count": len(route),
-                        "city_index": len(route),
-                        "city_count": len(route) + 1,
-                        "current_city": endpoint_city,
-                        "from_city": endpoint_city,
-                        "to_city": endpoint_city,
-                    },
-                )
-            except Exception as exc:
-                if not hasattr(exc, "code"):
-                    raise
-                final_sale = {"success": False, "page_state": "unknown", "reason": str(exc.code),
-                              "error": {"code": str(exc.code), "message": str(exc),
-                                        "detail": dict(getattr(exc, "detail", {}) or {})}}
-                attach_evidence(final_sale["error"], evidence_from(exc))
-                attach_evidence(final_sale, evidence_from(exc))
-            page_state = str(final_sale.get("page_state") or "unknown")
-            sale_confirmed = final_sale.get("success") is True and page_state == "city_main"
-            sale_log = logger.info if sale_confirmed else logger.error
-            sale_log(
-                "[FinalSale] phase=%s city=%s sold_confirmed=%s sell_result=%s page_state=%s "
-                "reason=%s error=%s",
-                "completed" if sale_confirmed else "failed", endpoint_city,
-                (final_sale.get("sell") or {}).get("sold_confirmed"),
-                (final_sale.get("sell") or {}).get("sell_result"), page_state,
-                final_sale.get("reason"), final_sale.get("error"),
-            )
-            if reporter is not None:
-                await reporter.emit(
-                    "final_sale",
-                    "completed" if final_sale.get("success") is True and page_state == "city_main" else "failed",
-                    city_index=len(route),
-                    city_count=len(route) + 1,
-                    leg_count=len(route),
-                    current_city=endpoint_city,
-                    data={"final_sale": final_sale},
-                )
+        page_state = execution["page_state"]
+        route = ledger.route
+        plan.update(ledger.plan_totals())
+        plan["city_visits"] = plan_view(
+            {**plan, "city_visits": []}, request, kind="run", auto_bento=auto_bento, water_plan=water_plan,
+            auto_medicine=use_fatigue_medicine, investment=auto_cape_island_investment,
+            rubbish=auto_rubbish_recycling, auto_passenger=passenger_active,
+        )["city_visits"]
+        decorate_visits(plan["city_visits"])
+        plan["visit_offset"] = ledger.visit_offset
+        if execution["status"] == "completed":
+            plan.update(committed_segment=None, provisional_route=[])
+        if reporter is not None and final_sale is not None:
+            sale_state = "completed" if final_sale.get("success") is True else "failed"
+            await reporter.emit("final_sale", sale_state,
+                                city_index=len(route), city_count=len(route) + 1, leg_count=len(route),
+                                current_city=final_sale.get("current_city"), data={"final_sale": final_sale})
     elif page_state == "city_panel" and reposition_execution is None:
         _check_trade_cancelled()
         cleanup = await tracked_to_thread(
@@ -4152,7 +4354,11 @@ async def resonance_pc_auto_cycle_trade_flow(
     execution["negotiation_max_attempts"] = normalized_negotiation_max_attempts
     execution["arrival_timeout_seconds"] = normalized_arrival_timeout_seconds
     execution_status = str(execution.get("status") or "not_started").lower()
-    if final_sale is not None and (final_sale.get("success") is not True or page_state != "city_main"):
+    if execution_status == "cancelled":
+        status, reason, success = "cancelled", execution.get("reason"), False
+    elif execution_status == "failed" and execution.get("error"):
+        status, reason, success = "failed", execution.get("reason"), False
+    elif final_sale is not None and (final_sale.get("success") is not True or final_sale.get("page_state") != "city_main"):
         status = "cancelled" if "cancel" in str(final_sale.get("reason")) else "failed"
         reason = final_sale.get("reason") or "final_sale_not_confirmed"
         success = False
@@ -4165,7 +4371,7 @@ async def resonance_pc_auto_cycle_trade_flow(
         reason = None
         success = True
     else:
-        status = "failed" if execution_status == "failed" else "cancelled" if execution_status == "cancelled" else "stopped"
+        status = "failed" if execution_status == "failed" else "stopped"
         reason = execution.get("reason") or plan.get("reason") or plan["planning_status"]
         success = False
 
@@ -4207,14 +4413,11 @@ async def resonance_pc_auto_cycle_trade_flow(
             "sparkling_water": execution.get("sparkling_water") or {
                 "triggered": False, "status": "not_triggered", "reason": water_plan.get("reason"),
             },
-            "black_moon_local_purchase": (
-                execution["black_moon_local_purchase"] if auto_black_moon_local_purchase
-                else execution.get("black_moon_local_purchase", {
-                    "enabled": False, "record_scope": black_moon_purchase_record_scope,
-                    "purchase_table": dict(black_moon_purchase_table), "visits": [],
-                    "triggered_count": 0, "has_selected_goods": False, "matched_item_ids": [],
-                })
-            ),
+            "black_moon_local_purchase": execution.get("black_moon_local_purchase", {
+                "enabled": auto_black_moon_local_purchase, "record_scope": black_moon_purchase_record_scope,
+                "purchase_table": dict(black_moon_purchase_table), "visits": [],
+                "triggered_count": 0, "has_selected_goods": False, "matched_item_ids": [],
+            }),
             "blocked_at": execution.get("blocked_at"),
             "blocked_leg": execution.get("blocked_leg"),
             "fatigue_medicine_used": list(execution.get("fatigue_medicine_used") or []),
@@ -4231,6 +4434,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         snapshot = (passenger_session.finish() if execution.get("status") == "completed"
                     else passenger_session.snapshot())
         result["passenger"] = {**passenger_summary, **snapshot}
+        if isinstance(getattr(context, "data", None), dict):
+            context.data["freight_passenger"] = result["passenger"]
     if passenger_summary is not None:
         execution["passenger"] = result["passenger"]
         result["requires_manual_completion"] = bool(result["passenger"].get("requires_manual_completion"))
@@ -4252,6 +4457,10 @@ async def resonance_pc_auto_cycle_trade_flow(
     result["resources"]["confirmed_books_used"] = max(
         confirmed_books, result["resources"]["confirmed_books_used"],
     )
+    result["resources"]["confirmed_negotiation_fatigue"] = max(
+        negotiation_execution["negotiation_actual_fatigue_used"],
+        result["resources"].get("confirmed_negotiation_fatigue") or 0,
+    )
     if execution.get("error") or (final_sale or {}).get("error"):
         result["error"] = execution.get("error") or final_sale["error"]
     attach_evidence(result, evidence_from(execution) + evidence_from(final_sale))
@@ -4260,6 +4469,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         result.update(recovery_summary)
         execution.update(recovery_summary)
         water_plan["visits"] = list(recovery_session.water_plans)
+        if route_water is not None and not auto_sparkling_water:
+            water_plan.update(planned=route_water["planned"], reason=route_water["reason"])
         result["resources"].update(
             actual_fatigue=recovery_summary["final_fatigue"],
             estimated_fatigue=recovery_summary["estimated_fatigue"],
@@ -4271,9 +4482,11 @@ async def resonance_pc_auto_cycle_trade_flow(
         result.update(recovery_events=[], final_fatigue=None,
                       bento_consumption={"success": True, "triggered": False, "status": "skipped",
                                          "reason": "disabled", "final_fatigue": None})
+        if route_water is not None:
+            result["sparkling_water"].update(status="skipped", reason=route_water["reason"], completed_count=0)
     if reporter is not None:
         await reporter.emit(
-            "route", "blocked" if status == "blocked" else "failed" if not success else "completed",
+            "route", status if status in {"blocked", "cancelled"} else "failed" if not success else "completed",
             leg_count=len(route),
             current_city=str(route[-1].get("to_city") or "") if route else str(current.get("city_name") or ""),
             data={"status": status, "reason": reason})

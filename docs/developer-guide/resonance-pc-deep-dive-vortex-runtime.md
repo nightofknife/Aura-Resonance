@@ -7,7 +7,7 @@
 - 识别：`_deep_dive_vortex_vision.py`。
 - 状态处理：`_deep_dive_vortex_flow.py`，会话键独立使用 `vortex_*`。
 - 配置：`data/deep_dive_vortex/catalog.json`。
-- 模板：`templates/deep_dive/deep_dive_vortex/`，为物理副本，不引用回生空洞模板目录。
+- 漩涡专用模板位于 `templates/deep_dive/deep_dive_vortex/`。共用的事件标题、卡片勾选、棋盘提示和结果控件由 `templates/deep_dive/template_aliases.json` 指向原图。重建选项目录时，工具逐一比较三种状态的文字图，与回生空洞图像字节相同的状态复用该图，有差异的状态单独保存。
 - 调度：关卡内自动运行从桥接器读取漩涡选项、奖励卡和满包弹窗。截图继续识别节点入口、结果和收尾页面。单局随机游走使用原画面入口。
 - 漩涡与回生空洞共用选项优先级，各自保留事件目录和页面处理流程。
 

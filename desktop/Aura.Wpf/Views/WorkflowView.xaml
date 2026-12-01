@@ -1,0 +1,258 @@
+<UserControl x:Class="Aura.Wpf.WorkflowView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Aura.Wpf">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="WorkflowControls.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <Style x:Key="WorkflowStepStyle" TargetType="ListBoxItem">
+                <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="Outline" BorderBrush="Transparent" BorderThickness="1,0,1,0"
+                                    Background="Transparent" CornerRadius="8">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Outline" Property="BorderThickness" Value="1"/>
+                                    <Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Grid Margin="12,4,12,10" MaxWidth="1040">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Border x:Name="FlowHeader" Style="{DynamicResource PanelStyle}" Padding="14,10"
+                Margin="0,0,0,8" ClipToBounds="True">
+            <Grid>
+                <Border IsHitTestVisible="False" Margin="-14,-10" CornerRadius="8"
+                        Background="{DynamicResource WorkflowSummaryBrush}"
+                        x:Name="HeaderTint"/>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid x:Name="FlowLead" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Width="42" Height="42" CornerRadius="10" Margin="0,0,10,0"
+                                Background="{DynamicResource SupportTintBrush}">
+                            <local:DecorativeNavigationGlyph Text="&#xE9D5;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                             Foreground="{DynamicResource SupportAccentBrush}" FontSize="20"
+                                                             HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="FlowTitle" Text="本轮流程" FontWeight="SemiBold"
+                                       FontSize="{DynamicResource Aura.FontSize.22}" TextWrapping="Wrap"
+                                       AutomationProperties.HeadingLevel="Level1"/>
+                            <TextBlock x:Name="FlowCount" Foreground="{DynamicResource CaptionBrush}"
+                                       FontSize="{DynamicResource Aura.FontSize.14}"
+                                       FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </Grid>
+                    <Grid x:Name="DetailLead" Visibility="Collapsed" Margin="0,0,10,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="BackToOverview" Click="ShowOverview" Style="{DynamicResource QuietButtonStyle}"
+                                MinHeight="36" MinWidth="40" Padding="7,4" Margin="0,0,10,0"
+                                VerticalAlignment="Center" AutomationProperties.Name="返回本轮流程"
+                                ToolTip="返回本轮流程">
+                            <local:DecorativeNavigationGlyph Text="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                             FontSize="15"/>
+                        </Button>
+                        <TextBlock Grid.Column="1" x:Name="DetailTitle" FontWeight="SemiBold"
+                                   FontSize="{DynamicResource Aura.FontSize.20}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                   AutomationProperties.HeadingLevel="Level1"/>
+                    </Grid>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="RetryConfig" Content="重新读取" Click="RetryConfiguration" Margin="0,0,6,0"
+                                Style="{DynamicResource QuietButtonStyle}" MinHeight="36" Visibility="Collapsed"/>
+                        <Button x:Name="RunDetails" Content="运行详情" Click="OpenRunDetails" Margin="0,0,6,0"
+                                Style="{DynamicResource QuietButtonStyle}" MinHeight="36" Visibility="Collapsed"/>
+                        <Button x:Name="RunButton" Content="运行流程" Click="ToggleRun" IsEnabled="False"
+                                Style="{DynamicResource PrimaryButtonStyle}" MinHeight="36" MinWidth="104"
+                                ToolTipService.ShowOnDisabled="True"/>
+                    </StackPanel>
+                    <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,4,0,0" LastChildFill="True">
+                        <Button x:Name="FailureDetails" DockPanel.Dock="Right" Content="查看错误" Margin="8,0,0,0"
+                                Click="OpenFailure" Style="{DynamicResource QuietButtonStyle}" MinHeight="32"
+                                Visibility="Collapsed"/>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="RunSummary" Text="正在读取设置…" FontWeight="SemiBold"
+                                       FontSize="{DynamicResource Aura.FontSize.13}" TextWrapping="Wrap"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                            <ScrollViewer MaxHeight="54" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          Visibility="{Binding Visibility, ElementName=RunNotice}">
+                                <TextBlock x:Name="RunNotice" Foreground="{DynamicResource WarningBrush}"
+                                           TextWrapping="Wrap" Visibility="Collapsed"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </ScrollViewer>
+                        </StackPanel>
+                    </DockPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="1" ClipToBounds="True">
+            <ScrollViewer x:Name="OverviewScroll" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly"
+                          AutomationProperties.Name="本轮流程步骤">
+                <StackPanel Margin="0,0,6,2">
+                    <Grid>
+                        <ListBox x:Name="TaskRail" BorderThickness="0" Background="Transparent" Padding="0"
+                                 HorizontalContentAlignment="Stretch" IsEnabled="False" AllowDrop="True"
+                                 DragOver="TaskRailDragOver" DragLeave="TaskRailDragLeave" Drop="TaskRailDrop"
+                                 PreviewKeyDown="TaskOrderKeyDown" VirtualizingPanel.IsVirtualizing="False"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                 AutomationProperties.Name="流程顺序"
+                                 AutomationProperties.HelpText="上下方向键选择步骤，Enter 编辑，Alt 加上或下方向键调整顺序。">
+                            <ListBox.Template>
+                                <ControlTemplate TargetType="ListBox">
+                                    <ItemsPresenter/>
+                                </ControlTemplate>
+                            </ListBox.Template>
+                        </ListBox>
+                        <Canvas IsHitTestVisible="False" ClipToBounds="True">
+                            <Border x:Name="TaskDropIndicator" Background="{DynamicResource AccentBrush}"
+                                    CornerRadius="1" Height="2" Visibility="Collapsed"/>
+                        </Canvas>
+                    </Grid>
+                    <WrapPanel Margin="35,4,0,0">
+                        <Button Content="流程设置" Click="OpenSettings" MinHeight="36" Margin="0,0,8,0"
+                                Style="{DynamicResource QuietButtonStyle}"/>
+                        <Button x:Name="RetryOrder" Content="重试保存流程调整" Click="RetryOrderSave" MinHeight="36"
+                                Style="{DynamicResource QuietButtonStyle}" Visibility="Collapsed"/>
+                        <TextBlock x:Name="OrderSaveStatus" VerticalAlignment="Center" TextWrapping="Wrap"
+                                   Style="{DynamicResource CaptionStyle}" AutomationProperties.LiveSetting="Polite"/>
+                    </WrapPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Border x:Name="EditorSurface" Style="{DynamicResource PanelStyle}" Padding="12,8,10,8"
+                    Visibility="Collapsed">
+                <DockPanel Margin="2,3,2,0">
+                    <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                            <TextBlock x:Name="EditState" Style="{DynamicResource CaptionStyle}"
+                                       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="RetryParameters" Content="重新读取参数" Click="RetryTaskParameters" Margin="0,0,6,0"
+                                    MinHeight="32" Style="{DynamicResource QuietButtonStyle}" Visibility="Collapsed"/>
+                            <Button x:Name="TradePreviewButton" Content="货运试算" Click="OpenTradePreview"
+                                    Margin="0,0,6,0" MinHeight="32" Style="{DynamicResource QuietButtonStyle}"
+                                    Visibility="Collapsed"/>
+                            <Button x:Name="SaveParameters" Content="保存参数" Click="SaveSelected"
+                                    MinHeight="32" Style="{DynamicResource QuietButtonStyle}" IsEnabled="False"/>
+                        </StackPanel>
+                    </Grid>
+                    <ScrollViewer DockPanel.Dock="Top" MaxHeight="52" Margin="0,0,0,6"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  Visibility="{Binding Visibility, ElementName=ParameterNotice}">
+                        <TextBlock x:Name="ParameterNotice" Foreground="{DynamicResource ErrorBrush}"
+                                   TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                   AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+                    </ScrollViewer>
+                    <Grid x:Name="EditorHost"/>
+                </DockPanel>
+            </Border>
+
+            <Border x:Name="RuntimeSurface" Style="{DynamicResource PanelStyle}" Padding="10,0,10,8"
+                    Visibility="Collapsed">
+                <TabControl x:Name="RuntimeTabs" Style="{DynamicResource WorkflowTabsStyle}"
+                            SelectionChanged="WorkspaceTabChanged" AutomationProperties.Name="流程运行详情">
+                    <TabItem x:Name="ProgressTab" Header="运行进度">
+                        <ScrollViewer x:Name="ProgressScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      PanningMode="VerticalOnly">
+                            <StackPanel Margin="2,3,8,5">
+                                <TextBlock x:Name="RunStatus" Text="运行后可查看任务和当前操作。"
+                                           TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                <TextBlock x:Name="MarketWarning" Foreground="{DynamicResource WarningBrush}"
+                                           TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,8"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                                <Border x:Name="ProgressMetrics" Style="{DynamicResource InsetStyle}"
+                                        Padding="10" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="OperationText" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="TaskProgressText" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <ProgressBar x:Name="TaskProgress" Height="5" Maximum="1" Margin="0,4,0,4"
+                                                     AutomationProperties.Name="流程任务进度"/>
+                                        <TextBlock x:Name="InnerProgressText" TextWrapping="Wrap"/>
+                                        <ProgressBar x:Name="InnerProgress" Height="5" Maximum="100" Margin="0,4,0,4"
+                                                     Visibility="Collapsed" AutomationProperties.Name="当前任务进度"/>
+                                        <TextBlock x:Name="ElapsedText" Style="{DynamicResource CaptionStyle}"/>
+                                        <TextBlock x:Name="ResourcesText" Style="{DynamicResource CaptionStyle}"/>
+                                    </StackPanel>
+                                </Border>
+                                <Button x:Name="LocateStep" Content="定位当前步骤" Click="LocateActiveStep"
+                                        IsEnabled="False" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                        Style="{DynamicResource QuietButtonStyle}"/>
+                                <TreeView x:Name="RunTree" BorderThickness="0" Background="Transparent"
+                                          Margin="-4,6,0,0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                          AutomationProperties.Name="本次运行的任务及子步骤">
+                                    <TreeView.Template>
+                                        <ControlTemplate TargetType="TreeView">
+                                            <ItemsPresenter/>
+                                        </ControlTemplate>
+                                    </TreeView.Template>
+                                </TreeView>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+                    <TabItem x:Name="PlanTab" Header="货运方案">
+                        <ScrollViewer x:Name="PlanScroll" HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+                            <StackPanel x:Name="PlanPanel" Margin="2,2,8,8"/>
+                        </ScrollViewer>
+                    </TabItem>
+                    <TabItem x:Name="LogTab" Header="运行日志">
+                        <DockPanel Margin="2,3,2,0">
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                <Button x:Name="CopyLogButton" Content="复制日志" Click="CopyLog" DockPanel.Dock="Right"
+                                        HorizontalAlignment="Right" MinHeight="32" Style="{DynamicResource QuietButtonStyle}"
+                                        IsEnabled="False"/>
+                                <CheckBox x:Name="FollowLog" Content="跟随最新日志" IsChecked="True"
+                                          MinHeight="32" Click="FollowLogChanged" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <Grid>
+                                <TextBox x:Name="LogOutput" IsReadOnly="True" TextWrapping="Wrap"
+                                         AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                         HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Top"
+                                         AutomationProperties.Name="本次运行日志"/>
+                                <TextBlock x:Name="LogEmpty" Text="运行日志将显示在这里。" IsHitTestVisible="False"
+                                           Margin="9,8" VerticalAlignment="Top" Style="{DynamicResource CaptionStyle}"/>
+                            </Grid>
+                        </DockPanel>
+                    </TabItem>
+                </TabControl>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

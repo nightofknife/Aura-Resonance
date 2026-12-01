@@ -1,0 +1,246 @@
+"""Run a confirmed freight segment and replan at its settled destination."""
+
+import asyncio
+
+from . import city_trade_flow_pc_actions as flow
+from ._freight_carriage import CarriageReturnUnconfirmed, CarriageUnavailable
+
+
+async def _main(page, options):
+    if page == "city_main":
+        return page
+    result = await flow.tracked_to_thread(flow.resonance_pc_go_city_main_direct,
+                                          app=options["app"], vision=options["vision"])
+    if result.get("success") is not True or result.get("page_state") != "city_main":
+        flow._raise_error("trade_main_not_restored", "未确认返回站场主界面", result)
+    return "city_main"
+
+
+class _VisitTrade:
+    """Sell before the next choice. A confirmed shop menu can be reused for buying."""
+
+    def __init__(self, options, journal):
+        self.options = options
+        self.journal = journal
+        self.common = {k: options[k] for k in ("app", "vision", "ocr", "city_shop_data",
+                                               "negotiation_max_attempts", "engine")}
+        self.common["context"] = options["recovery_context"]
+        self.segment = 0
+        self.offset = 0
+        self.previous_sale = None
+
+    async def _entry(self, page):
+        if page == "city_main":
+            await flow.tracked_to_thread(flow.resonance_pc_open_city_panel_from_main,
+                                         app=self.common["app"], vision=self.common["vision"])
+        elif page != "city_panel":
+            flow._raise_error("unexpected_page_state_before_city_trade", "无法从当前页面进入交易所",
+                              {"page_state": page})
+
+    async def sell(self, city, index, raise_to_cap, page, fields):
+        async def operation():
+            await self._entry(page)
+            return await flow._execute_freight_city_trade(
+                auto_trade_goods_investment=bool(index and self.options["auto_trade_goods_investment"]),
+                trade_goods_investment_mode=self.options["trade_goods_investment_mode"],
+                current_city=city, buy_products=[], books_used=0, sell_raise_to_cap=raise_to_cap,
+                buy_bargain_to_cap=False, return_to_main=False, progress_context=fields, **self.common)
+        sale = await self.journal.run(self.segment, index, "sell", operation,
+                                      intent={"city": city, "raise_to_cap": raise_to_cap})
+        if sale.get("success") is not True or sale.get("page_state") != "shop_page":
+            flow._raise_error("sell_transaction_not_confirmed", "本段到站卖货未确认", sale)
+        return sale
+
+    async def __call__(self, index, leg, raise_to_cap, page, fields):
+        city = leg["from_city"]
+        sale = self.previous_sale if index == self.offset else await self.sell(city, index, raise_to_cap, page, fields)
+        if index != self.offset:
+            page = sale["page_state"]
+        products = list(leg.get("buy_products") or [])
+        books = int(leg.get("books_used") or 0)
+        bargain = bool(leg.get("bargain_to_cap"))
+        async def purchase():
+            if not products:
+                return {"success": True, "page_state": await _main(page, self.options),
+                        "current_city": city, "buy": None}
+            if page != "shop_page":
+                await self._entry(page)
+            entry = {"success": True, "page_state": "shop_page"} if page == "shop_page" else None
+            return await flow._execute_freight_city_trade(
+                current_city=city, buy_products=products, books_used=books,
+                sell_raise_to_cap=False, buy_bargain_to_cap=bargain,
+                perform_sale=False, shop_entry=entry, progress_context=fields, **self.common)
+        try:
+            trade = await self.journal.run(self.segment, index, "buy", purchase,
+                                           intent={"city": city, "products": products, "books": books, "bargain": bargain})
+        except BaseException as exc:
+            detail = getattr(exc, "detail", None) or {}
+            detail["city_trade"] = {**(detail.get("city_trade") or {}),
+                                    **{key: sale[key] for key in ("sell", "sell_node", "sell_raise_to_cap",
+                                                                  "trade_goods_investment") if key in sale}}
+            exc.detail = detail
+            raise
+        return {**trade, **{key: sale[key] for key in ("sell", "sell_node", "sell_raise_to_cap",
+                                                         "trade_goods_investment") if key in sale}}
+
+
+def _fields(index, count, city):
+    return {"leg_index": index, "leg_count": count, "city_index": index, "city_count": count + 1,
+            "from_city": city, "to_city": city, "current_city": city}
+
+
+async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal, replan, **options):
+    """The compiled plan is a preview except for the complete first segment."""
+    trade = _VisitTrade(options, journal)
+    session = options.get("passenger_session")
+    trailer = options.get("trailer_plan")
+    page = start_page_state
+    opening_visits = []
+    history = []
+    formation_changes = []
+    final_sale = None
+    terminal = {}
+    rejected = set()
+    route_status = None
+    try:
+        start_city = plan["route"][0]["from_city"]
+        start_fields = _fields(0, len(plan["route"]), start_city)
+        flow._check_trade_cancelled()
+        if options["auto_black_moon_local_purchase"]:
+            start_rest = await flow._execute_freight_rest_stop(
+                city_name=start_city, city_index=0, page_state=page,
+                purchase_table=options["black_moon_purchase_table"], record_scope=options["black_moon_purchase_record_scope"],
+                catalog=options["black_moon_catalog"], purchase_visits=opening_visits,
+                progress_context=start_fields, water_selection=None, route=plan["route"],
+                travel_costs=options["recovery_travel_costs"], context=options["recovery_context"],
+                **{k: options[k] for k in ("engine", "app", "ocr", "vision", "city_shop_data", "persistent_data")})
+            page = start_rest["page_state"]
+        trade.previous_sale = await trade.sell(start_city, 0, False, page, start_fields)
+        page = trade.previous_sale["page_state"]
+
+        while plan.get("status") == "ok" and plan.get("route"):
+            flow._check_trade_cancelled()
+            segment = plan["committed_segment"]
+            legs = segment["route"]
+            if not legs or len(legs) != segment["leg_count"] or legs != plan["route"][:len(legs)]:
+                flow._raise_error("invalid_committed_segment", "本段与路线前缀不一致", segment)
+            count = ledger.visit_offset + len(plan["route"])
+            trade.segment, trade.offset = len(history), ledger.visit_offset
+            target = segment["formation_id"]
+            if stock is not None and target != stock.current_id:
+                page = await _main(page, options)
+                try:
+                    while stock.current_id != target:
+                        before = stock.current_id
+                        change = {"segment": trade.segment, "visit": trade.offset, "from": before, "to": target}
+                        formation_changes.append(change)
+                        try:
+                            change["receipts"] = await stock.apply(target, context=options["recovery_context"], engine=options["engine"],
+                                              journal=journal, segment=trade.segment, visit=trade.offset)
+                        except CarriageReturnUnconfirmed:
+                            change["saved_return_unconfirmed"] = True
+                            page = await _main("unknown", options)
+                        change["confirmed"] = stock.current_id
+                        if before == stock.current_id:
+                            flow._raise_error("formation_change_unconfirmed", "换厢回执未确认编组变化",
+                                              {"formation": before, "target": target})
+                except CarriageUnavailable as exc:
+                    change.update(reason=str(exc), confirmed=stock.current_id)
+                    page = await _main("unknown", options)
+                    key = (stock.current_id, target)
+                    if key in rejected:
+                        stock.exclude_target(target)
+                    rejected.add(key)
+                    plan = await replan(legs[0]["from_city_id"], ledger, stock, trade.previous_sale)
+                    continue
+            if session is not None:
+                session.commit_segment([*ledger.route, *plan["route"]], segment, visit_offset=trade.offset,
+                                       segment_number=trade.segment, seat_capacity=segment["seat_capacity"], journal=journal)
+            if trailer is not None:
+                trailer.replan(plan["route"], visit_offset=trade.offset)
+            before_batches = len(session.batches) if session else 0
+            stage = {"number": trade.segment, "visit_offset": trade.offset, "kind": segment["kind"],
+                     "formation_id": target, "planned_leg_count": len(legs)}
+            history.append(stage)
+            final_sale = None
+            execution = await flow._execute_route(
+                route=legs, start_page_state=page, visit_offset=trade.offset, preview_leg_count=count,
+                visit_trade=trade, journal=journal, segment_number=trade.segment,
+                wants_passengers=segment["kind"] == "passenger", opening_visits=opening_visits,
+                **{**options, "auto_rubbish_recycling": options["auto_rubbish_recycling"] and not ledger.recycled})
+            opening_visits = []
+            page = execution["page_state"]
+            revenue = sum((batch["trip"]["expected_revenue"] for batch in session.batches[before_batches:]
+                           if batch["status"] == "settled"), 0) if session else 0
+            route_status = execution["status"]
+            if route_status != "completed":
+                ledger.record(legs, execution, None, revenue, plan=plan)
+                stage.update(status=route_status, completed_leg_count=ledger.visit_offset - trade.offset)
+                break
+            partial_sale = None
+            try:
+                if session and (session.loaded_destination is not None or session.requires_manual_completion):
+                    flow._raise_error("passenger_batch_unsettled", "尚有乘客未确认结客", session.snapshot())
+                done = execution["completed_route"]
+                last = done[-1]
+                index = trade.offset + len(done)
+                final_sale = await trade.sell(last["to_city"], index, bool(last.get("raise_to_cap")),
+                                              page, _fields(index, count, last["to_city"]))
+            except BaseException as exc:
+                partial_sale = (getattr(exc, "detail", {}) or {}).get("city_trade")
+                raise
+            finally:
+                ledger.record(legs, execution, final_sale or partial_sale, revenue, plan=plan)
+                stage["completed_leg_count"] = ledger.visit_offset - trade.offset
+            stage.update(status="completed", passenger_declined=bool(execution.get("passenger_declined")))
+            page = final_sale["page_state"]
+            trade.previous_sale = final_sale
+            rejected.clear()
+            plan = await replan(last["to_city_id"], ledger, stock, final_sale)
+            flow._check_trade_cancelled()
+        else:
+            city = ledger.route[-1]["to_city_id"] if ledger.route else None
+            if not ledger.may_finish(city, plan) or plan.get("status") not in {
+                    "no_plan", "fixed_route_infeasible", "segment_goal_reached"}:
+                terminal.update(status="stopped", reason=plan.get("reason") or plan.get("status"),
+                                remaining_plan=plan)
+        if route_status != "cancelled" and page in {"shop_page", "city_panel"}:
+            flow._check_trade_cancelled()
+            page = await _main(page, options)
+            if final_sale:
+                recovery = options.get("recovery_session")
+                negotiation = (final_sale.get("sell") or {}).get("negotiation") or {}
+                if recovery and negotiation.get("actual_fatigue_used"):
+                    recovery.invalidate_fatigue()
+                final_sale = {**final_sale, "page_state": page}
+                if (route_status == "completed" and not terminal and recovery
+                        and recovery.planned_water_due(ledger.visit_offset)):
+                    city = ledger.route[-1]["to_city"]
+                    terminal_water = await recovery.check(
+                        city_name=city, city_index=ledger.visit_offset, page_state=page,
+                        phase="after_final_sale", confirm_after_trade=True, water_only=True,
+                    )
+                    page = terminal_water["page_state"]
+    except (Exception, asyncio.CancelledError) as exc:
+        code = str(getattr(exc, "code", type(exc).__name__))
+        status = "cancelled" if isinstance(exc, asyncio.CancelledError) or "cancel" in code.lower() else "failed"
+        if session is not None:
+            snapshot = session.mark_failure(exc)
+            context = options.get("recovery_context")
+            if isinstance(getattr(context, "data", None), dict):
+                context.data["freight_passenger"] = snapshot
+        if history and history[-1].get("status") is None:
+            history[-1]["status"] = status
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        error = {"code": code, "message": str(exc),
+                 "detail": getattr(exc, "detail", {}) or {}}
+        flow.attach_evidence(error, flow.evidence_from(exc))
+        terminal.update(status=status, reason=code, error=error)
+        page = "unknown"
+    execution = {**ledger.summary(), **terminal, "page_state": page, "segments": history,
+                 "freight_run_id": journal.run_id,
+                 "formation_changes": formation_changes}
+    if stock is not None:
+        execution["current_formation_id"] = stock.current_id
+    return execution, final_sale

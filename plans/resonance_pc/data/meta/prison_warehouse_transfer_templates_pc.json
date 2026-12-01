@@ -501,7 +501,7 @@
       "status": "offline_supplied_capture_calibration_no_live_execution"
     },
     "material_title_identity": {
-      "image": "templates/workshop/warehouse/controls/material_title_identity.png",
+      "image": "templates/workshop/warehouse/controls/material_title_active.png",
       "sha256": "44ef47a6d38d50caea43dbde5fa00ff63a0941136ca932557098de62cbeb8ab2",
       "source_capture": "capture_5",
       "source_bbox_xywh": [
@@ -531,7 +531,7 @@
       "status": "offline_supplied_capture_calibration_no_live_execution"
     },
     "product_title_identity": {
-      "image": "templates/workshop/warehouse/controls/product_title_identity.png",
+      "image": "templates/workshop/warehouse/controls/product_title_active.png",
       "sha256": "04e1c48f315337a77c5a9b328e3a50d79ae4a8937df8f2ca375f421566e736e0",
       "source_capture": "capture_5",
       "source_bbox_xywh": [

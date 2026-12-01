@@ -3,6 +3,7 @@
 This section is for maintaining the Resonance plan, GUI and release package.
 
 - [Repository Architecture](./repository-architecture.md)
+- [PC Refactoring Contract Baseline](./resonance-pc-refactoring-contract-baseline.md)
 - [Framework OCR](./ocr-service.md)
 - [Public Observation Service](./observation-service.md)
 - [Public Interaction Service](./interaction-service.md)

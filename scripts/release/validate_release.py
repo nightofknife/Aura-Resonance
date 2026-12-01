@@ -108,6 +108,9 @@ def validate_full_release(release_root: Path, *, profile: str, label: str, contr
         candidate = release_root / PurePosixPath(relative)
         if not candidate.exists():
             raise ValueError(f"Release is missing required path: {relative}")
+    for relative in contract["profiles"][profile].get("required_files", []):
+        if not (release_root / PurePosixPath(relative)).is_file():
+            raise ValueError(f"{profile} release is missing required file: {relative}")
     for relative in contract["full_release"]["forbidden_paths"]:
         candidate = release_root / PurePosixPath(relative)
         if candidate.exists():

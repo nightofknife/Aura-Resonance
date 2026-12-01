@@ -1,0 +1,61 @@
+<UserControl x:Class="Aura.Wpf.BattleEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="Body" IsEnabled="False" Margin="0,1,2,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Border Style="{DynamicResource InsetStyle}" Padding="8,5" Margin="0,0,0,6">
+            <StackPanel>
+                <TextBlock x:Name="TodaySummary" FontWeight="SemiBold" TextWrapping="Wrap" Margin="2,1,2,3"/>
+                <ListBox x:Name="Week" BorderThickness="0" Background="Transparent" Padding="0"
+                         HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         AutomationProperties.Name="选择作战日" AutomationProperties.HelpText="每天 05:00 换日，流程按当天安排执行。">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="7"/>
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                </ListBox>
+            </StackPanel>
+        </Border>
+
+        <TextBlock x:Name="EditNotice" Grid.Row="1" Foreground="{DynamicResource ErrorBrush}" Visibility="Collapsed"
+                   AutomationProperties.LiveSetting="Polite" Margin="2,0,0,5" TextWrapping="Wrap"/>
+
+        <ScrollViewer x:Name="DayScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+            <StackPanel x:Name="DayContent" Margin="2,0,8,8">
+                <DockPanel x:Name="RunResult" Visibility="Collapsed" Margin="0,0,0,8">
+                    <Button x:Name="ResultDetails" Content="执行详情" DockPanel.Dock="Right" VerticalAlignment="Center"
+                            Style="{DynamicResource QuietButtonStyle}" MinHeight="32" Margin="6,0,0,0" Visibility="Collapsed"/>
+                    <TextBlock x:Name="RunDetail" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DockPanel Margin="0,3,0,4">
+                    <TextBlock x:Name="DaySummary" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"
+                               AutomationProperties.HeadingLevel="Level2" DockPanel.Dock="Left"/>
+                    <WrapPanel x:Name="JobActions" HorizontalAlignment="Right"/>
+                </DockPanel>
+                <ListBox x:Name="JobsList" MaxHeight="238" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         HorizontalContentAlignment="Stretch" AutomationProperties.Name="当天普通关卡顺序"/>
+                <TextBlock x:Name="EmptyHint" Text="当天未安排普通关卡。"
+                           Style="{DynamicResource CaptionStyle}" Margin="0,3,0,5"/>
+                <Expander x:Name="JobBuilder" Header="添加关卡" Margin="0,6,0,5">
+                    <StackPanel x:Name="Builder" Margin="0,4,0,2"/>
+                </Expander>
+                <TextBlock Text="构析勘探" Style="{DynamicResource SectionTitleStyle}" Margin="0,12,0,4"
+                           AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock Text="普通关卡结束后，按下列顺序交给游戏自动讨伐。"
+                           Style="{DynamicResource CaptionStyle}" Margin="0,0,0,3"/>
+                <WrapPanel x:Name="StructuralOptions"/>
+                <ListBox x:Name="StructuralList" MaxHeight="132" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         AutomationProperties.Name="构析勘探顺序"/>
+                <WrapPanel x:Name="StructuralActions" Margin="0,3,0,0"/>
+                <TextBlock Text="每天 05:00 换日。战败或体力不足时结束作战，收尾后继续流程。"
+                           Style="{DynamicResource CaptionStyle}" Margin="0,10,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

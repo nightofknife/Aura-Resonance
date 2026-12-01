@@ -45,33 +45,55 @@ class FreightTrailerPlan:
         self.stop_reason = None
         self.attempts = []
         self.selected = []
+        self._distances = distances
+        self._reposition_count = len(reposition)
+        self._remaining = daily_first_n
         if enabled and (route or reposition):
-            table = _distances() if distances is None else distances
-            candidates = []
-            for phase, legs in (("reposition", reposition), ("route", route)):
-                for index, leg in enumerate(legs):
-                    origin, destination = str(leg.get("from_city_id", "")), str(leg.get("to_city_id", ""))
-                    try:
-                        distance = table[origin][destination]
-                    except KeyError as exc:
-                        raise ValueError(f"Missing towing distance for {origin}->{destination}") from exc
-                    if (type(distance) not in (int, float) or not math.isfinite(distance) or distance <= 0):
-                        raise ValueError(f"Invalid towing distance for {origin}->{destination}")
-                    candidates.append({"phase": phase, "leg_index": index, "sequence": len(candidates),
-                                       "from_city_id": origin, "to_city_id": destination,
-                                       "distance_km": distance})
-            ranked = sorted(candidates, key=lambda leg: (-leg["distance_km"], leg["sequence"]))
-            self.selected = sorted(ranked[:daily_first_n], key=lambda leg: leg["sequence"])
-        self._selected_keys = frozenset((leg["phase"], leg["leg_index"]) for leg in self.selected)
+            self._select([*self._candidates("reposition", reposition, 0),
+                          *self._candidates("route", route, 0)])
+
+    def _candidates(self, phase, route, offset):
+        table = _distances() if self._distances is None else self._distances
+        for index, leg in enumerate(route, offset):
+            origin, destination = str(leg.get("from_city_id", "")), str(leg.get("to_city_id", ""))
+            try:
+                distance = table[origin][destination]
+            except KeyError as exc:
+                raise ValueError(f"Missing towing distance for {origin}->{destination}") from exc
+            if type(distance) not in (int, float) or not math.isfinite(distance) or distance <= 0:
+                raise ValueError(f"Invalid towing distance for {origin}->{destination}")
+            yield {"phase": phase, "leg_index": index, "distance_km": distance,
+                   "from_city_id": origin, "to_city_id": destination,
+                   "sequence": index + (self._reposition_count if phase == "route" else 0)}
+
+    def _select(self, candidates):
+        ranked = sorted(candidates, key=lambda leg: (-leg["distance_km"], leg["sequence"]))
+        self.selected.extend(sorted(ranked[:self._remaining], key=lambda leg: leg["sequence"]))
+
+    def replan(self, route, *, visit_offset):
+        """Reallocate unused towing slots over the new remaining itinerary."""
+        if not self.enabled:
+            return
+        self.selected = [leg for leg in self.selected
+                         if leg["phase"] == "reposition" or leg["leg_index"] < visit_offset]
+        if self._remaining and self.stop_reason is None:
+            self._select(self._candidates("route", route, visit_offset))
 
     def should_use(self, phase, index):
-        return self.enabled and self.stop_reason is None and (phase, index) in self._selected_keys
+        return self.enabled and self.stop_reason is None and self._remaining > 0 and any(
+            leg["phase"] == phase and leg["leg_index"] == index for leg in self.selected)
 
     def observe(self, phase, index, travel):
         result = travel.get("trailer_service")
         if not isinstance(result, dict):
             return
+        if any(attempt["phase"] == phase and attempt["leg_index"] == index for attempt in self.attempts):
+            return
         self.attempts.append({"phase": phase, "leg_index": index, "result": deepcopy(result)})
+        if result.get("submitted") is True:
+            quota = result.get("quota") or {}
+            self._remaining = max(0, min(self._remaining, self.daily_first_n - quota.get("used_today", 0),
+                                         quota.get("remaining", self._remaining)) - 1)
         if verified_quota_skip(result):
             self.stop_reason = result["reason"]
 

@@ -29,7 +29,7 @@ CONTROL_FILENAMES = {
     "C07": "coin_confirm_button", "D03": "initial_equipment_prompt",
     "D04": "equipment_select_button", "D05": "captain_prompt",
     "D06": "captain_confirm_button", "D07": "character_selected_banner",
-    "D08": "selected_corner_tl", "D09": "empty_slot_border", "D10": "empty_slot_diagonal",
+    "D08": "selected_corner_tl", "D09": "empty_slot_border",
     "B01": "start_button", "B02": "abandon_button", "B04": "auto_battle_marker",
     "B05": "victory_marker", "B06": "victory_next_button",
 }
@@ -478,7 +478,7 @@ def build(research: Path, metadata_research: Path, review_v1: Path):
     controls = {}
     old = read(review_v1 / "manifest.json")
     source_images = {r["source"]: r for r in old["sources"]}
-    retired = {"C03", "C06", "C08", "D01", "D02", "B03", "stage_progress_one", "settlement_unopened_box"}
+    retired = {"C03", "C06", "C08", "D01", "D02", "D10", "B03", "stage_progress_one", "settlement_unopened_box"}
     for row in old["templates"]:
         if row["group"] not in {"entry", "draft", "battle", "loot", "settlement"} or row["id"] in retired or row["kind"] in {"reference", "digit"}:
             continue

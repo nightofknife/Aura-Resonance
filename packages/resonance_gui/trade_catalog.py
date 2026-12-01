@@ -1,15 +1,40 @@
-"""Presentation catalog for city-grouped Resonance PC unlockable products."""
+"""Presentation catalog for Resonance PC trade cities and their products."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
-import sys
+from types import MappingProxyType
 from typing import Any
 
-from .config_repository import PC_TRADE_CITY_OPTIONS
+from .paths import resolve_pc_meta_path
+
+
+PC_TRADE_CITY_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("1", "修格里城"),
+    ("2", "铁盟哨站"),
+    ("3", "七号自由港"),
+    ("4", "澄明数据中心"),
+    ("5", "阿妮塔战备工厂"),
+    ("6", "阿妮塔能源研究所"),
+    ("7", "荒原站"),
+    ("8", "曼德矿场"),
+    ("9", "淘金乐园"),
+    ("10", "阿妮塔发射中心"),
+    ("11", "海角城"),
+    ("12", "云岫桥基地"),
+    ("13", "汇流塔"),
+    ("14", "远星大桥"),
+    ("15", "岚心城"),
+    ("16", "栖羽站"),
+    ("17", "塔图站"),
+    ("18", "黑月游乐城"),
+    ("19", "贡露城"),
+    ("20", "维蒂林场"),
+    ("21", "武林源"),
+)
+PC_TRADE_CITY_NAMES = MappingProxyType(dict(PC_TRADE_CITY_OPTIONS))
 
 
 @dataclass(frozen=True)
@@ -25,25 +50,8 @@ class TradeProductGroup:
     products: tuple[TradeProduct, ...]
 
 
-def _meta_candidates(filename: str) -> list[Path]:
-    relative = Path("plans") / "resonance_pc" / "data" / "meta" / filename
-    candidates: list[Path] = []
-    base_path = str(os.environ.get("AURA_BASE_PATH") or "").strip()
-    if base_path:
-        candidates.append(Path(base_path) / relative)
-    candidates.append(Path.cwd() / relative)
-    candidates.append(Path(__file__).resolve().parents[2] / relative)
-    executable = Path(sys.executable).resolve()
-    candidates.append(executable.parent.parent / relative)
-    return list(dict.fromkeys(path.resolve() for path in candidates))
-
-
 def trade_meta_path(filename: str) -> Path:
-    for path in _meta_candidates(filename):
-        if path.is_file():
-            return path
-    searched = "\n".join(str(path) for path in _meta_candidates(filename))
-    raise FileNotFoundError(f"找不到跑商元数据 {filename}，已搜索：\n{searched}")
+    return resolve_pc_meta_path(filename, description="跑商元数据")
 
 
 def load_passenger_recruitment_city_options() -> tuple[tuple[str, str], ...]:

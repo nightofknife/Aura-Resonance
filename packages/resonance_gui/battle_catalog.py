@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
-import sys
 from typing import Any
+
+from .paths import resolve_pc_meta_path
 
 
 MAIN_CATEGORY_LABELS = {
@@ -109,25 +109,8 @@ class BattleRoute:
         return self.mission_type in {"expel", "bounty", "regional_ops", "action_summary"}
 
 
-def _catalog_candidates() -> list[Path]:
-    relative = Path("plans") / "resonance_pc" / "data" / "meta" / "battle_catalog.json"
-    candidates: list[Path] = []
-    base_path = str(os.environ.get("AURA_BASE_PATH") or "").strip()
-    if base_path:
-        candidates.append(Path(base_path) / relative)
-    candidates.append(Path.cwd() / relative)
-    candidates.append(Path(__file__).resolve().parents[2] / relative)
-    executable = Path(sys.executable).resolve()
-    candidates.append(executable.parent.parent / relative)
-    return list(dict.fromkeys(path.resolve() for path in candidates))
-
-
 def battle_catalog_path() -> Path:
-    for path in _catalog_candidates():
-        if path.is_file():
-            return path
-    searched = "\n".join(str(path) for path in _catalog_candidates())
-    raise FileNotFoundError(f"找不到战斗目录 battle_catalog.json，已搜索：\n{searched}")
+    return resolve_pc_meta_path("battle_catalog.json", description="战斗目录")
 
 
 def load_battle_routes() -> tuple[BattleRoute, ...]:

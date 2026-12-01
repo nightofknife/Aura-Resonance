@@ -13,7 +13,8 @@ param(
     [switch]$RecreateEnvironment,
     [switch]$RefreshAssets,
     [switch]$Offline,
-    [switch]$AllowDirty
+    [switch]$AllowDirty,
+    [string]$Dotnet
 )
 
 $ErrorActionPreference = "Stop"
@@ -170,9 +171,11 @@ try {
     $dirtyValue = if ($sourceDirty) { "true" } else { "false" }
     $profiles = if ($Profile -eq "all") { @("cpu", "gpu", "overlay") } else { @($Profile) }
     $archives = @{}
+    $cpuFileIndexPath = $null
     if ($profiles -contains "cpu" -or $profiles -contains "gpu") {
         & (Join-Path $repoRoot "tools/native/wgc_hdr/build.ps1")
         & (Join-Path $repoRoot "tools/native/deep_dive_solver/build.ps1")
+        & (Join-Path $repoRoot "tools/native/freight_solver/build.ps1")
     }
 
     foreach ($selectedProfile in $profiles) {
@@ -203,7 +206,8 @@ try {
                 -RuntimeRoot $relativeRuntimeRoot `
                 -ReleaseName $releaseName `
                 -OnnxRuntimeProfile $selectedProfile `
-                -IncludeGui
+                -IncludeGui `
+                -Dotnet $Dotnet
             if ($LASTEXITCODE -ne 0) { throw "Release build failed for $selectedProfile." }
             $releaseRoot = Join-Path $runtimeRoot "release\$releaseName"
         }
@@ -253,6 +257,14 @@ try {
         )
         $archives[$selectedProfile] = $archivePath
         Write-Host "Release artifact ready: $archivePath"
+        if ($selectedProfile -eq 'cpu') {
+            $releaseSetPython = $environment.Python
+            $cpuFileIndexPath = Join-Path $outputRootPath $contract.artifacts.cpu_files.Replace('{label}', $safeLabel)
+            Invoke-CheckedCommand -FilePath $environment.Python -ArgumentList @(
+                '-m', 'updater.delta_files', '--archive', $archivePath, '--tag', $safeLabel, '--output', $cpuFileIndexPath
+            )
+            Write-Host "Release artifact ready: $cpuFileIndexPath"
+        }
     }
 
     if ($Profile -eq "all") {
@@ -263,11 +275,18 @@ try {
             "--overlay", $archives.overlay,
             "--label", $safeLabel,
             "--contract", $contractPath,
-            "--work-root", (Join-Path $repoRoot ".runtime\validate-set\$safeLabel"),
-            "--checksums", (Join-Path $outputRootPath $contract.artifacts.checksums)
+            "--work-root", (Join-Path $repoRoot ".runtime\validate-set\$safeLabel")
         )
         if ($AllowDirty) { $setArgs += "--allow-dirty" }
-        Invoke-CheckedCommand -FilePath $basePythonPath -ArgumentList $setArgs
+        Invoke-CheckedCommand -FilePath $releaseSetPython -ArgumentList $setArgs
+    }
+    if ($cpuFileIndexPath) {
+        $checksummedPaths = @($archives.Values | Sort-Object) + $cpuFileIndexPath
+        $checksumLines = foreach ($path in $checksummedPaths) {
+            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $([IO.Path]::GetFileName($path))"
+        }
+        Set-Content -LiteralPath (Join-Path $outputRootPath $contract.artifacts.checksums) -Value $checksumLines -Encoding ascii
     }
     Write-Host "Aura release output: $outputRootPath"
 }

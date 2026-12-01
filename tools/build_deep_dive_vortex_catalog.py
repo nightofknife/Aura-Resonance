@@ -127,6 +127,37 @@ def reviewed_option_policy(event_id, option_id, effects, single=False, recurring
     return policy
 
 
+def publish_option_templates(plan: Path, review: Path, keys: set[str]) -> None:
+    root = plan / 'templates/deep_dive'
+    output = root / 'deep_dive_vortex'
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = root / 'template_aliases.json'
+    source = manifest if manifest.is_file() else (
+        Path(__file__).resolve().parents[1] / 'plans/resonance_pc/templates/deep_dive/template_aliases.json'
+    )
+    aliases = json.loads(source.read_text(encoding='utf-8'))
+    shared_copies = []
+    for key in sorted(keys):
+        if not key or Path(key).name != key:
+            raise ValueError(f'Invalid reviewed text key: {key!r}')
+        for state in ('normal', 'disabled', 'selected'):
+            name = f'{key}_{state}.png'
+            reviewed = review / name
+            private = output / name
+            shared_name = f'deep_dive_events/{name}'
+            shared = root / shared_name
+            alias = f'deep_dive_vortex/{name}'
+            if shared.is_file() and reviewed.read_bytes() == shared.read_bytes():
+                aliases[alias] = shared_name
+                shared_copies.append(private)
+            else:
+                aliases.pop(alias, None)
+                shutil.copyfile(reviewed, private)
+    manifest.write_text(json.dumps(aliases, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    for path in shared_copies:
+        path.unlink(missing_ok=True)
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--expanded',type=Path,required=True)
@@ -150,13 +181,7 @@ def main():
             options[o['id']]={'id':o['id'],'title':o['optionName'],
                 'description':re.sub('<[^>]+>','',o['optionDes']),
                 'effects':effects,'text_key':refs[o['id']]['text_key'],**policy}
-    output=args.plan/'templates/deep_dive/deep_dive_vortex';output.mkdir(parents=True,exist_ok=True)
-    for key in {o['text_key'] for o in options.values()}:
-        for state in ('normal','disabled','selected'):
-            name=key+'_'+state+'.png';shutil.copyfile(args.review/name,output/name)
-    # Physical copies: changing healing templates later cannot change vortex.
-    for path in (args.plan/'templates/deep_dive/deep_dive_events').glob('*.png'):
-        if not path.name.startswith('text_'):shutil.copyfile(path,output/path.name)
+    publish_option_templates(args.plan, args.review, {o['text_key'] for o in options.values()})
     out=args.plan/'data/deep_dive_vortex';out.mkdir(parents=True,exist_ok=True)
     data={'source_hashes':review['source_hashes'],'events':events,'options':list(options.values())}
     (out/'catalog.json').write_text(json.dumps(data,ensure_ascii=False,indent=2) + '\n',encoding='utf8')

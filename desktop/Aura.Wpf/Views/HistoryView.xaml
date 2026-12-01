@@ -1,0 +1,238 @@
+<UserControl x:Class="Aura.Wpf.HistoryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="RunRow" TargetType="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+            <Setter Property="Margin" Value="3,1" />
+            <Setter Property="Padding" Value="12,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Surface" Background="Transparent" BorderBrush="Transparent"
+                                BorderThickness="1" CornerRadius="5" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Border x:Name="Indicator" Width="3" Height="20" CornerRadius="1"
+                                        Background="{DynamicResource AccentBrush}" HorizontalAlignment="Left"
+                                        VerticalAlignment="Center" Visibility="Collapsed" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Stretch" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource HoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="RunStatus" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource CaptionBrush}" />
+            <Setter Property="FontSize" Value="{DynamicResource Aura.FontSize.12}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tone}" Value="Success">
+                    <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tone}" Value="Error">
+                    <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tone}" Value="Warning">
+                    <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tone}" Value="Active">
+                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
+    <DockPanel Margin="16,4,16,12" PreviewKeyDown="HistoryKeyDown">
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid>
+                <TextBox x:Name="HistorySearch" MinHeight="36" Padding="35,4,42,4"
+                         VerticalContentAlignment="Center" AutomationProperties.Name="搜索运行历史"
+                         AutomationProperties.HelpText="可搜索任务名、CID、状态、日期和结果摘要。" />
+                <TextBlock Text="&#xE721;" FontFamily="{DynamicResource ShellIconFontFamily}"
+                           Foreground="{DynamicResource CaptionBrush}" FontSize="14"
+                           HorizontalAlignment="Left" VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" />
+                <TextBlock Text="搜索任务、CID 或状态" Margin="35,0,42,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource CaptionStyle}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding Text, ElementName=HistorySearch}" Value="" />
+                                        <Condition Binding="{Binding IsKeyboardFocused, ElementName=HistorySearch}" Value="False" />
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <Button x:Name="ClearHistorySearch" HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Visibility="Collapsed" Click="ClearSearchClicked" Width="36" Height="32" Padding="0" Margin="0,0,2,0"
+                        Style="{DynamicResource QuietButtonStyle}" AutomationProperties.Name="清除历史搜索" ToolTip="清除搜索">
+                    <TextBlock Text="&#xE711;" Style="{DynamicResource ShellGlyphStyle}" />
+                </Button>
+            </Grid>
+            <Button x:Name="LatestButton" Grid.Column="1" Content="最新结果" Click="OpenLatest" Visibility="Collapsed"
+                    MinHeight="36" Margin="8,0,0,0" Style="{DynamicResource QuietButtonStyle}"
+                    AutomationProperties.HelpText="查看本次打开控制台后收到的最新任务结果。" />
+        </Grid>
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <WrapPanel VerticalAlignment="Center">
+                <ComboBox x:Name="Filter" MinWidth="110" MinHeight="32" Margin="0,0,6,0"
+                          AutomationProperties.Name="筛选任务类型">
+                    <ComboBoxItem Content="全部类型" Tag="all" />
+                    <ComboBoxItem Content="跑商" Tag="trade" />
+                    <ComboBoxItem Content="跑商试算" Tag="trade_preview" />
+                    <ComboBoxItem Content="战斗" Tag="battle" />
+                    <ComboBoxItem Content="客运" Tag="passenger" />
+                    <ComboBoxItem Content="客货运组合" Tag="combined_commerce" />
+                    <ComboBoxItem Content="其他任务" Tag="task" />
+                </ComboBox>
+                <ComboBox x:Name="Sort" MinWidth="118" MinHeight="32" Margin="0,0,6,0"
+                          AutomationProperties.Name="按开始时间排序">
+                    <ComboBoxItem Content="按时间从新到旧" />
+                    <ComboBoxItem Content="按时间从旧到新" />
+                </ComboBox>
+                <Button x:Name="RefreshButton" Content="刷新" Click="RefreshClicked"
+                        MinHeight="32" Margin="0,0,6,0" AutomationProperties.Name="刷新运行历史"
+                        Style="{DynamicResource QuietButtonStyle}" />
+            </WrapPanel>
+            <TextBlock x:Name="RowCount" Grid.Column="1" Style="{DynamicResource CaptionStyle}"
+                       Text="等待刷新" VerticalAlignment="Center" Margin="6,0,0,0" />
+        </Grid>
+        <TextBlock x:Name="HistoryNotice" DockPanel.Dock="Top" Visibility="Collapsed" TextWrapping="Wrap"
+                   Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite" />
+
+        <Grid x:Name="Panes" SizeChanged="PanesSizeChanged">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="ListColumn" Width="2*" />
+                <ColumnDefinition x:Name="ColumnGap" Width="12" />
+                <ColumnDefinition x:Name="DetailColumn" Width="3*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="ListRow" />
+                <RowDefinition x:Name="RowGap" Height="0" />
+                <RowDefinition x:Name="DetailRow" Height="0" />
+            </Grid.RowDefinitions>
+            <Border Style="{DynamicResource PanelStyle}" Padding="3">
+                <Grid>
+                    <ListBox x:Name="Runs" BorderThickness="0" Background="Transparent" SelectionMode="Single"
+                             ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.VirtualizationMode="Recycling" ItemContainerStyle="{StaticResource RunRow}"
+                             AutomationProperties.Name="运行记录">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <DockPanel Margin="0,0,0,3">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                            <TextBlock Text="{Binding StatusIcon}" Style="{StaticResource RunStatus}"
+                                                       FontFamily="{DynamicResource ShellIconFontFamily}" FontSize="12" FontWeight="Normal"
+                                                       Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource RunStatus}"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding Summary}" ToolTip="{Binding Summary}" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                    <TextBlock Grid.Row="1" Text="{Binding TimestampLabel}" Style="{DynamicResource CaptionStyle}"
+                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Row="2" Text="{Binding ListSubtitle}" ToolTip="{Binding Subtitle}"
+                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource CaptionStyle}">
+                                                <Setter Property="Margin" Value="0,3,0,0" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Subtitle}" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="ListHint" Text="等待加载运行记录。" Style="{DynamicResource CaptionStyle}"
+                               Margin="16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                               TextAlignment="Center" IsHitTestVisible="False" />
+                </Grid>
+            </Border>
+            <Border x:Name="DetailPane" Grid.Column="2" Style="{DynamicResource PanelStyle}" ClipToBounds="True">
+                <Grid>
+                    <TextBlock x:Name="DetailHint" Text="选择一条记录查看结果。" Style="{DynamicResource CaptionStyle}"
+                               Margin="16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                               TextAlignment="Center" />
+                    <ScrollViewer x:Name="DetailScroll" Visibility="Collapsed"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  AutomationProperties.Name="运行结果详情">
+                        <StackPanel x:Name="SelectedDetail" Margin="14,12,14,12">
+                            <TextBlock x:Name="DetailTitle" Style="{DynamicResource SectionTitleStyle}" TextWrapping="Wrap"
+                                       AutomationProperties.HeadingLevel="Level2" />
+                            <DockPanel Margin="0,5,0,0">
+                                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                                    <TextBlock Text="{Binding StatusIcon}" FontFamily="{DynamicResource ShellIconFontFamily}"
+                                               FontSize="12" FontWeight="Normal" Style="{StaticResource RunStatus}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource RunStatus}"
+                                               Margin="5,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <TextBlock x:Name="DetailMetadata" Style="{DynamicResource CaptionStyle}" Margin="12,0,0,0"
+                                           VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBlock x:Name="DetailSummary" TextWrapping="Wrap" Margin="0,10,0,0" />
+                            <WrapPanel Margin="0,8,0,0">
+                                <Button Content="复制完整结果" Click="CopyResult" MinHeight="32"
+                                        Margin="0,0,6,0" Style="{DynamicResource QuietButtonStyle}" />
+                                <Button x:Name="DetailsButton" Content="排查信息…" Click="ShowDetails" MinHeight="32"
+                                        Margin="0,0,6,0" Style="{DynamicResource QuietButtonStyle}" Visibility="Collapsed" />
+                                <TextBlock x:Name="CopyNotice" VerticalAlignment="Center" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+                            </WrapPanel>
+                            <Expander x:Name="TechnicalDetails" Header="技术详情" Margin="0,8,0,0" Padding="8,7"
+                                      Expanded="TechnicalExpanded" Collapsed="TechnicalCollapsed">
+                                <StackPanel x:Name="TechnicalContent" Margin="0,7,0,0">
+                                    <TextBox x:Name="TechnicalIdentity" IsReadOnly="True" TextWrapping="Wrap"
+                                             VerticalContentAlignment="Top" Background="Transparent"
+                                             BorderThickness="0" Padding="0,2" Margin="0,0,0,5"
+                                             AutomationProperties.Name="运行标识和任务引用" />
+                                    <TextBox x:Name="DetailText" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+                                             MaxHeight="230" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
+                                             AutomationProperties.Name="只读完整任务结果" />
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+    </DockPanel>
+</UserControl>

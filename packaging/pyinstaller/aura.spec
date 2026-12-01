@@ -3,7 +3,8 @@
 
 This spec intentionally keeps plans external in the assembled release root
 so users can edit them. GUI packaging is optional and controlled by
-AURA_PKG_INCLUDE_GUI.
+AURA_PKG_INCLUDE_GUI. AURA_PKG_INCLUDE_DESKTOP_HOST adds the headless desktop
+protocol host to the same onedir runtime.
 """
 
 from __future__ import annotations
@@ -24,16 +25,20 @@ from scripts.release.pyinstaller_filters import excluded_data_globs, should_coll
 # PyInstaller executes spec files via `exec`, so `__file__` is not guaranteed.
 # The build wrapper runs PyInstaller from the repository root.
 ROOT = Path.cwd().resolve()
-ENTRYPOINT = ROOT / "cli.py"
+ENTRYPOINT = ROOT / "packaging" / "pyinstaller" / "aura_cli_entry.py"
 GUI_ENTRYPOINT = ROOT / "packages" / "resonance_gui" / "__main__.py"
+DESKTOP_HOST_ENTRYPOINT = ROOT / "packaging" / "pyinstaller" / "aura_desktop_host_entry.py"
 APP_ICON = ROOT / "packaging" / "assets" / "aura_resonance_chibi_icon-optimized.ico"
 
-INCLUDE_GUI = os.environ.get("AURA_PKG_INCLUDE_GUI", "").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+
+def _enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+INCLUDE_GUI = _enabled("AURA_PKG_INCLUDE_GUI")
+INCLUDE_DESKTOP_HOST = _enabled("AURA_PKG_INCLUDE_DESKTOP_HOST")
+if INCLUDE_DESKTOP_HOST and not INCLUDE_GUI:
+    raise SystemExit("AURA_PKG_INCLUDE_DESKTOP_HOST requires AURA_PKG_INCLUDE_GUI")
 
 
 def _installed_distributions(*names: str) -> list[str]:
@@ -95,6 +100,8 @@ if INCLUDE_GUI:
     if not APP_ICON.is_file():
         raise SystemExit(f"Aura Resonance application icon is missing: {APP_ICON}")
     datas.append((str(APP_ICON), "packaging/assets"))
+    update_resources = os.environ.get("AURA_PKG_UPDATE_MIRROR_RESOURCES", "")
+    datas.extend((path, ".") for path in update_resources.split(os.pathsep) if path)
     hiddenimports += collect_submodules("packages.resonance_gui")
 
 
@@ -161,6 +168,8 @@ for dist_name in _installed_distributions(*metadata_distributions):
 analysis_entrypoints = [str(ENTRYPOINT)]
 if INCLUDE_GUI:
     analysis_entrypoints.append(str(GUI_ENTRYPOINT))
+if INCLUDE_DESKTOP_HOST:
+    analysis_entrypoints.append(str(DESKTOP_HOST_ENTRYPOINT))
 
 excluded_modules = [
     "paddle",
@@ -206,19 +215,25 @@ if bundled_plan_modules:
 
 pyz = PYZ(a.pure)
 
+entrypoint_paths = {Path(path).resolve() for path in analysis_entrypoints}
+entrypoint_scripts = {}
+runtime_scripts = []
+for script in a.scripts:
+    source = Path(script[1]).resolve()
+    if source in entrypoint_paths:
+        entrypoint_scripts[source] = script
+    else:
+        runtime_scripts.append(script)
+
+
 def _scripts_for(entrypoint: Path):
     target = entrypoint.resolve()
-    matches = []
-    for script in a.scripts:
-        try:
-            script_path = Path(script[1]).resolve()
-        except Exception:
-            continue
-        if script_path == target:
-            matches.append(script)
-    if not matches:
+    script = entrypoint_scripts.get(target)
+    if script is None:
         raise SystemExit(f"PyInstaller script entrypoint was not analyzed: {target}")
-    return matches
+    # Each executable needs the analyzed hooks before its own application script.
+    # In particular, the multiprocessing hook dispatches the frozen Action worker.
+    return [*runtime_scripts, script]
 
 
 exe = EXE(
@@ -253,6 +268,25 @@ if INCLUDE_GUI:
         icon=str(APP_ICON),
     )
     collected_executables.append(gui_exe)
+
+if INCLUDE_DESKTOP_HOST:
+    desktop_host_exe = EXE(
+        pyz,
+        _scripts_for(DESKTOP_HOST_ENTRYPOINT),
+        # Frozen Python ignores the parent interpreter's environment options.
+        [("X utf8", None, "OPTION"), ("u", None, "OPTION")],
+        exclude_binaries=True,
+        name="AuraDesktopHost",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        # The WPF controller starts this with redirected pipes and no window.
+        console=True,
+        disable_windowed_traceback=False,
+        icon=str(APP_ICON),
+    )
+    collected_executables.append(desktop_host_exe)
 
 coll = COLLECT(
     *collected_executables,

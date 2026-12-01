@@ -1,0 +1,12 @@
+read_train_carriage_counts_pc:
+  meta:
+    role: user_tool
+    domain: 商贸运输
+    title: 盘点列车车厢
+    description: 从站场主界面进入编组浏览页，按车型统计已挂载的全列车厢（含车长室），确认回站后返回总节数和各车型数量。
+    entry_point: true
+    concurrency: exclusive
+  steps:
+    read:
+      action: resonance_pc.read_train_carriage_counts
+  returns: "{{ nodes.read.output }}"

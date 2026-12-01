@@ -82,6 +82,7 @@ def main():
     seeds = [("0", "product", 70, 73, 83, "ones"), ("1", "train_0_1", 70, 70, 83, "ones"), ("2", "train_0_0", 70, 70, 83, "ones"), ("2", "product", 61, 61, 73, "tens_phase"), ("3", "train_0_4", 70, 70, 83, "ones"), ("4", "train_0_2", 70, 70, 83, "ones"), ("5", "train_2_1", 70, 70, 83, "ones"), ("6", "train_1_0", 70, 70, 83, "ones"), ("7", "train_3_3", 70, 70, 83, "ones")]
     OUTPUT.mkdir(parents=True, exist_ok=True)
     templates = []
+    source_cards = {}
     for digit, seed_id, left, white_left, white_right, variant in seeds:
         source = next(sample for sample in samples if sample["frame"] == "warehouse_connected" and sample["id"] == seed_id)
         card = source["card"]
@@ -95,10 +96,14 @@ def main():
         white[:, white_right:] = 0
         support = cv2.dilate(white, np.ones((3, 3), np.uint8))[top:top + height, left:left + width]
         name = f"digit_{digit}_{variant}"
-        patch_path, card_path = OUTPUT / f"{name}.patch.png", OUTPUT / f"{name}.card.png"
+        patch_path = OUTPUT / f"{name}.patch.png"
+        source_key = (source["frame"], seed_id)
+        if source_key not in source_cards:
+            source_cards[source_key] = OUTPUT / f"{name}.card.png"
+            Image.fromarray(card).save(source_cards[source_key])
+        card_path = source_cards[source_key]
         mask_path, response_path = OUTPUT / f"{name}.mask.png", OUTPUT / f"{name}.response.npy"
         Image.fromarray(card[top:top + height, left:left + width]).save(patch_path)
-        Image.fromarray(card).save(card_path)
         Image.fromarray(support * 255).save(mask_path)
         np.save(response_path, response[top:top + height, left:left + width].astype(np.float32), allow_pickle=False)
         templates.append({

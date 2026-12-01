@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..config_repository import PC_TRADE_CITY_OPTIONS
+from ..trade_catalog import PC_TRADE_CITY_OPTIONS
 
 
 class FreightCityDialog(QDialog):

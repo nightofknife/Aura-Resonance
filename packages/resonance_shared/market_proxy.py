@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 
+DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES = 10
+
+
+def validate_market_refresh_interval_minutes(value: int) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("商品价格刷新间隔必须为正整数，单位为分钟。")
+    return value
+
+
 def validate_market_source(mode: str) -> str:
     if mode not in ("automatic", "columba", "mirror"):
         raise ValueError("行情来源必须为自动、科伦巴直连或蜜瓜转接。")
