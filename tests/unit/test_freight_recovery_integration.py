@@ -19,7 +19,7 @@ from packages.aura_core.scheduler.cancellation import (
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from packages.resonance_gui.logic import TradeProgressState, reduce_trade_progress
 from tests.unit.test_resonance_pc_sparkling_water_trade import (
-    harness as trade_harness, routes, run_full, snapshot,
+    harness as trade_harness, routes, run_full, scripted_planner, segmented_plan, snapshot,
 )
 
 
@@ -93,13 +93,12 @@ def freight(trade_harness, recovery_runtime, monkeypatch):
     from plans.resonance_pc.src.actions._player_data_persistence import load_pc_user_info
     from packages.aura_core.engine.execution_facade import ExecutionFacade
     monkeypatch.setattr(trade, "load_pc_user_info", load_pc_user_info)
-    planned = {"status": "ok", "route": routes(), "expected_profit": 123456,
-               "expected_fatigue_used": 333, "remaining_expected_fatigue": 567}
+    planned = {"route": routes()}
     planner_calls = []
 
     def planner(**kwargs):
         planner_calls.append(kwargs)
-        return deepcopy(planned)
+        return scripted_planner(planned["route"])(**kwargs)
 
     async def drink(**kwargs):
         result = await state["drink"](**kwargs)
@@ -546,6 +545,41 @@ def test_final_sale_does_not_open_profile_or_consume_bento(freight):
     assert {event["phase"] for event in result["recovery_events"]} == {"pre_departure"}
 
 
+def test_planned_water_follows_revised_terminal_without_progress_subscriber(freight, monkeypatch):
+    outbound, inbound = routes()
+    opening_route = [
+        dict(outbound, travel_fatigue=35, expected_fatigue_cost_exact="35"),
+        dict(inbound, travel_fatigue=35, expected_fatigue_cost_exact="35"),
+        dict(outbound, travel_fatigue=50, expected_fatigue_cost_exact="50"),
+    ]
+    revised_route = [dict(inbound, travel_fatigue=100, expected_fatigue_cost_exact="100")]
+    responses = iter([opening_route, revised_route, []])
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
+                        lambda **kwargs: segmented_plan(next(responses)))
+    selections = []
+    select_stop = trade.select_planned_water_stop
+
+    def select(*args, **kwargs):
+        stop = select_stop(*args, **kwargs)
+        selections.append((stop["city_index"], stop["city_name"]))
+        return stop
+
+    monkeypatch.setattr(trade, "select_planned_water_stop", select)
+    freight.state.update(current_fatigue=5, travel_costs=[35, 100])
+    result = freight.run(plan_sparkling_water=True, auto_bento=False,
+                         recovery_snapshot=snapshot(current=5, remaining=2))
+
+    assert result["success"] is True
+    assert selections[0] == (3, "海角城")
+    assert (2, "岚心城") in selections[1:]
+    assert result["execution"]["completed_leg_count"] == 2
+    assert [op for op in freight.operations if op.startswith("water:")] == ["water:岚心城:2"]
+    assert freight.operations.index("final_sale") < freight.operations.index("water:岚心城:2")
+    assert result["sparkling_water"]["completed_count"] == 2 and freight.state["local_quota"] == 0
+    assert [(row["city_index"], row["phase"]) for row in result["recovery_events"]
+            if (row.get("sparkling_water") or {}).get("triggered")] == [(2, "after_final_sale")]
+
+
 def test_predeparture_recovery_failure_keeps_confirmed_leg_and_current_trade(freight):
     freight.state.update(current_fatigue=100, travel_costs=[650, 0], bento_result={
         "success": False, "status": "failed", "reason": "bento_fatigue_unrecognized",
@@ -597,20 +631,25 @@ def test_trade_progress_finishes_once_with_monotonic_sequence(freight):
 @pytest.mark.parametrize("water,bento", [(False, False), (False, True), (True, False), (True, True)])
 def test_recovery_does_not_refill_planning_budget_or_change_profit(freight, water, bento):
     freight.state["current_fatigue"] = 701
+    for leg in freight.planned["route"]:
+        leg.update(buy_products=["样品"], buy_product_ids=["sample"],
+                   buys=[{"product_id": "sample", "quantity": 1}], expected_profit_exact="600")
     original = deepcopy(freight.planned)
     result = freight.run(auto_sparkling_water=water, auto_bento=bento,
                          recovery_snapshot=snapshot() if water else None)
     assert result["status"] == "completed"
-    assert len(freight.planner_calls) == 1 and freight.planner_calls[0]["fatigue_budget"] == 900
-    for key in ("route", "expected_profit", "expected_fatigue_used", "remaining_expected_fatigue"):
-        assert result[key] == original[key]
+    assert [call["fatigue_budget"] for call in freight.planner_calls] == [900, 800, 700]
+    assert [leg["to_city_id"] for leg in result["route"]] == [leg["to_city_id"] for leg in original["route"]]
+    assert result["expected_profit"] == 1200
+    assert result["expected_fatigue_used"] == 200
+    assert result["remaining_expected_fatigue"] == 700
     assert freight.planned == original
     if not water and not bento:
         assert freight.runtime.calls == [] and freight.runtime.store.reads == []
 
 
 def test_no_route_never_refreshes_or_consumes(freight):
-    freight.planned.update(status="no_plan", route=[])
+    freight.planned["route"] = []
     result = freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot())
     assert result["success"] is False
     assert freight.runtime.calls == [] and freight.runtime.store.reads == []
@@ -627,9 +666,9 @@ def test_blocked_arrival_does_not_start_recovery_at_failed_destination(freight):
 
 def test_failed_arrival_blocks_terminal_work(freight):
     freight.state.update(current_fatigue=100, fail_index=0)
-    with pytest.raises(Exception) as error:
-        freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot())
-    assert error.value.code == "trade_arrival_not_confirmed"
+    result = freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot())
+    assert result["success"] is False and result["status"] == "failed"
+    assert result["error"]["code"] == "trade_arrival_not_confirmed"
     assert "final_sale" not in freight.operations and "bentos" not in freight.operations
 
 
