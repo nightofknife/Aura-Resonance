@@ -328,6 +328,7 @@ def test_workflow_migrates_removed_player_data_configuration(tmp_path) -> None:
     repository = ResonanceConfigRepository(settings)
 
     page = WorkflowPage(repository)
-    assert page._task_order == ["startup", "battle", "rewards", "close", "trade"]
+    assert page._task_order == ["startup", "battle", "rewards", "prison_management", "close", "trade"]
+    assert "prison_management" not in page.workflow_steps()
     assert "player_data" not in page._task_checks
     page.close()
