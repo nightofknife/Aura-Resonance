@@ -52,7 +52,6 @@ public partial class FreightEditor : UserControl
     private Button? unlockButton;
     private Button? prestigeButton;
     private Button? recruitButton;
-    private Button? prisonButton;
     private Button? blackMoonButton;
     private JsonObject draft = new();
     private JsonObject savedDraft = new();
@@ -308,7 +307,7 @@ public partial class FreightEditor : UserControl
         if (Int(values["book_limit_per_stop"]) == 0) values.Remove("book_limit_per_stop");
         if (Text(values["negotiation_policy"]) == "disabled") values.Remove("negotiation_max_attempts");
 
-        Remove(values, "books_enabled", "books_unlimited", "finite_book_budget", "target_profit_enabled", "prison_product_goods");
+        Remove(values, "books_enabled", "books_unlimited", "finite_book_budget", "target_profit_enabled");
         if (!preview)
         {
             values.Remove("start_city_id");
@@ -360,7 +359,7 @@ public partial class FreightEditor : UserControl
                 currentMedicines[key[9..]] = binding.Collect();
             values["fatigue_medicine_limits"] = currentMedicines;
             values["bento_priority"] = Array(bentos.Select(x => x.Key));
-            foreach (var key in new[] { "prison_product_goods", "black_moon_purchase_table", "black_moon_purchase_record_scope" })
+            foreach (var key in new[] { "black_moon_purchase_table", "black_moon_purchase_record_scope" })
                 values[key] = draft[key]?.DeepClone();
         }
         return values;
@@ -635,7 +634,6 @@ public partial class FreightEditor : UserControl
         Number(panel, "trade_goods_investment_mode", "目标等级", 1, 20, 10);
         Toggle(panel, "auto_black_moon_local_purchase", "黑月本地采购");
         Row(panel, "采购商品", blackMoonButton = PopupButton("选择商品", EditBlackMoon));
-        Row(panel, "刷新监狱成品", prisonButton = PopupButton("监狱成品：全部可见…", EditPrison));
     }
 
     private void BuildPassenger(StackPanel panel)
@@ -830,11 +828,6 @@ public partial class FreightEditor : UserControl
         foreach (var check in bentoPanel.Children.OfType<WrapPanel>().First().Children.OfType<CheckBox>())
             check.IsChecked = bentos.Any(x => x.Key == (string)check.Tag);
         bentoStatus.Text = bentos.Count == 0 ? "请选择便当类型。" : string.Join(" → ", bentos.Select(x => x.Label));
-        if (prisonButton != null)
-        {
-            var count = Keys(draft["prison_product_goods"]).Count();
-            prisonButton.Content = count == 0 ? "监狱成品：全部可见…" : $"监狱成品：已选 {count} 种…";
-        }
         if (blackMoonButton != null)
             blackMoonButton.Content = $"选择商品（已选 {Object(draft["black_moon_purchase_table"]).Count(x => Flag(x.Value))} 种）";
     }

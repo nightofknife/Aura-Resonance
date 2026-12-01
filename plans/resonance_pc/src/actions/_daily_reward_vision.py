@@ -108,6 +108,15 @@ class DailyRewardReader:
             raise ValueError(f"Expected RGB/RGBA template: {reference}")
         return cv2.cvtColor(pixels, cv2.COLOR_BGRA2RGB if pixels.shape[2] == 4 else cv2.COLOR_BGR2RGB)
 
+    def match_frame(self, frame, key, scope=None):
+        """Apply the calibrated control profile to an already captured frame."""
+        profile = self.profiles[key]
+        method = profile["method"]
+        return self.observation.match_template(frame, self.templates[key], scope=scope,
+            roi=tuple(profile["roi"]), threshold=profile["threshold"],
+            use_grayscale=profile["use_grayscale"], preprocess=profile["preprocess"],
+            match_method=getattr(cv2, method) if isinstance(method, str) else method)
+
     def observe(self, scope):
         frame = self.observation.capture(scope=scope, roi=(0, 0, 1280, 720))
         if frame.image.shape != (720, 1280, 3):
@@ -116,12 +125,7 @@ class DailyRewardReader:
 
         def match(key):
             if key not in hits:
-                profile = self.profiles[key]
-                method = profile["method"]
-                hits[key] = self.observation.match_template(frame, self.templates[key], scope=scope,
-                    roi=tuple(profile["roi"]), threshold=profile["threshold"],
-                    use_grayscale=profile["use_grayscale"], preprocess=profile["preprocess"],
-                    match_method=getattr(cv2, method) if isinstance(method, str) else method)
+                hits[key] = self.match_frame(frame, key, scope)
                 # A low-contrast transition frame can make a normalized match
                 # undefined. Let the existing page poll retry with a fresh frame.
                 if hits[key].state == "unknown" and hits[key].reason != "nonfinite_confidence":

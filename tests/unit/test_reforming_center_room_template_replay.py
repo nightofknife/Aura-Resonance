@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 
 from plans.resonance_pc.src.actions import _reforming_center_room_templates as vision
+from plans.resonance_pc.src.actions._framework_room_templates import RoomTemplateMatcher
+from plans.aura_base.src.services.vision_service import VisionService
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures/reforming_center_templates"
@@ -16,6 +18,17 @@ MANIFEST = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))
 
 def read_image(path):
     return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+
+
+@pytest.mark.parametrize("reader", [vision, RoomTemplateMatcher(VisionService())], ids=["domain", "navigation"])
+def test_running_room_is_a_valid_navigation_destination_with_shifted_toolbar(reader):
+    source = ROOT / "tests/fixtures/prison_product_schedule"
+    physical = read_image(source / "first_running.webp")
+    editor = read_image(source / "first_running_editor.webp")
+    rooms = vision.load_catalog()["rooms"]
+    assert reader.destination_confirmed(physical, rooms["1号生产车间"])
+    assert not reader.destination_confirmed(physical, rooms["2号生产车间"])
+    assert not reader.destination_confirmed(editor, rooms["1号生产车间"])
 
 
 @pytest.mark.parametrize("record", MANIFEST["fixtures"], ids=lambda row: row["id"])

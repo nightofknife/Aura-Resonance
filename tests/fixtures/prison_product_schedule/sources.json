@@ -1,0 +1,113 @@
+{
+  "source": "2026-12-02 PC 游戏窗口客户区 1280×720。仅重放已留存像素，不执行游戏输入。",
+  "observations": {
+    "two_staff_idle.webp": {
+      "session": "prison_intake_start/staff-and-loom-frames",
+      "frame": "019-ui.png",
+      "sha256": "4b97650bbe3ddc35d601ee92e092a981efacbd720df4aa75d16e40c5942a34d1",
+      "room": "1号生产车间",
+      "staffed_idle": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "unassigned": 4
+    },
+    "04-slot.webp": {
+      "session": "prison_intake_start",
+      "frame": "04-slot.png",
+      "sha256": "75a3c73fbcbbb001ef8ca96c8db35522083f5e21e1001c54c02b6b174760ddc8",
+      "client_crop_xyxy": [
+        8,
+        31,
+        1288,
+        751
+      ]
+    },
+    "05-denim.webp": {
+      "session": "prison_intake_start",
+      "frame": "05-denim.png",
+      "sha256": "e984897de800bd27b62ae720f74d8e4bbb1c2bb99e2aaf1468aeef5e65296534",
+      "client_crop_xyxy": [
+        8,
+        31,
+        1288,
+        751
+      ]
+    },
+    "06-jeans.webp": {
+      "session": "prison_intake_start",
+      "frame": "06-jeans.png",
+      "sha256": "159fac3df3024c20e8c1bcbc59d7852d5a061f32bda72f6ca7677db5775c25b6",
+      "client_crop_xyxy": [
+        8,
+        31,
+        1288,
+        751
+      ]
+    },
+    "first_running.webp": {
+      "session": "prison_intake_start",
+      "frame": "jeans-production-frames/033-ui.png",
+      "sha256": "f2a0b6509edf3904f617d07acc33448515310bcf567e71d40b1aee23a39bb3bb"
+    },
+    "first_running_editor.webp": {
+      "session": "prison_intake_start",
+      "frame": "09-running-editor.png",
+      "sha256": "e93a1b2344d448f34ed6d19c9d8d67002438e55b2a7a1348bb87c5d6941b9708"
+    },
+    "two_running_editor.webp": {
+      "session": "prison_intake_start",
+      "frame": "two-workstations-frames/038-ui.png",
+      "sha256": "a78a38a0654366d1c81f1443553bb54e68e568aeb3e49e6f336c88bd66f01f0f",
+      "product": "牛仔裤",
+      "remaining_at_row_1": 6623,
+      "remaining_at_row_2": 7189
+    }
+  },
+  "controls": {
+    "assigned_live.png": {
+      "frame": "019-ui.png",
+      "box": [
+        44,
+        193,
+        64,
+        213
+      ],
+      "mask": "圆形徽标，排除背景和动态百分比"
+    },
+    "idle_timer.png": {
+      "file": "tests/fixtures/prison_workshop_visit/editor_no_staff.png",
+      "box": [
+        177,
+        197,
+        220,
+        212
+      ]
+    },
+    "idle_timer_selected.png": {
+      "file": "tests/fixtures/product_workshop_staff/live_room1_editor_20261017.png",
+      "box": [
+        179,
+        197,
+        222,
+        212
+      ]
+    },
+    "time_active_live.png": {
+      "frame": "06-jeans.png",
+      "box": [
+        794,
+        657,
+        822,
+        689
+      ]
+    }
+  },
+  "ocr": "ocr_replay.json records actual project PP-OCRv6-small outputs indexed by the SHA-256 of the full RGB frame or enlarged material crop."
+}

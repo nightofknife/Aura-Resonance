@@ -2603,6 +2603,226 @@ exports:
     timeout: null
     description: Get latest cached Resonance PC player data.
     parameters: []
+  - name: resonance_pc.capture_prisoners_at_stage_visual
+    module: plans.resonance_pc.src.actions.prison_capture_pc_actions
+    function: capture_prisoners_at_stage_visual
+    public: true
+    read_only: false
+    timeout: null
+    description: 在已打开的指定关卡详情内，按可见扫荡与逮捕反馈执行有限次抓捕。
+    parameters:
+    - name: route_id
+      type: Any
+      required: false
+      default: ''
+    - name: max_sweeps
+      type: Any
+      required: false
+      default: 0
+    - name: warrant_budget
+      type: Any
+      required: false
+      default: 0
+    - name: warrants_per_sweep
+      type: Any
+      required: false
+      default: 1
+  - name: resonance_pc.capture_prisoners_visual
+    module: plans.resonance_pc.src.actions.prison_capture_pc_actions
+    function: capture_prisoners_visual
+    public: true
+    read_only: false
+    timeout: null
+    description: 从列车主界面打开行动汇总指定关卡，限额扫荡抓捕，再返回列车主界面。
+    parameters:
+    - name: route_id
+      type: Any
+      required: false
+      default: ''
+    - name: max_sweeps
+      type: Any
+      required: false
+      default: 0
+    - name: warrant_budget
+      type: Any
+      required: false
+      default: 0
+    - name: warrants_per_sweep
+      type: Any
+      required: false
+      default: 1
+  - name: resonance_pc.prison_facility_request
+    module: plans.resonance_pc.src.actions.prison_facility_pc_actions
+    function: facility_request
+    public: true
+    read_only: true
+    timeout: null
+    description: 检查目标设施、操作和资源上限。
+    parameters:
+    - name: room_name
+      type: Any
+      required: true
+      default: null
+    - name: operation
+      type: Any
+      required: true
+      default: null
+    - name: target_level
+      type: Any
+      required: true
+      default: null
+    - name: coin_budget
+      type: Any
+      required: true
+      default: null
+  - name: resonance_pc.manage_prison_facility
+    module: plans.resonance_pc.src.actions.prison_facility_pc_actions
+    function: manage_prison_facility
+    public: true
+    read_only: false
+    timeout: null
+    description: 按可见画面盘点设施、补保证金、设置自动补款或启动一次建设。
+    parameters:
+    - name: settings
+      type: Any
+      required: true
+      default: null
+    - name: navigation
+      type: Any
+      required: true
+      default: null
+  - name: resonance_pc.run_prison_management
+    module: plans.resonance_pc.src.actions.prison_management_pc_actions
+    function: run_prison_management
+    public: true
+    read_only: false
+    timeout: null
+    description: 按调用方配置串行执行独立监狱任务，保留每个环节的确认结果。
+    parameters:
+    - name: start_page
+      type: Any
+      required: true
+      default: null
+    - name: stages
+      type: Any
+      required: false
+      default: null
+    - name: management
+      type: Any
+      required: false
+      default: null
+  - name: resonance_pc.inspect_prison_admission
+    module: plans.resonance_pc.src.actions.prison_personnel_inspection_pc_actions
+    function: inspect_prison_admission
+    public: true
+    read_only: false
+    timeout: null
+    description: 从整顿中心总览查看在监与候补人数、可见候补姓名和特长，返回总览。
+    parameters: []
+  - name: resonance_pc.schedule_prison_product
+    module: plans.resonance_pc.src.actions.prison_product_schedule_pc_actions
+    function: resonance_pc_schedule_prison_product
+    public: true
+    read_only: false
+    timeout: null
+    description: 在已配人且空闲的工位安排一次指定成品、指定小时档，回读产物和运行状态。
+    parameters:
+    - name: room_name
+      type: Any
+      required: true
+      default: null
+    - name: recipe
+      type: Any
+      required: true
+      default: null
+    - name: duration_hours
+      type: Any
+      required: true
+      default: null
+  - name: resonance_pc.inspect_prison_production_receipts
+    module: plans.resonance_pc.src.actions.prison_production_receipt_pc_actions
+    function: inspect_prison_production_receipts
+    public: false
+    read_only: false
+    timeout: 240
+    description: 进入生产编辑页，核对指定工位的产物和倒计时并返回总览。
+    parameters:
+    - name: room_name
+      type: Any
+      required: true
+      default: null
+    - name: recipe
+      type: Any
+      required: true
+      default: null
+    - name: duration_hours
+      type: Any
+      required: true
+      default: null
+    - name: slots
+      type: Any
+      required: true
+      default: null
+  - name: resonance_pc.collect_prison_raw
+    module: plans.resonance_pc.src.actions.prison_raw_collection_pc_actions
+    function: collect_prison_raw
+    public: true
+    read_only: false
+    timeout: null
+    description: 从已确认原料车间领取一次可见产物，仓满取消并返回总览。
+    parameters:
+    - name: room_name
+      type: Any
+      required: true
+      default: null
+    - name: navigation
+      type: Any
+      required: true
+      default: null
+  - name: resonance_pc.prison_visit_enter
+    module: plans.resonance_pc.src.actions.prison_visit_pc_actions
+    function: prison_visit_enter
+    public: true
+    read_only: false
+    timeout: null
+    description: 按指定起点确认进入整顿中心总览，处理囚犯释放日报。
+    parameters:
+    - name: start_page
+      type: Any
+      required: false
+      default: main
+    - name: require_base
+      type: Any
+      required: false
+      default: false
+  - name: resonance_pc.prison_visit_exit
+    module: plans.resonance_pc.src.actions.prison_visit_pc_actions
+    function: prison_visit_exit
+    public: true
+    read_only: false
+    timeout: null
+    description: 从总览按入场路径返回并核对起始画面。
+    parameters:
+    - name: start_page
+      type: Any
+      required: true
+      default: null
+    - name: via_city
+      type: Any
+      required: true
+      default: null
+  - name: resonance_pc.prison_visit_inventory
+    module: plans.resonance_pc.src.actions.prison_visit_pc_actions
+    function: prison_visit_inventory
+    public: true
+    read_only: false
+    timeout: null
+    description: 从总览进仓，只读取稳定视口并返回总览。
+    parameters:
+    - name: goods
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.read_visible_prison_products
     module: plans.resonance_pc.src.actions.prison_warehouse_pc_actions
     function: resonance_pc_read_visible_prison_products
@@ -2705,6 +2925,26 @@ exports:
       type: Any
       required: false
       default: null
+  - name: resonance_pc.resume_product_collection
+    module: plans.resonance_pc.src.actions.product_collection_pc_actions
+    function: resonance_pc_resume_product_collection
+    public: true
+    read_only: false
+    timeout: null
+    description: 验证仓满取消记录和当前总览；从上次停止的生产车间续领。
+    parameters:
+    - name: prior
+      type: Any
+      required: true
+      default: null
+    - name: max_search_steps
+      type: Any
+      required: false
+      default: 24
+    - name: settle_sec
+      type: Any
+      required: false
+      default: 0.8
   - name: resonance_pc.product_workflow_prepare
     module: plans.resonance_pc.src.actions.product_workflow_pc_actions
     function: resonance_pc_product_workflow_prepare
@@ -2847,8 +3087,7 @@ exports:
     public: true
     read_only: true
     timeout: null
-    description: Summarize button-based production staffing, save submission and final
-      overview; no game input or headcount recognition.
+    description: 汇总编队结果及重新打开生产页后确认的工位、人数和设施。
     parameters:
     - name: room_name
       type: Any
@@ -3154,6 +3393,76 @@ exports:
       type: Any
       required: false
       default: 0.5
+  - name: resonance_pc.confirm_prison_admission_receipt
+    module: plans.resonance_pc.src.actions.reforming_center_pc_actions
+    function: resonance_pc_confirm_prison_admission_receipt
+    public: true
+    read_only: false
+    timeout: null
+    description: 从已显示的入住证书核对人数并关闭，复读名册和总览；只执行收尾导航。
+    parameters:
+    - name: initial_count
+      type: Any
+      required: true
+      default: null
+    - name: capacity
+      type: Any
+      required: true
+      default: null
+    - name: available_count
+      type: Any
+      required: true
+      default: null
+    - name: expected_admissions
+      type: Any
+      required: true
+      default: null
+    - name: page_timeout_sec
+      type: Any
+      required: false
+      default: 15.0
+    - name: success_timeout_sec
+      type: Any
+      required: false
+      default: 20.0
+    - name: interval_sec
+      type: Any
+      required: false
+      default: 0.5
+  - name: resonance_pc.reforming_order_visit
+    module: plans.resonance_pc.src.actions.reforming_order_pc_actions
+    function: resonance_pc_reforming_order_visit
+    public: true
+    read_only: false
+    timeout: null
+    description: Read or operate the configured prison order cards using screenshots
+      and visually confirmed controls.
+    parameters:
+    - name: mode
+      type: Any
+      required: true
+      default: null
+    - name: options
+      type: Any
+      required: true
+      default: null
+  - name: resonance_pc.resolve_reforming_delivery
+    module: plans.resonance_pc.src.actions.reforming_order_pc_actions
+    function: resonance_pc_resolve_reforming_delivery
+    public: true
+    read_only: false
+    timeout: null
+    description: Resolve one identified interrupted normal order after a player's
+      review, without game input.
+    parameters:
+    - name: record_id
+      type: Any
+      required: true
+      default: null
+    - name: outcome
+      type: Any
+      required: true
+      default: null
   - name: resonance_pc.execute_rubbish_recycling_from_city_panel
     module: plans.resonance_pc.src.actions.rubbish_recycling_pc_actions
     function: resonance_pc_execute_rubbish_recycling_from_city_panel
@@ -3578,9 +3887,20 @@ exports:
   - id: admit_prisoners_pc/admit_prisoners_pc
     title: Admit Prisoners (PC)
     source: tasks/admit_prisoners_pc.yaml
-    description: Fill all available Reforming Center capacity using the safe one-click
-      admission flow.
+    description: 办理现有车厢囚犯入住，根据可用床位一键选人，核对车厢减少与整顿中心增加的人数，再确认办理并复读名册与总览。
     role: user_task
+    domain: 整顿中心
+  - id: admit_prisoners_pc/inspect_prison_admission_pc
+    title: 整顿中心人员巡检
+    source: tasks/admit_prisoners_pc.yaml
+    description: 从普通总览查看在监人数、容量、待办理人数及当前可见候补的姓名和工作特长，返回总览。
+    role: internal
+    domain: 整顿中心
+  - id: admit_prisoners_pc/confirm_prison_admission_receipt_pc
+    title: 从已办理入住的证书核对结果
+    source: tasks/admit_prisoners_pc.yaml
+    description: 输入办理前已读到的人数、床位和预计入住数。从当前证书核对本次实际入住人数，再返回总览核对在监人数。
+    role: internal
     domain: 整顿中心
   - id: affix_refresh_pc/affix_refresh_pc
     title: 刷新词缀
@@ -3737,17 +4057,41 @@ exports:
       possible, and return.
     role: internal
     domain: 商贸运输
+  - id: capture_prisoners_visual_pc/capture_prisoners_visual_pc
+    title: 限额扫荡抓捕囚犯
+    source: tasks/capture_prisoners_visual_pc.yaml
+    description: 从列车主界面进入指定行动汇总关卡，在当前已选难度扫荡并读取抓捕结算，正常结束后返回主界面。
+    role: user_task
+    domain: 整顿中心
+  - id: capture_prisoners_visual_pc/capture_prisoners_at_stage_visual_pc
+    title: 在已打开关卡限额扫荡抓捕
+    source: tasks/capture_prisoners_visual_pc.yaml
+    description: 从指定的行动汇总关卡详情开始，以奖励、捕获结果与返回关卡详情作为本轮的画面依据。
+    role: internal
+    domain: 整顿中心
   - id: collect_and_withdraw_products_pc/collect_and_withdraw_products_pc
     title: 领取成品并取货
     source: tasks/collect_and_withdraw_products_pc.yaml
     description: 从城市建筑界面直接进入整顿中心，按开关领取生产车间成品和取货到列车，确认返回原城市建筑界面后汇总。
     role: user_task
     domain: 整顿中心
+  - id: collect_prison_raw_pc/collect_prison_raw_pc
+    title: 领取指定原料车间产物
+    source: tasks/collect_prison_raw_pc.yaml
+    description: ''
+    role: internal
+    domain: 整顿中心
   - id: collect_product_workshops_pc/collect_product_workshops_pc
     title: 生产车间收菜
     source: tasks/collect_product_workshops_pc.yaml
     description: 从普通整顿中心总览识别1～6号生产车间开放状态，跳过未开放车间，依次领取已开放车间的成品并返回总览；仓满提示取消后停止。
     role: user_task
+    domain: 整顿中心
+  - id: collect_product_workshops_pc/resume_product_collection_pc
+    title: 仓满取消后续领生产车间成品
+    source: tasks/collect_product_workshops_pc.yaml
+    description: 从普通整顿中心总览开始，核对上次仓满取消与返回记录，从当时中止的车间补领一次，再顺序处理未巡检车间。
+    role: internal
     domain: 整顿中心
   - id: consciousness_deep_dive_cleanup_pc/consciousness_deep_dive_cleanup_pc
     title: 识海深潜结算收尾（PC）
@@ -3817,6 +4161,12 @@ exports:
     description: 从站场主界面打开通行证，检查并领取可领取的任务与等级奖励，然后返回主界面。
     role: user_task
     domain: 日常奖励
+  - id: deliver_reforming_normal_orders_pc/deliver_reforming_normal_orders_pc
+    title: 交付黑月普通订单
+    source: tasks/deliver_reforming_normal_orders_pc.yaml
+    description: 从整顿中心总览进入对应订单页面，按当前画面核对订单并返回总览。
+    role: internal
+    domain: 整顿中心
   - id: enter_city_shop_pc/enter_city_shop_pc
     title: 进入城市商店
     source: tasks/enter_city_shop_pc.yaml
@@ -3869,7 +4219,7 @@ exports:
   - id: fill_product_workshop_staff_pc/fill_product_workshop_staff_pc
     title: 生产车间补人
     source: tasks/fill_product_workshop_staff_pc.yaml
-    description: 从总览进入指定车间，编辑、快速编队后识别一键选中就点击并确认保存；入口已显示一键取消则直接退出。全程模板，不识别人数。
+    description: 从总览查看指定车间，保留满岗或在产编制，有空岗时通过快速编队补员；在生产页复核房间、设施、人数及工位后返回。
     role: user_task
     domain: 整顿中心
   - id: game_startup_pc/enter_main
@@ -3884,6 +4234,12 @@ exports:
     description: Close the verified Resonance PC window and process.
     role: lifecycle
     domain: 生命周期
+  - id: inspect_prison_production_receipts_pc/inspect_prison_production_receipts_pc
+    title: 核对生产工位运行回执
+    source: tasks/inspect_prison_production_receipts_pc.yaml
+    description: 从整顿中心总览查看指定工位的产物和剩余时间，两次读数确认倒计时后返回总览。
+    role: internal
+    domain: 整顿中心
   - id: maintain_raw_material_workshops_pc/maintain_raw_material_workshops_pc
     title: 原料车间维护
     source: tasks/maintain_raw_material_workshops_pc.yaml
@@ -3894,6 +4250,24 @@ exports:
     title: 原料车间维护（PC）
     source: tasks/maintain_raw_material_workshop_pc.yaml
     description: 从普通总览进入指定原料车间，预存最多、有限循环补工作、开始生产后有限循环补替补，最终状态确认后返回普通总览；不终止、不加速、不改配方、不领取、不建设。
+    role: internal
+    domain: 整顿中心
+  - id: maintain_reforming_procurement_pc/maintain_reforming_procurement_pc
+    title: 原料采购订单
+    source: tasks/maintain_reforming_procurement_pc.yaml
+    description: 从整顿中心总览进入对应订单页面，按当前画面核对订单并返回总览。
+    role: internal
+    domain: 整顿中心
+  - id: maintain_reforming_weekly_orders_pc/maintain_reforming_weekly_orders_pc
+    title: 黑月每周订单
+    source: tasks/maintain_reforming_weekly_orders_pc.yaml
+    description: 从整顿中心总览进入对应订单页面，按当前画面核对订单并返回总览。
+    role: internal
+    domain: 整顿中心
+  - id: manage_prison_facility_pc/manage_prison_facility_pc
+    title: 设施巡检与建设
+    source: tasks/manage_prison_facility_pc.yaml
+    description: ''
     role: internal
     domain: 整顿中心
   - id: open_from_station_main_pc/open_from_station_main_pc
@@ -3928,6 +4302,30 @@ exports:
       start city.
     role: user_tool
     domain: 商贸运输
+  - id: prison_visit_pc/prison_visit_enter_pc
+    title: 进入监狱经营总览
+    source: tasks/prison_visit_pc.yaml
+    description: ''
+    role: internal
+    domain: 整顿中心
+  - id: prison_visit_pc/prison_visit_exit_pc
+    title: 从监狱总览返回起始页
+    source: tasks/prison_visit_pc.yaml
+    description: ''
+    role: internal
+    domain: 整顿中心
+  - id: prison_visit_pc/prison_visit_inventory_pc
+    title: 从监狱总览盘点可见成品
+    source: tasks/prison_visit_pc.yaml
+    description: ''
+    role: internal
+    domain: 整顿中心
+  - id: read_reforming_normal_orders_pc/read_reforming_normal_orders_pc
+    title: 读取黑月普通订单
+    source: tasks/read_reforming_normal_orders_pc.yaml
+    description: 从整顿中心总览进入对应订单页面，按当前画面核对订单并返回总览。
+    role: internal
+    domain: 整顿中心
   - id: read_train_carriage_counts_pc/read_train_carriage_counts_pc
     title: 盘点列车车厢
     source: tasks/read_train_carriage_counts_pc.yaml
@@ -3947,6 +4345,12 @@ exports:
       为 city_main。
     role: internal
     domain: 商贸运输
+  - id: resolve_reforming_order_delivery_pc/resolve_reforming_order_delivery_pc
+    title: 核对中断的普通订单交付
+    source: tasks/resolve_reforming_order_delivery_pc.yaml
+    description: 根据玩家查实的结果核销指定待确认记录并结束中断轮次。此操作只更新本地记录，下一次巡检使用新额度。
+    role: user_tool
+    domain: 整顿中心
   - id: rubbish_recycling_pc/rubbish_recycling_pc
     title: Rubbish Recycling (PC)
     source: tasks/rubbish_recycling_pc.yaml
@@ -3954,6 +4358,18 @@ exports:
       to that panel.
     role: internal
     domain: 商贸运输
+  - id: run_prison_management_pc/run_prison_management_pc
+    title: 整顿中心经营
+    source: tasks/run_prison_management_pc.yaml
+    description: 按日常经营目标或有序自定义环节执行，每项核对业务回执并返回起点。兼容旧调用同时省略两项配置时的入住、收成品和盘点顺序。
+    role: orchestration
+    domain: 整顿中心
+  - id: schedule_prison_product_pc/schedule_prison_product_pc
+    title: 成品车间指定配方排产
+    source: tasks/schedule_prison_product_pc.yaml
+    description: 从整顿中心总览进入指定车间，给一个有人员的空闲工位安排指定配方和小时档，核对库存、电力和运行结果后返回总览。
+    role: internal
+    domain: 整顿中心
   - id: sparkling_water_pc/sparkling_water_pc
     title: Sparkling Water (PC)
     source: tasks/sparkling_water_pc.yaml
@@ -3995,4 +4411,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-01T13:58:15Z'
+  generated_at: '2026-12-01T17:15:15Z'

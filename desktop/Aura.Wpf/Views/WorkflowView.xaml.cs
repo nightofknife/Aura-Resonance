@@ -67,7 +67,7 @@ public partial class WorkflowView : UserControl
     private static readonly Dictionary<string, string> Titles = new()
     {
         ["startup"] = "进入主界面", ["trade"] = "货运", ["battle"] = "自动战斗",
-        ["rewards"] = "奖励领取", ["close"] = "关闭游戏"
+        ["rewards"] = "奖励领取", ["prison_management"] = "整顿中心经营", ["close"] = "关闭游戏"
     };
 
     internal Func<Func<bool>?>? CaptureStartNavigation { get; set; }
@@ -89,6 +89,7 @@ public partial class WorkflowView : UserControl
         editors["trade"] = freight;
         editors["battle"] = battle;
         editors["rewards"] = BuildRewards();
+        editors["prison_management"] = BuildPrisonManagement();
         editors["close"] = BuildClose();
         foreach (var editor in editors.Values)
         {
@@ -215,10 +216,11 @@ public partial class WorkflowView : UserControl
         order.Clear();
         order.AddRange(savedOrder.Where(Titles.ContainsKey).Distinct());
         foreach (var key in Titles.Keys.Where(k => !order.Contains(k)))
-            order.Insert(key == "rewards" && order.Contains("close") ? order.IndexOf("close") : order.Count, key);
+            order.Insert((key is "rewards" or "prison_management") && order.Contains("close") ? order.IndexOf("close") : order.Count, key);
         if (!selectionRequested) selected = order[0];
         var enabled = config.ContainsKey("enabled") ? Keys(config["enabled"]).ToHashSet() :
-            Titles.Keys.Where(k => k != "rewards").ToHashSet();
+            new[] { "startup", "trade", "battle", "close" }.ToHashSet();
+        ApplyPrisonWorkflow(config);
         savedTaskOrder = order.ToArray();
         savedEnabledSteps = order.Where(enabled.Contains).ToHashSet();
         applyingWorkflowConfig = true;
@@ -477,6 +479,7 @@ public partial class WorkflowView : UserControl
                     await battle.SaveAsync();
                     break;
                 case "rewards": await SaveRewards(Rewards()); break;
+                case "prison_management": await SavePrisonWorkflow(CollectPrisonDrafts()); break;
                 default:
                     var patch = task == "startup" ? Startup() : CloseGame();
                     patch.Remove("round_interval_sec");
@@ -614,6 +617,7 @@ public partial class WorkflowView : UserControl
             var steps = new JsonArray();
             JsonObject? trade = null;
             JsonObject? battleInputs = null;
+            JsonObject? prison = null;
             foreach (var key in keys)
             {
                 validationTask = key;
@@ -640,6 +644,10 @@ public partial class WorkflowView : UserControl
                         }
                         break;
                     case "close": inputs = CloseGame(); break;
+                    case "prison_management":
+                        prison = CollectPrisonDrafts();
+                        inputs = PrisonWorkflowInputs(prison);
+                        break;
                     default:
                         inputs = Rewards();
                         if (!inputs.Any(x => Flag(x.Value)))
@@ -653,6 +661,7 @@ public partial class WorkflowView : UserControl
             validation = "保存设置";
             if (trade != null) await freight.SaveAsync();
             if (keys.Contains("battle")) await battle.SaveAsync();
+            if (prison != null) await SavePrisonWorkflow(prison);
             await PersistWorkflowOrder();
             if (hostBusy || workflowActive || shuttingDown || session.IsShuttingDown) return;
             orderSaveError = "";
@@ -765,6 +774,10 @@ public partial class WorkflowView : UserControl
         RefreshOverview(canEdit, steps.Length);
         autoLaunch.IsEnabled = forceClose.IsEnabled = canEdit;
         foreach (var option in rewardOptions) option.Check.IsEnabled = canEdit;
+        foreach (var toggle in prisonGoals.Values) toggle.IsEnabled = canEdit;
+        prisonStock.IsEnabled = canEdit;
+        prisonMode.IsEnabled = prisonStages.IsEnabled = canEdit;
+        prisonLimit.IsReadOnly = !canEdit;
         windowTimeout.IsReadOnly = settleRounds.IsReadOnly = gracefulTimeout.IsReadOnly = !canEdit;
         freight.SetEditingEnabled(canEdit);
         battle.SetEditingEnabled(canEdit);
@@ -808,13 +821,15 @@ public partial class WorkflowView : UserControl
         steps.Length == 0 ? "请至少启用一个步骤。" :
         steps.Contains("trade") && freight.IsSaving ? "正在保存货运参数。" :
         steps.Contains("trade") && freightError.Length > 0 ? $"货运参数需修正：{freightError}" :
-        steps.Contains("rewards") && !Rewards().Any(x => Flag(x.Value)) ? "请选择至少一种奖励。" : "";
+        steps.Contains("rewards") && !Rewards().Any(x => Flag(x.Value)) ? "请选择至少一种奖励。" :
+        steps.Contains("prison_management") ? PrisonValidationError() : "";
 
     private bool ParametersDirty(string task) => task switch
     {
         "trade" => freight.HasUnsavedChanges,
         "battle" => battle.HasUnsavedChanges,
         "rewards" => !JsonNode.DeepEquals(savedRewards, Rewards()),
+        "prison_management" => PrisonDirty(),
         "startup" => autoLaunch.IsChecked != Flag(game["launch_if_not_running"], true) ||
             DifferentNumber(windowTimeout, game["window_timeout_sec"], 90) ||
             DifferentNumber(settleRounds, game["max_settle_rounds"], 300),

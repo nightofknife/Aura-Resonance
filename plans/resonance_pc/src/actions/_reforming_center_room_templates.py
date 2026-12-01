@@ -119,7 +119,21 @@ def entry_button(image, room_spec, button_spec):
     return None
 
 
+def numbered_production_destination(image, room):
+    if room in ("1号生产车间", "2号生产车间"):
+        from . import _product_collection_ui as collection
+        if collection.physical(image, room):
+            return True
+        other = "2号生产车间" if room == "1号生产车间" else "1号生产车间"
+        if collection.physical(image, other):
+            return False
+    return None
+
+
 def destination_confirmed(image, spec):
+    production = numbered_production_destination(image, spec.get("room_key"))
+    if production is not None:
+        return production
     if spec.get("room_key") in {"植物纤维原料车间", "动物纤维原料车间", "缝纫工具原料车间", "人造纤维原料车间"}:
         # Lazy import avoids a module cycle. A running work page deliberately
         # lacks the choose-prisoners marker required by the old idle-only rule.

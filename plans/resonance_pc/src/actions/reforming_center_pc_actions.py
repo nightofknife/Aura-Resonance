@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
+from . import _prison_admission_ui as admission_ui
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
 
 class ReformingCenterNavigationError(RuntimeError):
@@ -28,18 +29,16 @@ class ReformingCenterNavigationError(RuntimeError):
 _MAIN_MARKER_REGION = (1000, 420, 280, 120)
 _PROFILE_MENU_REGION = (500, 540, 200, 180)
 _REFORMING_CENTER_OVERVIEW_REGION = (540, 70, 740, 650)
-_OVERVIEW_PRISONER_COUNT_REGION = (780, 0, 250, 80)
-_OVERVIEW_PRISONER_ENTRY_POINT = (850, 40)
+_OVERVIEW_PRISONER_COUNT_REGION = (900, 12, 99, 52)
 _PAGE_TITLE_REGION = (0, 0, 520, 100)
 _ROSTER_ADMISSION_BUTTON_REGION = (1000, 630, 280, 90)
-_ROSTER_PRISONER_COUNT_REGION = (0, 650, 320, 70)
-_ADMISSION_AVAILABLE_COUNT_REGION = (0, 650, 300, 70)
-_ADMISSION_CENTER_COUNT_REGION = (290, 650, 350, 70)
+_ROSTER_PRISONER_COUNT_REGION = (0, 650, 280, 70)
+_ADMISSION_AVAILABLE_COUNT_REGION = admission_ui.CARRIED
+_ADMISSION_CENTER_COUNT_REGION = admission_ui.RESIDENT
 _ONE_CLICK_SELECT_REGION = (820, 650, 240, 70)
 _CONFIRM_ADMISSION_REGION = (1030, 650, 250, 70)
 _ADMISSION_SUCCESS_REGION = (250, 0, 790, 200)
 _ADMISSION_SUCCESS_DISMISS_POINT = (100, 360)
-_BACK_POINT = (82, 37)
 _PLAN_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_ROOM_LAYOUT_PATH = "data/meta/reforming_center_rooms_pc.json"
 _DEFAULT_ROOM_SEARCH_REGION = (40, 90, 1040, 500)
@@ -120,7 +119,7 @@ def _find_marker(items: Iterable[Dict[str, Any]], markers: Sequence[str]) -> Opt
     for item in items:
         normalized = str(item.get("normalized") or "")
         for marker_normalized, marker in normalized_markers:
-            if marker_normalized and (marker_normalized in normalized or normalized in marker_normalized):
+            if marker_normalized and normalized == marker_normalized and item.get("confidence", 0) >= .88:
                 hit = dict(item)
                 hit["marker"] = marker
                 return hit
@@ -135,11 +134,26 @@ def _wait_for_marker(
     region: Sequence[int],
     timeout_sec: float,
     interval_sec: float,
+    expected_page: str = "",
+    expected_selection: Optional[tuple] = None,
 ) -> Optional[Dict[str, Any]]:
     deadline = time.monotonic() + max(float(timeout_sec), 0.0)
     while True:
-        items = _capture_text_items(app, ocr, region)
-        hit = _find_marker(items, markers)
+        if len(markers) == 1 and markers[0] in admission_ui.LABELS:
+            frame = admission_ui.capture(app)
+            hit = admission_ui.marker(frame, ocr, markers[0], region)
+            if hit and expected_page and not admission_ui.marker(frame, ocr, expected_page, admission_ui.TITLE):
+                hit = None
+            if hit and expected_selection and not admission_ui.selected(frame, ocr, *expected_selection):
+                hit = None
+        elif tuple(markers) == _PROFILE_MENU_TARGETS:
+            hit = admission_ui.profile_entry(admission_ui.capture(app))
+            if hit is not None:
+                hit.update(text="整顿中心", marker="整顿中心", source="template")
+            else:
+                hit = _find_marker(_capture_text_items(app, ocr, region), markers)
+        else:
+            hit = _find_marker(_capture_text_items(app, ocr, region), markers)
         if hit is not None:
             return hit
         if time.monotonic() >= deadline:
@@ -157,6 +171,8 @@ def _click_waited_marker(
     interval_sec: float,
     error_code: str,
     error_message: str,
+    expected_page: str,
+    expected_selection: Optional[tuple] = None,
 ) -> Dict[str, Any]:
     hit = _wait_for_marker(
         app,
@@ -165,6 +181,8 @@ def _click_waited_marker(
         region=region,
         timeout_sec=timeout_sec,
         interval_sec=interval_sec,
+        expected_page=expected_page,
+        expected_selection=expected_selection,
     )
     if hit is None:
         _raise_error(
@@ -178,24 +196,24 @@ def _click_waited_marker(
 
 
 def _extract_fraction(items: Sequence[Dict[str, Any]]) -> Optional[Tuple[int, int]]:
-    pattern = re.compile(r"(\d+)\s*/\s*(\d+)")
-    for item in items:
-        match = pattern.search(str(item.get("text") or ""))
-        if match:
-            return int(match.group(1)), int(match.group(2))
+    rows = [item for item in items if item.get("confidence", 0) >= .85
+            and re.search(r"[\d/＋+−－-]", str(item["text"]))]
+    if not rows or max(item["center"][1] for item in rows) - min(item["center"][1] for item in rows) > 12:
+        return None
+    joined = "".join(str(item["text"]) for item in sorted(rows, key=lambda item: item["center"][0]))
+    match = re.fullmatch(r"[^\d/＋+−－-]*(\d+)\s*/\s*(\d+)\s*", joined)
+    if not match:
+        return None
+    current, maximum = map(int, match.groups())
+    return (current, maximum) if current <= maximum else None
 
-    ordered = sorted(
-        items,
-        key=lambda item: (
-            int((item.get("center") or [0, 0])[1]),
-            int((item.get("center") or [0, 0])[0]),
-        ),
-    )
-    joined = "".join(str(item.get("text") or "") for item in ordered)
-    match = pattern.search(joined)
-    if match:
-        return int(match.group(1)), int(match.group(2))
-    return None
+
+def _back_from_prisoner_page(app, ocr, page):
+    frame = admission_ui.capture(app)
+    hit = admission_ui.back(frame)
+    if not hit or not admission_ui.marker(frame, ocr, page, admission_ui.TITLE):
+        _raise_error("prisoner_page_back_not_confirmed", "返回前未确认页面和返回控件。", {"page": page})
+    app.click(x=hit["center"][0], y=hit["center"][1])
 
 
 def _read_fraction(
@@ -250,7 +268,17 @@ def _wait_for_success_count(
     deadline = time.monotonic() + max(float(timeout_sec), 0.0)
     last_texts: List[str] = []
     while True:
-        items = _capture_text_items(app, ocr, _ADMISSION_SUCCESS_REGION)
+        frame = admission_ui.capture(app)
+        count = admission_ui.certificate_count(frame, ocr)
+        if count is not None:
+            return {"found":True, "admitted_count":count, "source":"certificate_header",
+                    "recognized_texts":[str(count)]}
+        banner = admission_ui.marker(frame, ocr, admission_ui.WRONG_STATION, (245, 260, 790, 178))
+        if banner is not None:
+            return {"found": False, "reason": "admission_requires_yunxiuqiao",
+                    "game_message": admission_ui.WRONG_STATION, "admitted_count": 0}
+        items = [{"text": s, "center": [x,y]} for s,x,y,_ in admission_ui.items(
+            frame, ocr, _ADMISSION_SUCCESS_REGION)]
         last_texts = [str(item.get("text") or "") for item in items]
         admitted_count = _extract_success_count(items)
         if admitted_count is not None:
@@ -269,9 +297,17 @@ def _wait_for_success_count(
 
 
 def _detect_overview_once(app: Any, ocr: Any) -> Dict[str, Any]:
+    frame = admission_ui.capture(app)
+    if admission_ui.report_visible(frame):
+        return {"found": False, "page": "daily_report", "primary": None, "secondary": None,
+                "recognized_texts": []}
+    if admission_ui.overview(frame):
+        return {"found": True, "primary": {"marker": "事项一览", "source": "template"},
+                "secondary": {"marker": "囚犯人数", "source": "template"}, "recognized_texts": []}
     items = _capture_text_items(app, ocr, _REFORMING_CENTER_OVERVIEW_REGION)
     primary = _find_marker(items, _OVERVIEW_PRIMARY_MARKERS)
-    secondary = _find_marker(items, _OVERVIEW_SECONDARY_MARKERS)
+    secondary = next((item for item in items if item["confidence"] >= .88 and any(
+        marker in item["normalized"] for marker in _OVERVIEW_SECONDARY_MARKERS)), None)
     return {
         "found": primary is not None and secondary is not None,
         "primary": primary,
@@ -286,6 +322,7 @@ def _wait_for_overview(
     *,
     timeout_sec: float,
     interval_sec: float,
+    dismiss_report: bool = False,
 ) -> Dict[str, Any]:
     deadline = time.monotonic() + max(float(timeout_sec), 0.0)
     last_result: Dict[str, Any] = {
@@ -294,10 +331,17 @@ def _wait_for_overview(
         "secondary": None,
         "recognized_texts": [],
     }
+    report_frames = 0
+    report_closed = False
     while True:
         last_result = _detect_overview_once(app, ocr)
         if last_result["found"]:
             return last_result
+        report_frames = report_frames + 1 if last_result.get("page") == "daily_report" else 0
+        if dismiss_report and report_frames >= 2 and not report_closed:
+            # The native report uses a full-screen close background.
+            app.click(x=100, y=360)
+            report_closed = True
         if time.monotonic() >= deadline:
             return last_result
         time.sleep(max(float(interval_sec), 0.05))
@@ -328,6 +372,11 @@ def resonance_pc_enter_reforming_center(
         _raise_error("missing_service", "app/ocr services are required")
 
     initial_overview = _detect_overview_once(app, ocr)
+    if initial_overview.get("page") == "daily_report":
+        initial_overview = _wait_for_overview(app, ocr, timeout_sec=entry_timeout_sec,
+                                              interval_sec=interval_sec, dismiss_report=True)
+        if not initial_overview["found"]:
+            _raise_error("daily_report_close_unconfirmed", "关闭整顿中心日报后未确认总览。")
     if initial_overview["found"]:
         return {
             "success": True,
@@ -386,6 +435,7 @@ def resonance_pc_enter_reforming_center(
         ocr,
         timeout_sec=entry_timeout_sec,
         interval_sec=interval_sec,
+        dismiss_report=True,
     )
     if not overview["found"]:
         _raise_error(
@@ -457,7 +507,11 @@ def resonance_pc_admit_all_available_prisoners(
             "admitted_count": 0,
         }
 
-    app.click(x=_OVERVIEW_PRISONER_ENTRY_POINT[0], y=_OVERVIEW_PRISONER_ENTRY_POINT[1])
+    counter = admission_ui.roster_entry(admission_ui.capture(app))
+    if counter is None:
+        _raise_error("prisoner_counter_not_confirmed", "未确认整顿中心的囚犯人数入口。")
+    entry_x, entry_y = counter["center"]
+    app.click(x=entry_x, y=entry_y)
     roster_hit = _wait_for_marker(
         app,
         ocr,
@@ -482,6 +536,7 @@ def resonance_pc_admit_all_available_prisoners(
         interval_sec=interval_sec,
         error_code="admission_button_not_found",
         error_message="failed to locate 办理囚犯入住 on the prisoner roster",
+        expected_page="囚犯名册",
     )
     admission_hit = _wait_for_marker(
         app,
@@ -522,7 +577,7 @@ def resonance_pc_admit_all_available_prisoners(
         max(int(available["current"]), 0),
     )
     if expected_admissions <= 0:
-        app.click(x=_BACK_POINT[0], y=_BACK_POINT[1])
+        _back_from_prisoner_page(app, ocr, "办理入住")
         if _wait_for_marker(
             app,
             ocr,
@@ -532,7 +587,7 @@ def resonance_pc_admit_all_available_prisoners(
             interval_sec=interval_sec,
         ) is None:
             _raise_error("prisoner_roster_not_ready", "failed to return to 囚犯名册")
-        app.click(x=_BACK_POINT[0], y=_BACK_POINT[1])
+        _back_from_prisoner_page(app, ocr, "囚犯名册")
         final_overview = _wait_for_overview(
             app,
             ocr,
@@ -561,6 +616,7 @@ def resonance_pc_admit_all_available_prisoners(
         interval_sec=interval_sec,
         error_code="select_all_button_not_found",
         error_message="failed to locate the safe 一键全选 admission button",
+        expected_page="办理入住",
     )
     time.sleep(max(float(after_click_sec), 0.0))
     confirm = _click_waited_marker(
@@ -572,14 +628,67 @@ def resonance_pc_admit_all_available_prisoners(
         interval_sec=interval_sec,
         error_code="confirm_admission_button_not_found",
         error_message="failed to locate 确认办理 after selecting prisoners",
+        expected_page="办理入住",
+        expected_selection=(int(available["current"]), int(available["capacity"]), initial_count,
+                            capacity, expected_admissions),
     )
 
+    result = resonance_pc_confirm_prison_admission_receipt(
+        initial_count, capacity, int(available["current"]), expected_admissions,
+        page_timeout_sec=page_timeout_sec, success_timeout_sec=success_timeout_sec,
+        interval_sec=interval_sec, app=app, ocr=ocr)
+    result.update(entry_click={"x":entry_x, "y":entry_y}, admission_button=admission_button,
+                  select_all=select_all, confirm=confirm)
+    return result
+
+
+def _wait_resident_count(app, ocr, region, expected, capacity, label, timeout_sec, interval_sec):
+    deadline = time.monotonic() + max(float(timeout_sec), 0.)
+    last = None
+    while True:
+        rows = _capture_text_items(app, ocr, region)
+        last = _extract_fraction(rows)
+        if last == (expected, capacity):
+            return {"current":expected, "capacity":capacity, "region":list(region),
+                    "recognized_texts":[item["text"] for item in rows]}
+        if time.monotonic() >= deadline:
+            _raise_error("admission_result_count_mismatch", "入住后人数与证书及原容量未能核对。",
+                         {"readout":label, "expected":[expected,capacity], "observed":last})
+        time.sleep(max(float(interval_sec), .05))
+
+
+@action_info(name="resonance_pc.confirm_prison_admission_receipt", public=True, read_only=False,
+             description="从已显示的入住证书核对人数并关闭，复读名册和总览；只执行收尾导航。")
+@requires_services(app="plans/aura_base/app", ocr="plans/aura_base/ocr")
+def resonance_pc_confirm_prison_admission_receipt(initial_count: int, capacity: int, available_count: int,
+                                                 expected_admissions: int, page_timeout_sec: float = 15.,
+                                                 success_timeout_sec: float = 20., interval_sec: float = .5,
+                                                 app: Any = None, ocr: Any = None) -> Dict[str, Any]:
+    counts = (initial_count, capacity, available_count, expected_admissions)
+    if not all(type(n) is int and n >= 0 for n in counts) or not (
+            expected_admissions > 0 and initial_count + expected_admissions <= capacity
+            and expected_admissions <= available_count):
+        _raise_error("invalid_admission_receipt_baseline", "入住收尾需要办理前人数、容量及本次预期人数。")
     success = _wait_for_success_count(
         app,
         ocr,
         timeout_sec=success_timeout_sec,
         interval_sec=interval_sec,
     )
+    if success.get("reason") == "admission_requires_yunxiuqiao":
+        frame = admission_ui.capture(app)
+        final_count = None
+        page_state = "unknown"
+        if admission_ui.marker(frame, ocr, "办理入住", admission_ui.TITLE):
+            page_state = "prisoner_admission"
+            visible = admission_ui.projection(admission_ui.items(frame, ocr, admission_ui.RESIDENT), "+")
+            if visible and visible[2] == capacity:
+                final_count = visible[0]
+        return {"success": False, "status": "blocked", "reason": success["reason"],
+                "game_message": success["game_message"], "page_state": page_state,
+                "initial_count": initial_count, "final_count": final_count, "capacity": capacity,
+                "available_count": available_count, "expected_admissions": expected_admissions,
+                "admitted_count": 0}
     if not success["found"]:
         _raise_error(
             "admission_success_not_confirmed",
@@ -591,6 +700,9 @@ def resonance_pc_admit_all_available_prisoners(
         )
 
     admitted_count = int(success["admitted_count"])
+    if admitted_count != expected_admissions:
+        _raise_error("unexpected_admission_count", "入住证书人数与本次办理人数不符，保留证书页面。",
+                     {"expected_admissions": expected_admissions, "admitted_count": admitted_count})
     app.click(x=_ADMISSION_SUCCESS_DISMISS_POINT[0], y=_ADMISSION_SUCCESS_DISMISS_POINT[1])
     if _wait_for_marker(
         app,
@@ -605,13 +717,9 @@ def resonance_pc_admit_all_available_prisoners(
             "dismissed the success document but 囚犯名册 was not confirmed",
         )
 
-    roster_count = _read_fraction(
-        app,
-        ocr,
-        region=_ROSTER_PRISONER_COUNT_REGION,
-        label="post-admission roster prisoner count",
-    )
-    app.click(x=_BACK_POINT[0], y=_BACK_POINT[1])
+    roster_count = _wait_resident_count(app, ocr, _ROSTER_PRISONER_COUNT_REGION, initial_count+admitted_count,
+                                        capacity, "post-admission roster", page_timeout_sec, interval_sec)
+    _back_from_prisoner_page(app, ocr, "囚犯名册")
     final_overview = _wait_for_overview(
         app,
         ocr,
@@ -624,51 +732,14 @@ def resonance_pc_admit_all_available_prisoners(
             "clicked roster back but the Reforming Center overview was not confirmed",
         )
 
-    final = _read_fraction(
-        app,
-        ocr,
-        region=_OVERVIEW_PRISONER_COUNT_REGION,
-        label="final overview prisoner count",
-    )
+    final = _wait_resident_count(app, ocr, _OVERVIEW_PRISONER_COUNT_REGION, initial_count+admitted_count,
+                                 capacity, "post-admission overview", page_timeout_sec, interval_sec)
     final_count = int(final["current"])
-    expected_final_count = initial_count + admitted_count
-    validation_detail = {
-        "initial_count": initial_count,
-        "capacity": capacity,
-        "available_count": int(available["current"]),
-        "expected_admissions": expected_admissions,
-        "admitted_count": admitted_count,
-        "expected_final_count": expected_final_count,
-        "roster_count": roster_count,
-        "final_overview_count": final,
-    }
-    if admitted_count != expected_admissions:
-        _raise_error(
-            "unexpected_admission_count",
-            "the game admitted a different number of prisoners than expected",
-            validation_detail,
-        )
-    if final_count != expected_final_count:
-        _raise_error(
-            "admission_result_count_mismatch",
-            "the final overview prisoner count did not match the success document",
-            validation_detail,
-        )
-    roster_count_matches = int(roster_count["current"]) == expected_final_count
-    if not roster_count_matches:
-        logger.warning(
-            "[ReformingCenterAdmission] roster count OCR disagreed with the confirmed overview: "
-            "roster=%s overview=%s expected=%s",
-            roster_count,
-            final,
-            expected_final_count,
-        )
-
     logger.info(
         "[ReformingCenterAdmission] initial=%s capacity=%s available=%s admitted=%s final=%s",
         initial_count,
         capacity,
-        int(available["current"]),
+        available_count,
         admitted_count,
         final_count,
     )
@@ -676,22 +747,17 @@ def resonance_pc_admit_all_available_prisoners(
         "success": True,
         "status": "admitted",
         "page_state": "reforming_center_overview",
+        "page_after": "reforming_center_overview",
+        "returned_to_overview": True,
         "initial_count": initial_count,
         "final_count": final_count,
         "capacity": capacity,
-        "available_count": int(available["current"]),
+        "available_count": available_count,
         "expected_admissions": expected_admissions,
         "admitted_count": admitted_count,
         "roster_count": roster_count,
-        "roster_count_matches": roster_count_matches,
+        "roster_count_matches": True,
         "final_overview_count": final,
-        "entry_click": {
-            "x": _OVERVIEW_PRISONER_ENTRY_POINT[0],
-            "y": _OVERVIEW_PRISONER_ENTRY_POINT[1],
-        },
-        "admission_button": admission_button,
-        "select_all": select_all,
-        "confirm": confirm,
         "success_document": success,
     }
 

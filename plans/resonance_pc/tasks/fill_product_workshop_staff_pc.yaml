@@ -3,7 +3,7 @@ fill_product_workshop_staff_pc:
     role: user_task
     domain: 整顿中心
     title: 生产车间补人
-    description: 从总览进入指定车间，编辑、快速编队后识别一键选中就点击并确认保存；入口已显示一键取消则直接退出。全程模板，不识别人数。
+    description: 从总览查看指定车间，保留满岗或在产编制，有空岗时通过快速编队补员；在生产页复核房间、设施、人数及工位后返回。
     entry_point: true
     concurrency: exclusive
     inputs:
@@ -84,6 +84,12 @@ fill_product_workshop_staff_pc:
     room_name: "{{ nodes.finish.output.room_name }}"
     selection_action: "{{ nodes.finish.output.selection_action }}"
     save_verified: "{{ nodes.finish.output.save_verified }}"
+    assigned_count: "{{ nodes.finish.output.assigned_count }}"
+    assigned_positions: "{{ nodes.finish.output.assigned_positions }}"
+    unlocked_count: "{{ nodes.finish.output.unlocked_count }}"
+    facility: "{{ nodes.finish.output.facility }}"
+    protected_positions: "{{ nodes.finish.output.protected_positions }}"
+    workstations: "{{ nodes.finish.output.workstations }}"
     applied: "{{ nodes.finish.output.applied }}"
     returned_to_overview: "{{ nodes.finish.output.returned_to_overview }}"
     page_after: "{{ nodes.finish.output.page_after }}"

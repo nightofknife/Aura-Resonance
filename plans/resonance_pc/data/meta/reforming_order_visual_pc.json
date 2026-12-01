@@ -1,0 +1,741 @@
+{
+  "source_note": "Static control crops from the PC client prefab reconstructed at 1280x720. No player screenshot or live-state evidence. Recipes validate identities only; amounts owned always come from the visible page.",
+  "controls": {
+    "normal_header": {
+      "image": "templates/workshop/orders/normal_header.png",
+      "search_region": [
+        586,
+        90,
+        110,
+        83
+      ],
+      "origin": [
+        610,
+        106
+      ],
+      "source": "order_denim_60"
+    },
+    "normal_need": {
+      "image": "templates/workshop/orders/normal_need.png",
+      "search_region": [
+        589,
+        191,
+        158,
+        60
+      ],
+      "origin": [
+        613,
+        207
+      ],
+      "source": "order_denim_60"
+    },
+    "normal_reward": {
+      "image": "templates/workshop/orders/normal_reward.png",
+      "search_region": [
+        587,
+        457,
+        155,
+        60
+      ],
+      "origin": [
+        611,
+        473
+      ],
+      "source": "order_denim_60"
+    },
+    "deliver": {
+      "image": "templates/workshop/orders/deliver.png",
+      "search_region": [
+        885,
+        453,
+        165,
+        213
+      ],
+      "origin": [
+        920,
+        606
+      ],
+      "source": "order_denim_60"
+    },
+    "insufficient": {
+      "image": "templates/workshop/orders/insufficient.png",
+      "search_region": [
+        885,
+        453,
+        165,
+        213
+      ],
+      "origin": [
+        922,
+        608
+      ],
+      "source": "order_denim_59"
+    },
+    "cooldown": {
+      "image": "templates/workshop/orders/cooldown.png",
+      "search_region": [
+        750,
+        370,
+        159,
+        64
+      ],
+      "origin": [
+        774,
+        386
+      ],
+      "source": "normal_cooldown"
+    },
+    "weekly_header": {
+      "image": "templates/workshop/orders/weekly_header.png",
+      "search_region": [
+        530,
+        80,
+        102,
+        84
+      ],
+      "origin": [
+        554,
+        96
+      ],
+      "source": "weekly_ready"
+    },
+    "weekly_reward": {
+      "image": "templates/workshop/orders/weekly_reward.png",
+      "search_region": [
+        555,
+        568,
+        167,
+        55
+      ],
+      "origin": [
+        579,
+        584
+      ],
+      "source": "weekly_ready"
+    },
+    "accept": {
+      "image": "templates/workshop/orders/accept.png",
+      "search_region": [
+        898,
+        460,
+        146,
+        71
+      ],
+      "origin": [
+        922,
+        476
+      ],
+      "source": "weekly_new"
+    },
+    "weekly_lock": {
+      "image": "templates/workshop/orders/weekly_lock.png",
+      "search_region": [
+        897,
+        375,
+        236,
+        62
+      ],
+      "origin": [
+        921,
+        391
+      ],
+      "source": "entry",
+      "variants": [
+        {
+          "image": "templates/workshop/orders/weekly_lock_live.png",
+          "search_region": [
+            897,
+            377,
+            238,
+            65
+          ],
+          "origin": [
+            918,
+            391
+          ],
+          "source": "live_20261202/13-order-station"
+        }
+      ]
+    },
+    "weekly_entry": {
+      "image": "templates/workshop/orders/weekly_entry.png",
+      "search_region": [
+        722,
+        369,
+        91,
+        71
+      ],
+      "origin": [
+        746,
+        385
+      ],
+      "source": "entry"
+    },
+    "popup_min": {
+      "image": "templates/workshop/orders/popup_min.png",
+      "search_region": [
+        341,
+        349,
+        93,
+        62
+      ],
+      "origin": [
+        365,
+        365
+      ],
+      "source": "weekly_popup"
+    },
+    "popup_ok": {
+      "image": "templates/workshop/orders/popup_ok.png",
+      "search_region": [
+        882,
+        498,
+        153,
+        75
+      ],
+      "origin": [
+        906,
+        514
+      ],
+      "source": "weekly_popup"
+    },
+    "popup_cancel": {
+      "image": "templates/workshop/orders/popup_cancel.png",
+      "search_region": [
+        247,
+        498,
+        154,
+        75
+      ],
+      "origin": [
+        271,
+        514
+      ],
+      "source": "weekly_popup"
+    },
+    "procure_rarity": {
+      "image": "templates/workshop/orders/procure_rarity.png",
+      "search_region": [
+        535,
+        118,
+        735,
+        74
+      ],
+      "origin": [
+        643,
+        146
+      ],
+      "source": "procure_new"
+    },
+    "procure_new": {
+      "image": "templates/workshop/orders/procure_new.png",
+      "search_region": [
+        540,
+        409,
+        735,
+        68
+      ],
+      "origin": [
+        621,
+        431
+      ],
+      "source": "procure_new",
+      "variants": [
+        {
+          "image": "templates/workshop/orders/procure_new_live.png",
+          "search_region": [
+            540,
+            409,
+            735,
+            68
+          ],
+          "origin": [
+            622,
+            434
+          ],
+          "source": "live_20261202/25-procurement"
+        }
+      ]
+    },
+    "procure_ready": {
+      "image": "templates/workshop/orders/procure_ready.png",
+      "search_region": [
+        540,
+        409,
+        735,
+        68
+      ],
+      "origin": [
+        621,
+        431
+      ],
+      "source": "procure_ready"
+    },
+    "procure_work": {
+      "image": "templates/workshop/orders/procure_work.png",
+      "search_region": [
+        540,
+        409,
+        735,
+        68
+      ],
+      "origin": [
+        621,
+        431
+      ],
+      "source": "procure_work"
+    },
+    "procure_complete": {
+      "image": "templates/workshop/orders/procure_complete.png",
+      "search_region": [
+        535,
+        485,
+        745,
+        110
+      ],
+      "origin": [
+        600,
+        513
+      ],
+      "source": "procure_ready"
+    },
+    "back_arrow": {
+      "image": "templates/workshop/orders/back_arrow.png",
+      "search_region": [
+        44,
+        21,
+        90,
+        52
+      ],
+      "origin": [
+        68,
+        37
+      ],
+      "source": "order_denim_60"
+    },
+    "procure_title": {
+      "image": "templates/workshop/orders/procure_title.png",
+      "search_region": [
+        256,
+        569,
+        183,
+        45
+      ],
+      "origin": [
+        278,
+        581
+      ],
+      "source": "procure_new"
+    },
+    "station_title": {
+      "image": "templates/workshop/orders/station_title.png",
+      "search_region": [
+        794,
+        139,
+        338,
+        75
+      ],
+      "origin": [
+        816,
+        151
+      ],
+      "source": "entry"
+    },
+    "normal_entry": {
+      "image": "templates/workshop/orders/normal_entry.png",
+      "search_region": [
+        723,
+        286,
+        173,
+        66
+      ],
+      "origin": [
+        745,
+        298
+      ],
+      "source": "entry"
+    },
+    "procure_left_truck": {
+      "image": "templates/workshop/orders/procure_left_truck.png",
+      "search_region": [
+        35,
+        323,
+        186,
+        106
+      ],
+      "origin": [
+        62,
+        350
+      ],
+      "source": "procure_ready"
+    },
+    "station_shortcut": {
+      "image": "templates/workshop/orders/station_shortcut.png",
+      "search_region": [
+        127,
+        592,
+        76,
+        69
+      ],
+      "origin": [
+        140,
+        602
+      ],
+      "threshold": 0.94,
+      "source": "live_20261202/03-center"
+    },
+    "procurement_shortcut": {
+      "image": "templates/workshop/orders/procurement_shortcut.png",
+      "search_region": [
+        216,
+        592,
+        77,
+        69
+      ],
+      "origin": [
+        229,
+        602
+      ],
+      "threshold": 0.94,
+      "source": "live_20261202/03-center"
+    }
+  },
+  "normal_requirements": {
+    "宇航服": [
+      30,
+      60,
+      90
+    ],
+    "岚心锦服": [
+      60,
+      120,
+      180
+    ],
+    "岚心锦": [
+      60,
+      120,
+      180
+    ],
+    "雪金锦袍": [
+      60,
+      120,
+      180
+    ],
+    "织锦缎": [
+      60,
+      120,
+      180
+    ],
+    "天鹅绒椅披": [
+      60,
+      120,
+      180
+    ],
+    "天鹅绒": [
+      60,
+      120,
+      180
+    ],
+    "高级女装": [
+      60,
+      120,
+      180
+    ],
+    "锦缎": [
+      60,
+      120,
+      180
+    ],
+    "防弹背心": [
+      60,
+      120,
+      180
+    ],
+    "抗污染防护服": [
+      60,
+      120,
+      180
+    ],
+    "真丝睡衣": [
+      60,
+      120,
+      180
+    ],
+    "真丝羽绒枕头": [
+      60,
+      120,
+      180
+    ],
+    "丝绸布料": [
+      60,
+      120,
+      180
+    ],
+    "羊绒衫": [
+      60,
+      120,
+      180
+    ],
+    "西服": [
+      60,
+      120,
+      180
+    ],
+    "蕾丝连衣裙": [
+      60,
+      120,
+      180
+    ],
+    "西服面料": [
+      60,
+      120,
+      180
+    ],
+    "花呢上衣": [
+      60,
+      120,
+      180
+    ],
+    "法兰绒靠垫": [
+      60,
+      120,
+      180
+    ],
+    "花呢": [
+      60,
+      120,
+      180
+    ],
+    "羽绒服": [
+      60,
+      120,
+      180
+    ],
+    "蕾丝花边": [
+      60,
+      120,
+      180
+    ],
+    "法兰绒睡衣": [
+      60,
+      120,
+      180
+    ],
+    "灯芯绒休闲裤": [
+      60,
+      120,
+      180
+    ],
+    "法兰绒": [
+      60,
+      120,
+      180
+    ],
+    "轻奢女装": [
+      60,
+      120,
+      180
+    ],
+    "手工编织地毯": [
+      60,
+      120,
+      180
+    ],
+    "灯芯绒": [
+      60,
+      120,
+      180
+    ],
+    "冲锋衣": [
+      60,
+      120,
+      180
+    ],
+    "棉花枕头": [
+      60,
+      120,
+      180
+    ],
+    "纯棉布料": [
+      60,
+      120,
+      180
+    ],
+    "羊毛布料": [
+      60,
+      120,
+      180
+    ],
+    "无纺布": [
+      60,
+      120,
+      180
+    ],
+    "尼龙晴雨伞": [
+      60,
+      120,
+      180
+    ],
+    "牛仔裤": [
+      60,
+      120,
+      180
+    ],
+    "纯棉T恤": [
+      60,
+      120,
+      180
+    ],
+    "牛仔布": [
+      60,
+      120,
+      180
+    ]
+  },
+  "procurement": {
+    "纯棉布料": [
+      {
+        "quantity": 150,
+        "costs": {
+          "棉花": 60
+        }
+      },
+      {
+        "quantity": 100,
+        "costs": {
+          "棉花": 40
+        }
+      }
+    ],
+    "羽绒": [
+      {
+        "quantity": 100,
+        "costs": {
+          "鸭": 50
+        }
+      },
+      {
+        "quantity": 150,
+        "costs": {
+          "鸭": 75
+        }
+      }
+    ],
+    "羊毛": [
+      {
+        "quantity": 80,
+        "costs": {
+          "绵羊": 40
+        }
+      },
+      {
+        "quantity": 120,
+        "costs": {
+          "绵羊": 60
+        }
+      }
+    ],
+    "灯芯绒": [
+      {
+        "quantity": 100,
+        "costs": {
+          "棉花": 50
+        }
+      },
+      {
+        "quantity": 150,
+        "costs": {
+          "棉花": 75
+        }
+      }
+    ],
+    "蚕丝": [
+      {
+        "quantity": 60,
+        "costs": {
+          "缝纫工具包": 30
+        }
+      },
+      {
+        "quantity": 90,
+        "costs": {
+          "缝纫工具包": 45
+        }
+      }
+    ],
+    "蕾丝花边": [
+      {
+        "quantity": 60,
+        "costs": {
+          "亚麻": 30
+        }
+      },
+      {
+        "quantity": 90,
+        "costs": {
+          "亚麻": 45
+        }
+      }
+    ],
+    "羊绒": [
+      {
+        "quantity": 40,
+        "costs": {
+          "山羊": 20
+        }
+      },
+      {
+        "quantity": 60,
+        "costs": {
+          "山羊": 40
+        }
+      }
+    ],
+    "西服面料": [
+      {
+        "quantity": 60,
+        "costs": {
+          "羊毛": 30
+        }
+      },
+      {
+        "quantity": 90,
+        "costs": {
+          "羊毛": 45
+        }
+      }
+    ],
+    "丝绸布料": [
+      {
+        "quantity": 60,
+        "costs": {
+          "蚕丝": 30
+        }
+      },
+      {
+        "quantity": 90,
+        "costs": {
+          "蚕丝": 45
+        }
+      }
+    ],
+    "沙金": [
+      {
+        "quantity": 11,
+        "costs": {
+          "蚕丝": 11
+        }
+      }
+    ]
+  },
+  "material_icons": {
+    "亚麻": "templates/workshop/orders/material_82900234.png",
+    "山羊": "templates/workshop/orders/material_82900257.png",
+    "棉花": "templates/workshop/orders/material_82900205.png",
+    "绵羊": "templates/workshop/orders/material_82900246.png",
+    "缝纫工具包": "templates/workshop/orders/material_82900242.png",
+    "羊毛": "templates/workshop/orders/material_82900252.png",
+    "蚕丝": "templates/workshop/orders/material_82900273.png",
+    "鸭": "templates/workshop/orders/material_82900249.png"
+  }
+}

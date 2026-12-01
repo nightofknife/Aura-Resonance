@@ -65,6 +65,7 @@ from ..battle_plan import battle_editor_day_summary
 from ..run_failure import present_run_failure
 from .toggle_button import ToggleButton as QCheckBox
 from .market_warning_label import MarketWarningLabel
+from .prison_management_panel import PrisonManagementPanel
 from .failure_details import FailureDetailsButton
 from ..logic import (
     WorkflowFreightProgressState,
@@ -92,6 +93,7 @@ WORKFLOW_TASKS: tuple[tuple[str, str], ...] = (
     ("trade", "货运"),
     ("battle", "自动战斗"),
     ("rewards", "奖励领取"),
+    ("prison_management", "整顿中心经营"),
     ("close", "关闭游戏"),
 )
 
@@ -746,9 +748,12 @@ class WorkflowPage(QWidget):
         self.config_stack = QStackedWidget(panel)
         self.startup_config_page = self._build_startup_config()
         self.close_config_page = self._build_close_config()
+        self.prison_management_panel = PrisonManagementPanel(self)
+        self.prison_management_panel.changed.connect(self._sync_run_availability)
         self._task_config_pages = {
             "startup": self.startup_config_page,
             "rewards": self._build_rewards_config(),
+            "prison_management": self.prison_management_panel,
             "close": self.close_config_page,
         }
         for config_page in self._task_config_pages.values():
@@ -1429,7 +1434,7 @@ class WorkflowPage(QWidget):
         item = self._tree_items.get(step)
         state_text = {
             "waiting": "等待", "running": "执行中", "success": "完成",
-            "failed": "失败", "skipped": "跳过", "cancelled": "已停止",
+            "failed": "失败", "skipped": "跳过", "partial": "部分完成", "cancelled": "已停止",
             "stopping": "停止中",
         }.get(state, state)
         if item is not None:
@@ -1442,7 +1447,7 @@ class WorkflowPage(QWidget):
         if detail and log_detail:
             self.append_log(f"{state_text} · {detail}")
         top_steps = [self.run_tree.topLevelItem(i) for i in range(self.run_tree.topLevelItemCount())]
-        done = sum(1 for row in top_steps if row.text(1) in {"完成", "跳过"})
+        done = sum(1 for row in top_steps if row.text(1) in {"完成", "跳过", "部分完成"})
         current = detail or state_text
         self.task_progress_label.setText(f"{done} / {len(top_steps)} · {current}")
         self.task_progress_bar.setRange(0, max(len(top_steps), 1))
@@ -1453,7 +1458,7 @@ class WorkflowPage(QWidget):
             self.runtime_task_label.setText(f"正在运行：{dict(WORKFLOW_TASKS).get(step, '货运准备')}")
             compact_label = {
                 "startup": "启动", "trade": "货运", "battle": "作战",
-                "rewards": "奖励", "close": "关闭",
+                "rewards": "奖励", "prison_management": "经营", "close": "关闭",
             }.get(step, "准备")
             self.compact_task_label.setText(compact_label)
             self._operation_started_monotonic = time.monotonic()
@@ -1462,7 +1467,7 @@ class WorkflowPage(QWidget):
                 self.resource_progress_label.hide()
             self._set_internal_progress(detail or state_text, None)
         elif ((state == "success" and step in self._task_rows)
-              or (state == "skipped" and step == "rewards")):
+              or (state in {"skipped", "partial"} and step in {"rewards", "prison_management"})):
             self._set_internal_progress(detail or state_text, 100)
         elif state in {"failed", "cancelled"}:
             self._set_internal_terminal(detail or state_text, state)
@@ -2018,7 +2023,7 @@ class WorkflowPage(QWidget):
             "progress": "进行中",
             "completed": "已完成",
             "success": "已完成",
-            "skipped": "已跳过",
+            "skipped": "已跳过", "partial": "部分完成",
             "failed": "失败",
             "blocked": "等待确认",
             "error": "失败",
@@ -2083,7 +2088,7 @@ class WorkflowPage(QWidget):
         return self._busy
 
     def _set_left_status(self, task_id: str, state: str) -> None:
-        symbols = {"waiting": "○", "running": "◉", "success": "✓", "failed": "!", "skipped": "–", "cancelled": "×", "stopping": "…"}
+        symbols = {"waiting": "○", "running": "◉", "success": "✓", "partial": "◐", "failed": "!", "skipped": "–", "cancelled": "×", "stopping": "…"}
         label = self._task_status[task_id]
         label.setText(symbols.get(state, "○"))
         label.setToolTip(self._tree_state_text(state))
@@ -2093,6 +2098,8 @@ class WorkflowPage(QWidget):
 
     def _set_editing_enabled(self, enabled: bool) -> None:
         self.task_rows_host.setAcceptDrops(enabled)
+        self.prison_management_panel.products.setEnabled(enabled)
+        self.prison_management_panel.stages_editor.setReadOnly(not enabled)
         for row in self._task_rows.values():
             row.enabled_check.setEnabled(enabled)
             row.drag_handle.setEnabled(enabled)
@@ -2126,10 +2133,11 @@ class WorkflowPage(QWidget):
         order = list(dict.fromkeys(value for value in order if value in expected_tasks))
         for task_id, _title in WORKFLOW_TASKS:
             if task_id not in order:
-                position = order.index("close") if task_id == "rewards" and "close" in order else len(order)
+                position = order.index("close") if task_id in {"rewards", "prison_management"} and "close" in order else len(order)
                 order.insert(position, task_id)
         self._task_order = order
-        default_enabled = ",".join(task for task, _title in WORKFLOW_TASKS if task != "rewards")
+        default_enabled = "startup,trade,battle,close"
+        self.prison_management_panel.load(self._settings.load_prison_workflow())
         enabled_raw = str(self._settings.value("workflow/enabled", default_enabled) or "")
         enabled_values = [value for value in enabled_raw.split(",") if value]
         enabled = set(enabled_values)
@@ -2181,6 +2189,11 @@ class WorkflowPage(QWidget):
                 reason = f"货运参数需修正：{self._freight_validation_error}"
             elif "rewards" in steps and not any(self.reward_inputs().values()):
                 reason = "奖励领取需至少选择一种奖励。"
+            elif "prison_management" in steps:
+                try:
+                    self.prison_management_panel.task_inputs()
+                except ValueError as exc:
+                    reason = str(exc)
             self.run_button.setText(f"运行流程（{len(steps)} 项）")
             if not self._has_run:
                 names = dict(WORKFLOW_TASKS)

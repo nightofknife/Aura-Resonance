@@ -108,7 +108,6 @@ from .freight_parameter_widgets import (
 )
 from .market_warning_label import MarketWarningLabel
 from .toggle_button import ToggleButton as QCheckBox
-from .prison_product_selector import PrisonProductDialog, prison_selection_text
 
 
 class CityPrestigeDialog(QDialog):
@@ -954,12 +953,6 @@ class TradePage(QWidget):
         parameter_row(layout, "采购商品", self.black_moon_settings_button, self.black_moon_selection_label)
         self.auto_black_moon_local_purchase.toggled.connect(self._save_black_moon_toggle)
         self.black_moon_settings_button.clicked.connect(self._open_black_moon_settings)
-
-        self._prison_product_goods = []
-        self.prison_products_button = parameter_button(prison_selection_text([]), content)
-        self.prison_products_button.setToolTip("货运前刷新监狱成品；不选商品时读取全部当前可见成品，不滚动、不取货。")
-        self.prison_products_button.clicked.connect(self._open_prison_product_selection)
-        parameter_row(layout, "刷新监狱成品", self.prison_products_button)
 
     def _build_passenger_parameters(self, layout: QVBoxLayout) -> None:
         parameter_heading(layout, "客运")
@@ -1972,8 +1965,6 @@ class TradePage(QWidget):
         self._update_product_unlock_button()
         self.passenger_panel.set_options(bool(values.get("auto_passenger", False)), values.get("passenger_options"))
         self.auto_sparkling_water.setChecked(bool(values.get("auto_sparkling_water", False)))
-        self._prison_product_goods = list(values.get("prison_product_goods") or [])
-        self.prison_products_button.setText(prison_selection_text(self._prison_product_goods))
         self.auto_bento.setChecked(bool(values.get("auto_bento", False)))
         priority = values.get("bento_priority", ["work_meals", "love_bentos"])
         self._bento_order = [*priority, *(key for key in self.bento_type_checks if key not in priority)]
@@ -2153,7 +2144,6 @@ class TradePage(QWidget):
     def collect_ui_state(self) -> dict[str, Any]:
         """Preserve inactive mode fields without dispatching them to a task."""
         state = self.collect_inputs(_draft=True)
-        state["prison_product_goods"] = list(self._prison_product_goods)
         state.update(books_enabled=self.book_usage.currentData() != "none",
                      books_unlimited=self.book_usage.currentData() == "unlimited",
                      finite_book_budget=self.book_budget.value(),
@@ -2197,24 +2187,6 @@ class TradePage(QWidget):
                 if key in TRADE_PREVIEW_REQUEST_KEYS
             }
         signal.emit(deepcopy(self._last_inputs), 0.0)
-
-    def _open_prison_product_selection(self) -> None:
-        if self._busy or self.preview_mode:
-            return
-        try:
-            dialog = PrisonProductDialog(self._prison_product_goods, self.parameter_panel)
-            try:
-                if dialog.exec() == QDialog.DialogCode.Accepted and not self._busy:
-                    goods = dialog.selected_goods()
-                    values = self.collect_ui_state()
-                    values["prison_product_goods"] = goods
-                    self._save_inputs(values)
-                    self._prison_product_goods = goods
-                    self.prison_products_button.setText(prison_selection_text(goods))
-            finally:
-                dialog.deleteLater()
-        except (ValueError, OSError) as exc:
-            QMessageBox.warning(self.parameter_panel, "成品选择保存失败", str(exc))
 
     def _sync_goods_investment_controls(self) -> None:
         active = self.auto_trade_goods_investment.isChecked()
@@ -2616,7 +2588,6 @@ class TradePage(QWidget):
             self.auto_bento,
             self.passenger_panel,
             self.carriage_pool_button,
-            self.prison_products_button,
             self.bento_priority_panel,
             *(getattr(self, key) for key in FREIGHT_RECOVERY_THRESHOLD_KEYS),
             self.auto_pickup,

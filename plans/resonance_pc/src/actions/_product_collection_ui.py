@@ -152,11 +152,47 @@ def _digit_matches(frame, identity_hit, spec):
     return bool(bright.any() and abs(float(np.median(source[bright])) - float(np.median(target[bright]))) <= 32)
 
 
+def _centered_navigation_cards(frame, region):
+    """Read the complete six-card client layout only when every printed number and state agrees."""
+    rx, ry, rw, rh = region
+    if rw < 900 or rh < 147:
+        return []
+    atlas = matching.gray_asset(catalog()["templates"]["navigation_numbers_live"]["image"], frame=frame)
+    first_x, y = rx+(rw-900)//2, ry+(rh-147)//2
+    cards = []
+    for i in range(6):
+        x = first_x + i*152
+        number_box = (x+44, y+38, 52, 53)
+        gray = matching.gray_region(frame, number_box)
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        similarities = [float(cv2.matchTemplate(binary, digit, cv2.TM_CCOEFF_NORMED).max())
+                        for digit in np.hsplit(atlas, 6)]
+        score = similarities[i]
+        if score < .90 or score - max(similarities[:i] + similarities[i+1:]) < .06:
+            return []
+        ink = gray[binary != 0]
+        color = np.median(frame[y+7:y+32, x+13:x+32], axis=(0,1))
+        locked = _hit(frame, "navigation_locked_live", (x+28,y+106,86,34))
+        if (color[0]-color[2] > 85 and color[0]-color[1] > 45
+                and ink.size and np.median(ink) > 210 and not locked):
+            state = "open"
+        elif np.ptp(color) < 14 and locked and ink.size and 110 < np.median(ink) < 210:
+            state = "locked"
+        else:
+            return []
+        cards.append({"number": i+1, "state":state, "score":score, "rect":[x,y,140,147],
+                      "center":[x+70,y+73]})
+    return cards
+
+
 @matching.frame_observation
 def navigation_cards(frame):
     region = navigation_region(frame)
     if region is None:
         return []
+    complete = _centered_navigation_cards(frame, region)
+    if complete:
+        return complete
     candidates = []
     for number in range(1, 7):
         for state in ("open", "selected", "locked"):
@@ -213,6 +249,8 @@ def control(frame, name):
     if hit and name == "navigation_button":
         dx, dy = catalog()["templates"]["navigation_button_label"]["click_offset"]
         hit = {**hit, "center": [hit["rect"][0]+dx, hit["rect"][1]+dy]}
+    elif name == "navigation_button":
+        hit = _hit(frame, "navigation_button_live")
     return hit
 
 
@@ -223,7 +261,35 @@ def physical(frame, room_name):
     if navigation_open(frame) or control(frame, "complete") or control(frame, "capacity_warning"):
         return False
     number = ROOMS.index(room_name)+1
-    return bool(_title(frame, number) and _hit(frame, "workshop_edit_marker"))
+    if _title(frame, number) and _hit(frame, "workshop_edit_marker"):
+        return True
+    if number not in (1, 2):
+        return False
+    # The real room title and bottom toolbar differ from their prefab previews.
+    # Check the short number separately: the rest of the title is shared.
+    path = ("templates/workshop/schedule/room1.png" if number == 1
+            else catalog()["templates"]["room_2_title_live"]["image"])
+    title = matching.match_asset(frame, {"image": path, "threshold": .94}, (615,8,180,62))
+    if not title:
+        return False
+    x,y,w,h = title["rect"]
+    digit = matching.gray_asset(path, frame=frame)[:, :12]
+    observed = matching.gray_region(frame, (x,y,12,h))
+    if cv2.matchTemplate(observed, digit, cv2.TM_CCOEFF_NORMED)[0,0] < .94:
+        return False
+    return production_point(frame) is not None
+
+
+def production_point(frame):
+    # A running machine adds 全部加速 to the right, shifting both blue controls left.
+    edit = matching.match_asset(frame, {"image": "templates/workshop/schedule/edit.png", "threshold": .92},
+                                (970, 550, 210, 140))
+    produce = matching.match_asset(frame, {"image": "templates/workshop/schedule/production.png", "threshold": .92},
+                                   (1070, 550, 210, 140))
+    if edit and produce:
+        left, right = edit["center"], produce["center"]
+        if 75 <= right[0] - left[0] <= 115 and abs(right[1] - left[1]) <= 12:
+            return tuple(right)
 
 
 @matching.frame_observation

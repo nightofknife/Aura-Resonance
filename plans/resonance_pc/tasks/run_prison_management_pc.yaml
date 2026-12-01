@@ -1,0 +1,43 @@
+run_prison_management_pc:
+  meta:
+    role: orchestration
+    domain: 整顿中心
+    title: 整顿中心经营
+    description: 按日常经营目标或有序自定义环节执行，每项核对业务回执并返回起点。兼容旧调用同时省略两项配置时的入住、收成品和盘点顺序。
+    entry_point: true
+    concurrency: exclusive
+    inputs:
+      - name: start_page
+        type: enum
+        enum: [main, profile, overview, base_city]
+        default: main
+      - name: stages
+        type: list
+        description: 执行顺序及各基础任务的参数。抓捕放在最前，从列车主界面开始。
+        nullable: true
+        default: null
+        item:
+          name: stage
+          type: dict
+          properties:
+            operation:
+              name: operation
+              type: enum
+              required: true
+              enum: [capture, inspect_people, admit, facility, procurement, maintain_raw, collect_raw, staff, collect_products, schedule, verify_production, read_orders, deliver_orders, weekly_orders, inventory, withdraw]
+            inputs: {name: inputs, type: dict, additionalProperties: true, default: {}}
+      - name: management
+        type: dict
+        description: 按经营目标巡检、收取成品、检查普通订单、按商品白名单和保留量交付。与手动环节列表互斥。
+        nullable: true
+        default: null
+        additionalProperties: true
+  steps:
+    run:
+      action: resonance_pc.run_prison_management
+      timeout: -1
+      params:
+        start_page: "{{ inputs.start_page }}"
+        stages: "{{ inputs.stages }}"
+        management: "{{ inputs.management }}"
+  returns: "{{ nodes.run.output }}"

@@ -152,6 +152,39 @@ PC_AFFIX_REFRESH_READ_TASK_REF = "tasks:affix_refresh_pc.yaml:affix_refresh_read
 PC_DAILY_MISSION_REWARDS_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_daily_mission_rewards_pc"
 PC_BATTLE_PASS_REWARDS_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_battle_pass_rewards_pc"
 PC_REWARD_COLLECTION_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_rewards_pc"
+PC_PRISON_MANAGEMENT_TASK_REF = "tasks:run_prison_management_pc.yaml:run_prison_management_pc"
+
+
+def prison_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
+    reason = str(result.get("reason") or "")
+    if (result.get("continue_workflow") is not True or result.get("returned_to_start") is not True
+            or result.get("page_after") != "main" or not isinstance(result.get("results"), list)):
+        raise ValueError(reason or "整顿中心经营未确认可继续，或尚未返回列车主界面。")
+    status = result.get("status")
+    facts = {}
+    for item in result["results"]:
+        if not isinstance(item, Mapping) or not isinstance(item.get("result"), Mapping):
+            continue
+        operation, child = item.get("operation"), item["result"]
+        if operation in {"collect_products", "resume_collection"} and type(child.get("collected_count")) is int:
+            # A resumed collection already includes the confirmed earlier rooms.
+            facts["collect_products"] = f"{child['collected_count']} 间车间领到成品"
+        elif operation == "read_orders" and isinstance(child.get("orders"), list):
+            facts[operation] = f"读取 {len(child['orders'])} 条普通订单记录"
+        elif operation == "deliver_orders" and isinstance(child.get("delivered"), list):
+            facts[operation] = f"已交付 {len(child['delivered'])} 单"
+        elif operation == "inventory" and isinstance(child.get("goods"), list):
+            facts[operation] = f"当前可见库存 {len(child['goods'])} 种"
+    detail = "，".join(facts.values())
+    if status == "completed" and result.get("success") is True:
+        return "success", f"整顿中心经营已完成，已返回主界面。{detail}"
+    if status == "partial" and result.get("success") is False:
+        message = "成品仓容量不足" if reason == "warehouse_capacity_blocked" else reason
+        summary = "。".join(part for part in (detail, message) if part)
+        return "partial", f"整顿中心经营部分完成，已返回主界面。{summary}"
+    raise ValueError(reason or "整顿中心经营结果无有效结束状态。")
+
+
 REWARD_COMPONENT_LABELS = {
     "daily_mission": "每日奖励领取",
     "battle_pass": "通行证奖励领取",
@@ -1123,6 +1156,35 @@ def extract_final_result(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     return dict(data) if isinstance(data, Mapping) else {}
 
 
+def prison_business_result(payload: Mapping[str, Any], public: Mapping[str, Any]) -> dict[str, Any]:
+    """Recover recorded visit evidence for display, independently of the continuation gate."""
+    if isinstance(public.get("results"), list):
+        return dict(public)
+    data = normalize_run_payload(payload)
+    for _ in range(6):
+        framework = data.get("framework_data")
+        if isinstance(framework, Mapping):
+            partial = framework.get("prison_management_result")
+            if isinstance(partial, Mapping) and isinstance(partial.get("results"), list):
+                return dict(partial)
+        run = data.get("run")
+        nested = data.get("final_result")
+        if not isinstance(nested, Mapping):
+            nested = run.get("detail") if isinstance(run, Mapping) else data.get("detail")
+        if not isinstance(nested, Mapping):
+            break
+        data = nested
+    return {}
+
+
+def prison_failure_detail(result: Mapping[str, Any], fallback: str) -> str:
+    reason = result.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return fallback
+    stage = result.get("stopped_at")
+    return f"整顿中心经营在 {stage} 环节中止。{reason}" if stage else reason
+
+
 def extract_battle_cleanup_evidence(
     payload: Mapping[str, Any] | None, *, expected_cid: str,
 ) -> dict[str, Any]:
@@ -1257,7 +1319,7 @@ def validate_recovery_refresh(
         if (not isinstance(bento, Mapping) or type(bento.get("count")) is not int
                 or not 0 <= bento["count"] <= 12 or bento.get("requires_refresh") is True):
             raise ValueError("便当总数无效，应为 0–12 份。")
-    return copy.deepcopy(dict(player))
+    return copy.deepcopy({key: value for key, value in player.items() if key != "prison_products"})
 
 
 def recovery_snapshot_task_input(player: Mapping[str, Any]) -> dict[str, Any]:
@@ -1551,6 +1613,7 @@ def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, A
     """Project UI state onto the two-mode freight task contract."""
     normalized = copy.deepcopy(dict(inputs or {}))
     normalized.pop("prison_product_goods", None)
+    normalized.pop("prison_products", None)
     # A legacy input must still go through the fresh-run preflight.
     normalized.pop("freight_resume_run_id", None)
     if "carriage_pool" in normalized:

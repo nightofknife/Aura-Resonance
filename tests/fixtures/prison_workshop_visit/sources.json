@@ -1,0 +1,363 @@
+{
+  "source_note": "Window captures from the 2026-12-01 and 2026-12-02 Asia/Hong_Kong sessions. Crops use client coordinates after extracting (8,31)-(1288,751) from the 1296x759 window. Scans observe the recorded states.",
+  "crops": [
+    {
+      "file": "plans/resonance_pc/templates/workshop/admission/select_control.png",
+      "source": "07-admission.png",
+      "source_sha256": "2ed70bd06715002347f12febbb086720f8a26da3bdcdcb8beb3d1860f4bdbc72",
+      "client_xyxy": [
+        872,
+        668,
+        1000,
+        704
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/admission/confirm_enabled.png",
+      "source": "33-admission-selected.png",
+      "source_sha256": "9d87ed768b783b33892dcd124cf0e48deb4b4b69aedc972cb4695a1071187284",
+      "client_xyxy": [
+        1091,
+        668,
+        1218,
+        704
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/schedule/editor_live.png",
+      "source": "28-workshop-production.png",
+      "source_sha256": "5db926313d55c62cd9d8ebbe4448e3e302ee6563bdac23eb23054aeaf3b12ec7",
+      "client_xyxy": [
+        818,
+        481,
+        949,
+        513
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/schedule/unassigned_text.png",
+      "source": "28-workshop-production.png",
+      "source_sha256": "5db926313d55c62cd9d8ebbe4448e3e302ee6563bdac23eb23054aeaf3b12ec7",
+      "client_xyxy": [
+        49,
+        155,
+        137,
+        176
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/admission_before_footer.png",
+      "source": "07-admission.png",
+      "source_sha256": "2ed70bd06715002347f12febbb086720f8a26da3bdcdcb8beb3d1860f4bdbc72",
+      "client_xyxy": [
+        0,
+        650,
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/admission_selected_footer.png",
+      "source": "33-admission-selected.png",
+      "source_sha256": "9d87ed768b783b33892dcd124cf0e48deb4b4b69aedc972cb4695a1071187284",
+      "client_xyxy": [
+        0,
+        650,
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/editor_no_staff.png",
+      "source": "28-workshop-production.png",
+      "source_sha256": "5db926313d55c62cd9d8ebbe4448e3e302ee6563bdac23eb23054aeaf3b12ec7",
+      "client_xyxy": [
+        0,
+        0,
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/collection/navigation/controls/room_nav_live.png",
+      "source": "27-workshop-1.png",
+      "source_sha256": "723fbc9110469974624aa46252588286b031e37fe1674347ba760f78c0bd57ab",
+      "client_xyxy": [
+        137,
+        611,
+        189,
+        659
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/collection/room/room2_title_live.png",
+      "source": "room-2.png",
+      "source_sha256": "a8e545ef0c119ff3ac38b690d14eaf8bae04e919000d83f5e3dd5fa50316c3fc",
+      "client_xyxy": [
+        640,
+        19,
+        744,
+        44
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/collection/navigation/controls/locked_text_live.png",
+      "source": "nav-open.png",
+      "source_sha256": "7d757ad364692a6f719519640bf53617450adb9a31e450e34791af8b177fd479",
+      "client_xyxy": [
+        546,
+        407,
+        614,
+        426
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/collection/navigation/digits/all_room_numbers_live.png",
+      "source": "nav-open.png",
+      "source_sha256": "7d757ad364692a6f719519640bf53617450adb9a31e450e34791af8b177fd479",
+      "number_crops_xyxy": [
+        [
+          251,
+          334,
+          299,
+          383
+        ],
+        [
+          403,
+          334,
+          451,
+          383
+        ],
+        [
+          555,
+          334,
+          603,
+          383
+        ],
+        [
+          707,
+          334,
+          755,
+          383
+        ],
+        [
+          859,
+          334,
+          907,
+          383
+        ],
+        [
+          1011,
+          334,
+          1059,
+          383
+        ]
+      ],
+      "processing": "grayscale Otsu threshold for each number, concatenate in game display order"
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/navigation.png",
+      "source": "nav-open.png",
+      "source_sha256": "7d757ad364692a6f719519640bf53617450adb9a31e450e34791af8b177fd479",
+      "client_xyxy": [
+        165,
+        235,
+        1140,
+        472
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/room2_header.png",
+      "source": "room-2.png",
+      "source_sha256": "a8e545ef0c119ff3ac38b690d14eaf8bae04e919000d83f5e3dd5fa50316c3fc",
+      "client_xyxy": [
+        605,
+        8,
+        805,
+        62
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/admission/candidate_status.png",
+      "source": "07-admission.png",
+      "source_sha256": "2ed70bd06715002347f12febbb086720f8a26da3bdcdcb8beb3d1860f4bdbc72",
+      "client_xyxy": [
+        435,
+        91,
+        536,
+        122
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/candidate_cards.png",
+      "source": "07-admission.png",
+      "source_sha256": "2ed70bd06715002347f12febbb086720f8a26da3bdcdcb8beb3d1860f4bdbc72",
+      "client_xyxy": [
+        0,
+        67,
+        1280,
+        245
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/management/raw_claim_live.png",
+      "source": "3a7fed618a6d4d11.png",
+      "source_sha256": "705daddf6d5d77f4d7b5766424b57f21030a29d03bf3e35bb00fdb97b34c96b9",
+      "client_xyxy": [
+        240,
+        248,
+        313,
+        266
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/raw_claim_animation.png",
+      "source": "3a7fed618a6d4d11.png",
+      "source_sha256": "705daddf6d5d77f4d7b5766424b57f21030a29d03bf3e35bb00fdb97b34c96b9",
+      "client_xyxy": [
+        200,
+        215,
+        360,
+        295
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/management/power_tab_live.png",
+      "source": "28cfd31a7d1147a5.png",
+      "source_sha256": "6345a9ea149f0cd270b272292f9ed8a0a335f092777881b312156ff1c87ff462",
+      "client_xyxy": [
+        827,
+        23,
+        941,
+        56
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/management/power_title_live.png",
+      "source": "28cfd31a7d1147a5.png",
+      "source_sha256": "6345a9ea149f0cd270b272292f9ed8a0a335f092777881b312156ff1c87ff462",
+      "client_xyxy": [
+        83,
+        394,
+        190,
+        425
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/management/power_target_live.png",
+      "source": "28cfd31a7d1147a5.png",
+      "source_sha256": "6345a9ea149f0cd270b272292f9ed8a0a335f092777881b312156ff1c87ff462",
+      "client_xyxy": [
+        960,
+        97,
+        1052,
+        119
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/management/power_build_live.png",
+      "source": "28cfd31a7d1147a5.png",
+      "source_sha256": "6345a9ea149f0cd270b272292f9ed8a0a335f092777881b312156ff1c87ff462",
+      "client_xyxy": [
+        947,
+        591,
+        1068,
+        631
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/management/power_coin_live.png",
+      "source": "28cfd31a7d1147a5.png",
+      "source_sha256": "6345a9ea149f0cd270b272292f9ed8a0a335f092777881b312156ff1c87ff462",
+      "client_xyxy": [
+        799,
+        454,
+        870,
+        507
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/power_level9_redacted.png",
+      "source": "28cfd31a7d1147a5.png",
+      "source_sha256": "6345a9ea149f0cd270b272292f9ed8a0a335f092777881b312156ff1c87ff462",
+      "redacted_xyxy": [
+        832,
+        526,
+        903,
+        556
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/admission/certificate_seal.png",
+      "source": "006-roster.png",
+      "source_sha256": "753978cfc72352fe0b78924ecc5fe8d38c40a0fd0bc181a45351f7c0c73bf981",
+      "client_xyxy": [
+        265,
+        8,
+        358,
+        108
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/admission/certificate_prefix.png",
+      "source": "006-roster.png",
+      "source_sha256": "753978cfc72352fe0b78924ecc5fe8d38c40a0fd0bc181a45351f7c0c73bf981",
+      "client_xyxy": [
+        374,
+        55,
+        507,
+        98
+      ]
+    },
+    {
+      "file": "plans/resonance_pc/templates/workshop/admission/certificate_suffix.png",
+      "source": "006-roster.png",
+      "source_sha256": "753978cfc72352fe0b78924ecc5fe8d38c40a0fd0bc181a45351f7c0c73bf981",
+      "client_xyxy": [
+        527,
+        56,
+        707,
+        98
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/certificate_header.png",
+      "source": "006-roster.png",
+      "source_sha256": "753978cfc72352fe0b78924ecc5fe8d38c40a0fd0bc181a45351f7c0c73bf981",
+      "client_xyxy": [
+        240,
+        0,
+        1041,
+        110
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/two_staff_grid.png",
+      "source": "staff-and-loom-frames/019-ui.png",
+      "source_sha256": "4b97650bbe3ddc35d601ee92e092a981efacbd720df4aa75d16e40c5942a34d1",
+      "client_xyxy": [
+        36,
+        94,
+        441,
+        458
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/first_plan_running.png",
+      "source": "09-running-editor.png",
+      "source_sha256": "e93a1b2344d448f34ed6d19c9d8d67002438e55b2a7a1348bb87c5d6941b9708",
+      "client_xyxy": [
+        36,
+        94,
+        441,
+        458
+      ]
+    },
+    {
+      "file": "tests/fixtures/prison_workshop_visit/two_plans_running.png",
+      "source": "two-workstations-frames/038-ui.png",
+      "source_sha256": "a78a38a0654366d1c81f1443553bb54e68e568aeb3e49e6f336c88bd66f01f0f",
+      "client_xyxy": [36, 94, 441, 458]
+    }
+  ]
+}

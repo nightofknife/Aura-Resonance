@@ -490,6 +490,12 @@ class DesktopHost(QObject):
         failure = failure_fields(payload, active.label)
         data = {**payload, **self._route(), **failure, "business": final,
                 "result_text": failure.get("failure_text") or logic.render_result_text(payload)}
+        if active.task_ref == logic.PC_PRISON_MANAGEMENT_TASK_REF:
+            data["business"] = logic.prison_business_result(payload, final)
+            if (logic.extract_status(payload) == "failed" and not payload.get("gui_timeout_cancelled")
+                    and not payload.get("gui_soft_stop_requested")):
+                data["failure_text"] = logic.prison_failure_detail(data["business"], data["result_text"])
+                data["result_text"] = data["failure_text"]
         if active.kind in {"trade_run", "trade_preview"}:
             summary = logic.trade_result_summary(payload)
             if active.kind == "trade_run":
@@ -526,7 +532,9 @@ class DesktopHost(QObject):
             business = dict(selected) if isinstance(selected, dict) else {}
         else:
             business = dict(data.get("trade_summary") if active.kind == "trade_preview" else result)
-        if reason:
+        if active.task_id == "prison_management":
+            business = logic.prison_business_result(data, business)
+        if reason and (active.task_id != "prison_management" or not business.get("reason")):
             business["reason"] = reason
         status = logic.extract_status(data)
         state = "success"
@@ -563,6 +571,11 @@ class DesktopHost(QObject):
                         or payload.get("gui_soft_stop_requested")):
                     raise ValueError(payload.get("failure_text") or "作战执行异常或被取消。")
                 state, detail = logic.battle_continuation_detail(result)
+            elif request.step == "prison_management":
+                if (logic.extract_status(payload) != "success" or payload.get("gui_timeout_cancelled")
+                        or payload.get("gui_soft_stop_requested")):
+                    raise ValueError(payload.get("failure_text") or "整顿中心经营被取消或执行异常。")
+                state, detail = logic.prison_continuation_detail(result)
             elif not successful_result(payload, result):
                 raise ValueError(payload.get("failure_text") or f"{request.label}未成功完成。")
             elif request.step == "refresh_recovery":
@@ -575,7 +588,7 @@ class DesktopHost(QObject):
             self._abort_workflow(str(exc), payload)
         else:
             self._mark_current(state, detail, payload)
-            if request.step in {"battle", "refresh_recovery"}:
+            if request.step in {"battle", "refresh_recovery", "prison_management"}:
                 self._log(detail)
 
     def _finish_recovery(self, result: dict[str, Any], sections: list[str]) -> tuple[str, str]:

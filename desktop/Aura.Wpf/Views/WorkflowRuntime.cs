@@ -272,7 +272,7 @@ public partial class WorkflowView
             }
             HandoffToActiveStep(row);
         }
-        else if (state is "success" or "completed" or "skipped")
+        else if (state is "success" or "completed" or "skipped" or "partial")
         {
             if (id == "trade" && state != "skipped")
             {
@@ -457,6 +457,7 @@ public partial class WorkflowView
             "failed" or "error" or "timeout" or "blocked" => (StateLabel(item.State), "ErrorBrush", "\uE783"),
             "cancelled" or "stopped" or "stopping" => (StateLabel(item.State), "WarningBrush", "\uE71A"),
             "skipped" => ("跳过", "CaptionBrush", "\uE893"),
+            "partial" => ("部分完成", "WarningBrush", "\uE7BA"),
             "not_started" => ("未执行", "CaptionBrush", ""),
             _ when item.Id == "trade" && !workflowActive && enabled && freightError.Length > 0
                 => ("参数需修正", "WarningBrush", "\uE7BA"),
@@ -689,7 +690,7 @@ public partial class WorkflowView
     {
         "" => "等待", "waiting" or "queued" or "idle" => "等待",
         "running" or "started" or "progress" => "执行中", "success" or "completed" => "完成",
-        "skipped" => "跳过", "not_started" => "未执行", "updated" => "已调整",
+        "skipped" => "跳过", "partial" => "部分完成", "not_started" => "未执行", "updated" => "已调整",
         "stopping" => "停止中", "stopped" or "cancelled" => "已停止", "failed" or "error" => "失败",
         "timeout" => "超时", "blocked" or "waiting_confirmation" or "awaiting_confirmation" => "等待确认",
         _ => state
@@ -697,6 +698,7 @@ public partial class WorkflowView
 
     private static string StatusBrush(string state) => state switch
     {
+        "partial" => "WarningBrush",
         "success" or "completed" => "SuccessBrush",
         "running" or "started" or "progress" => "AccentBrush",
         "stopping" or "stopped" or "cancelled" or "waiting_confirmation" or "awaiting_confirmation" => "WarningBrush",

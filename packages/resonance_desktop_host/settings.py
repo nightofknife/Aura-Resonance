@@ -20,7 +20,7 @@ GAME_NAME = "雷索纳斯"
 GAME_EXECUTABLE = f"{GAME_NAME}.exe"
 WORKFLOW_LABELS = {
     "startup": "进入主界面", "trade": "货运", "battle": "自动战斗",
-    "rewards": "奖励领取", "close": "关闭游戏",
+    "rewards": "奖励领取", "prison_management": "整顿中心经营", "close": "关闭游戏",
 }
 GAME_DEFAULTS = {
     "executable_path": "", "launch_if_not_running": True,
@@ -73,7 +73,7 @@ def workflow_order(value: Any) -> list[str]:
     order = [task_id for task_id in csv_ids(value) if task_id in WORKFLOW_LABELS]
     for task_id in WORKFLOW_LABELS:
         if task_id not in order:
-            index = order.index("close") if task_id == "rewards" and "close" in order else len(order)
+            index = order.index("close") if task_id in {"rewards", "prison_management"} and "close" in order else len(order)
             order.insert(index, task_id)
     return order
 
@@ -170,6 +170,7 @@ class Settings:
         return {
             "task_order": ",".join(order),
             "enabled": ",".join(task_id for task_id in order if task_id in enabled),
+            **self.repository.load_prison_workflow(),
             "reward_components": ",".join(key for key in REWARD_COMPONENT_LABELS if key in rewards),
             "close_on_failure": game["close_on_failure"],
             "inspector_mode": str(self.storage.value("workflow/inspector_mode", "auto")),
@@ -259,6 +260,8 @@ class Settings:
 
     def _save_workflow(self, patch: dict[str, Any]) -> None:
         updates: dict[str, Any] = {}
+        if patch.keys() & {"prison_management", "prison_mode", "prison_stages"}:
+            updates.update(self.repository.prison_workflow_updates(patch))
         if "task_order" in patch:
             updates["task_order"] = ",".join(workflow_order(patch["task_order"]))
         if "enabled" in patch:

@@ -108,22 +108,27 @@ def observe(image, room_name):
     title = "room_1_title" if room_name == ROOMS[0] else "room_2_title"
     if control(image, title) and control(image, "quick"):
         return {"page": "editor"}
-    spec = rooms.load_catalog()["rooms"][room_name]
-    if rooms.destination_confirmed(image, spec):
+    if physical_room(image, room_name):
         return {"page": "product_workshop"}
     if raw_ui.overview_state(image):
         return {"page": "reforming_center_overview"}
     return None
 
 
+def physical_room(image, room_name):
+    return rooms.destination_confirmed(image, rooms.load_catalog()["rooms"][room_name])
+
+
 def edit_point(image, room_name):
-    markers = rooms.load_catalog()["rooms"][room_name]["destination_markers"]
-    hits = [rooms.match_asset(image, spec) for spec in markers]
-    # Navigation identifies the numbered room; its inner title is shared.
-    if len(hits) < 2 or any(hit is None for hit in hits):
+    if not physical_room(image, room_name):
+        return None
+    marker = rooms.load_catalog()["rooms"][room_name]["destination_markers"][-1]
+    # 全部加速 adds a third button and moves 车间编辑 left by one button.
+    label = rooms.match_asset(image, marker, (975, 660, 240, 50))
+    if not label:
         return None
     # The label identifies the control, but the clickable target requested by
     # the user is the blue icon above it (1280x720 client, real entry screenshot).
     # Keep the offset relative to the matched label rather than its screen origin.
-    x, y = hits[-1]["center"]
+    x, y = label["center"]
     return [x, y-50]

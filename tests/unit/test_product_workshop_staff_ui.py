@@ -64,6 +64,40 @@ def test_wrong_numbered_editor_is_unknown():
     assert ui.observe(frame("editor_1"), "2号生产车间") is None
 
 
+def test_numbered_physical_rooms_reject_an_edit_in_the_other_room():
+    first = frame("live_room1_entry_20261017")
+    second = first.copy()
+    second[8:62,605:805] = cv2.imdecode(np.fromfile(
+        ROOT/"tests/fixtures/prison_workshop_visit/room2_header.png",np.uint8),1)
+    for screen, correct, other in ((first, ROOM, "2号生产车间"), (second, "2号生产车间", ROOM)):
+        assert ui.observe(screen, correct) == {"page": "product_workshop"}
+        assert ui.edit_point(screen, correct)
+        assert ui.observe(screen, other) is None
+        assert ui.edit_point(screen, other) is None
+
+
+@pytest.mark.parametrize(("grid","assigned","protected"),[
+    (None,[],[]), ("two_staff_grid.png",[1,2],[]), ("first_plan_running.png",[1,2],[1]),
+    ("two_plans_running.png",[1,2],[1,2])])
+def test_readback_checks_every_actual_workstation_and_its_facility(monkeypatch,grid,assigned,protected):
+    directory = ROOT/"tests/fixtures/prison_workshop_visit"
+    image = cv2.imdecode(np.fromfile(directory/"editor_no_staff.png",np.uint8),1)
+    if grid:
+        image[94:458,36:441] = cv2.imdecode(np.fromfile(directory/grid,np.uint8),1)
+    def read(ocr,frame,box):
+        return {13:ROOM,44:"缝纫机",468:"0/6"}[box[1]]
+    monkeypatch.setattr(actions.readback,"_word",read)
+    value = actions.readback.snapshot(image,None,ROOM)
+    assert value["assigned_positions"] == assigned and value["protected_positions"] == protected
+    assert value["assigned_count"] == len(assigned) and value["unlocked_count"] == 6
+    assert value["facility"] == "缝纫机" and all(p["column"] == 1 for p in value["workstations"])
+    assert [p["row"] for p in value["workstations"]] == assigned
+    assert actions.readback.snapshot(image,None,"2号生产车间") is None
+    if assigned:
+        image[188:216,40:69] = 0
+        assert actions.readback.snapshot(image,None,ROOM) is None
+
+
 def test_real_workshop_entry_click_targets_blue_icon_above_label():
     image = frame("live_room1_entry_20261017")
     assert ui.observe(image, ROOM) == {"page": "product_workshop"}
@@ -71,6 +105,14 @@ def test_real_workshop_entry_click_targets_blue_icon_above_label():
     assert point == [1135, 635]
     # Actual blue icon client bounds supplied by the user's screenshot.
     assert 1102 <= point[0] < 1169 and 602 <= point[1] < 669
+
+
+def test_running_workshop_moves_edit_with_the_extra_speedup_button():
+    path = ROOT/"tests/fixtures/prison_product_schedule/first_running.webp"
+    image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    assert ui.observe(image, ROOM) == {"page":"product_workshop"}
+    assert actions.clicks.rounded_point(ui.edit_point(image, ROOM)) == [1040,635]
+    assert ui.edit_point(image, "2号生产车间") is None
 
 
 def test_rich_reference_blocks_recognize_real_editor_and_preserve_number_identity():
@@ -139,9 +181,9 @@ def test_unknown_frame_and_invalid_client_do_not_produce_a_page():
     assert ui.observe(frame("editor_1")[:, :1200], ROOM) is None
 
 
-def test_new_flow_has_no_recognition_service_dependency():
+def test_workstation_readback_uses_the_screen_ocr_service():
     text = inspect.getsource(ui)+inspect.getsource(actions)
-    assert "ocr=" not in text.lower() and "ocr_service" not in text.lower()
+    assert 'ocr="plans/aura_base/ocr"' in text
     assert 'app="plans/aura_base/app"' in text
     assert "_raw_workshop_digits" not in text and "read_fraction" not in text
 
@@ -180,6 +222,12 @@ def test_whole_flow_replays_native_scenes_with_real_vision_and_no_game_input(mon
     monkeypatch.setattr(actions.clicks,"_sleep",lambda _:None)
     monkeypatch.setattr(actions,"_sleep",lambda _:None)
     app = Replay()
+    def read_staff(app,ocr,room):
+        positions = [1,2] if "apply" in app.history else []
+        return {"room_name":room,"facility":"缝纫机","assigned_positions":positions,
+                "assigned_count":len(positions),"unlocked_count":6,"protected_positions":[]}
+    monkeypatch.setattr(actions.readback,"inspect_from_room",read_staff)
+    monkeypatch.setattr(actions.readback,"selected_count",lambda frame,ocr:(2,6))
     previous = {"success":True,"room_entered":True,"room_name":ROOM}
     rows = []
     for step in actions.STEPS:
@@ -189,4 +237,4 @@ def test_whole_flow_replays_native_scenes_with_real_vision_and_no_game_input(mon
     result = actions.resonance_pc_product_workshop_staff_summarize(ROOM,rows)
     assert app.history == ["edit","quick","select_all","confirm","back","apply","back"]
     assert result["status"] == "submitted" and result["returned_to_overview"]
-    assert result["selection_action"] == "selected" and not result["save_verified"]
+    assert result["selection_action"] == "selected" and result["save_verified"]

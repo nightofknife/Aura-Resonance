@@ -1,0 +1,21 @@
+{
+  "source": "PC游戏窗口留存，客户端裁切后按原始像素无损保存。黑月订单图已遮去与识别无关的NPC区域及账户余额。",
+  "session": "prison_live_visit_1796140149283",
+  "client_crop_xyxy": [
+    8,
+    31,
+    1288,
+    751
+  ],
+  "source_sha256": {
+    "13-order-station": "21ce221db156cc6766e32f62b0222d68199eea0120b8db5a8aa64b9b4ad1890a",
+    "14-order-details": "53b48645a86eb740b3e9700d74964eb107c87adf4ac6cfb5c8463b2c7ebb257d",
+    "15-order-umbrella-a": "15a9537472cd5e77c4211143c02182e33dc98133788e37ad7abe4d6d9de45cd6",
+    "16-order-umbrella-b": "4bf791387f7f461c578c7e020b11b5e252da2d691c07f8fbea4011673495b543",
+    "17-order-tshirt": "f17075d6a839647f6ad608319bd81e249082e04ebf15edc889efbae2cb402544",
+    "18-order-exit": "78f86603819f80fb62c0bac76d6cc6cb11e27454dc320b4974c12505b19a8344",
+    "25-procurement": "a97bafea8a758dfd34e1cb09d76f486c00f5b4ff94207190aa2587654fd13c88",
+    "03-center": "e555546b4a1f90819f1f11bd7081d077c41ff276527801b0eab70b9e358364d2",
+    "09-overview": "b8493ce32a5dc4b2c08c4ead9ec97ea9cfe957527e5bf4906d4dcc0f9a4774c4"
+  }
+}

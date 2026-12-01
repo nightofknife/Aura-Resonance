@@ -1,0 +1,7 @@
+{
+  "source": "国服 PC 客户端静态 UI 预制体，按 1280×720 重建。各图均带非实机预览标注。",
+  "normal": "ui/prison/hyorderstation/hyorderstation.asset，普通单 86900020，牛仔布需求 60。测试库存分别为 59 和 60。",
+  "weekly": "同一订单站预制体。示例冲锋衣周单进度 0/1200、每批 60、库存 120、已接 1/3。数量弹窗显示选择 60、可交 120。五个列表文字用于检查阅读位置。",
+  "procurement": "ui/prison/purchaseorder/purchaseorder.asset，两张已完成的纯棉布料卡，每张出料 100。卡片状态与账户数字是测试输入。",
+  "weekly_unlocked_buttons": "订单站预制体隐藏等级锁层后的双按钮区域，裁切 [725,281,1198,444]。仅用于验证可用按钮与灰色锁按钮的区分。"
+}

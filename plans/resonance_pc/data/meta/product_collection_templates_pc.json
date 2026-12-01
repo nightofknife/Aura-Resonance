@@ -4,9 +4,41 @@
     1280,
     720
   ],
-  "kind": "synthetic_native_game_assets",
+  "kind": "native_game_assets_and_live_captures",
   "live_calibrated": false,
   "templates": {
+    "navigation_numbers_live": {
+      "image": "templates/workshop/collection/navigation/digits/all_room_numbers_live.png",
+      "kind": "live_game_capture",
+      "source": "nav-open.png",
+      "sha256": "5a6e48efe3c2a4769f9eeb685cb228be88872f1f26bdfcf9147936f006996a86"
+    },
+    "navigation_locked_live": {
+      "image": "templates/workshop/collection/navigation/controls/locked_text_live.png",
+      "bbox": [546, 407, 68, 19],
+      "threshold": 0.93,
+      "kind": "live_game_capture",
+      "source": "nav-open.png",
+      "sha256": "0314e8efefc40345b0b0aff0385d022d2e8f88d93b520ed272d85ee87c4be776"
+    },
+    "room_2_title_live": {
+      "image": "templates/workshop/collection/room/room2_title_live.png",
+      "bbox": [640, 19, 104, 25],
+      "search_region": [615, 8, 180, 62],
+      "threshold": 0.94,
+      "kind": "live_game_capture",
+      "source": "room-2.png",
+      "sha256": "b157d801a4ddd4fb79d8d8aad61823941f5d5c72b2a5913f2dca505690250917"
+    },
+    "navigation_button_live": {
+      "image": "templates/workshop/collection/navigation/controls/room_nav_live.png",
+      "bbox": [137, 611, 52, 48],
+      "search_region": [115, 585, 100, 92],
+      "threshold": 0.94,
+      "kind": "live_game_capture",
+      "source": "27-workshop-1.png",
+      "sha256": "f3097e07651ee53b902104dc5103e839d778354149db18e3c00dd1ff271dc0ff"
+    },
     "room_1_title": {
       "image": "templates/workshop/collection/room/workshop_1_title.png",
       "bbox": [
@@ -10901,9 +10933,9 @@
     }
   ],
   "limitations": [
-    "Native sprite and embedded-font synthesis only; no video or screenshot pixels.",
-    "Runtime rendering and template thresholds have not been exercised.",
-    "Prefab sample card coordinates are never runtime navigation positions."
+    "Most controls use native sprite and font synthesis. Entries marked live_game_capture use 1280x720 client crops.",
+    "Saved frames cover rooms 1 and 2 without finished output and a six-card navigation page with two open rooms.",
+    "Collection, reward, and warehouse-capacity cancellation still require end-to-end validation in the game."
   ],
   "navigation_viewport": {
     "relative_to": "navigation_popup_title",

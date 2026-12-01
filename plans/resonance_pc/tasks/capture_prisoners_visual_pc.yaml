@@ -1,0 +1,39 @@
+capture_prisoners_visual_pc:
+  meta:
+    role: user_task
+    domain: 整顿中心
+    title: 限额扫荡抓捕囚犯
+    description: 从列车主界面进入指定行动汇总关卡，在当前已选难度扫荡并读取抓捕结算，正常结束后返回主界面。
+    entry_point: true
+    concurrency: exclusive
+    inputs: &capture_inputs
+      - {name: route_id, type: string, description: 行动汇总的完整关卡 ID，例如 gp.action_summary.blade_encirclement.special_order。}
+      - {name: max_sweeps, type: number, strict_integer: true, min: 0, default: 0}
+      - {name: warrant_budget, type: number, strict_integer: true, min: 0, default: 0}
+      - {name: warrants_per_sweep, type: number, strict_integer: true, min: 1, default: 1}
+  steps:
+    capture:
+      action: resonance_pc.capture_prisoners_visual
+      timeout: -1
+      params: &capture_params
+        route_id: "{{ inputs.route_id | default('') }}"
+        max_sweeps: "{{ inputs.max_sweeps }}"
+        warrant_budget: "{{ inputs.warrant_budget }}"
+        warrants_per_sweep: "{{ inputs.warrants_per_sweep }}"
+  returns: "{{ nodes.capture.output }}"
+
+capture_prisoners_at_stage_visual_pc:
+  meta:
+    role: internal
+    domain: 整顿中心
+    title: 在已打开关卡限额扫荡抓捕
+    description: 从指定的行动汇总关卡详情开始，以奖励、捕获结果与返回关卡详情作为本轮的画面依据。
+    entry_point: false
+    concurrency: exclusive
+    inputs: *capture_inputs
+  steps:
+    capture:
+      action: resonance_pc.capture_prisoners_at_stage_visual
+      timeout: -1
+      params: *capture_params
+  returns: "{{ nodes.capture.output }}"

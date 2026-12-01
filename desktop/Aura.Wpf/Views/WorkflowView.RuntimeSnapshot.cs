@@ -119,7 +119,7 @@ public partial class WorkflowView
     private bool HasActiveWorkflowStep() => stepRows.GetValueOrDefault(activeStep)?.State is
         "running" or "started" or "progress" or "stopping" or "waiting_confirmation" or "awaiting_confirmation";
 
-    private static bool IsWorkflowTerminal(string state) => state is "success" or "completed" or "failed" or "cancelled" or "stopped";
+    private static bool IsWorkflowTerminal(string state) => state is "success" or "completed" or "partial" or "failed" or "cancelled" or "stopped";
 
     private static string RuntimeWorkflowState(string state, string fallback) => state switch
     {

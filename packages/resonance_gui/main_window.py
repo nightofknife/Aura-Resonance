@@ -49,6 +49,10 @@ from .logic import (
     PC_PLAYER_DATA_REFRESH_TASK_REF,
     PC_TEAM_RECOMMENDATION_TASK_REF,
     PC_REWARD_COLLECTION_TASK_REF,
+    PC_PRISON_MANAGEMENT_TASK_REF,
+    prison_business_result,
+    prison_continuation_detail,
+    prison_failure_detail,
     extract_final_result,
     extract_deep_dive_scan_result,
     extract_deep_dive_plan_result,
@@ -730,7 +734,9 @@ class ResonanceMainWindow(QMainWindow):
             return
         task = self.workflow_page._selected_task
         try:
-            if task == "trade":
+            if task == "prison_management":
+                self._settings.save_prison_workflow(self.workflow_page.prison_management_panel.settings_patch())
+            elif task == "trade":
                 self._settings.save_trade_inputs(self.trade_page.collect_ui_state())
             elif task == "battle":
                 self._settings.save_battle_inputs(self.battle_page.collect_inputs())
@@ -779,7 +785,12 @@ class ResonanceMainWindow(QMainWindow):
                 snapshots["rewards"] = self.workflow_page.reward_inputs()
                 if not any(snapshots["rewards"].values()):
                     raise ValueError("请至少勾选一个奖励领取环节。")
+            if "prison_management" in steps:
+                validating = "整顿中心经营"
+                snapshots["prison_management"] = self.workflow_page.prison_management_panel.task_inputs()
             validating = "保存设置"
+            if "prison_management" in steps:
+                self._settings.save_prison_workflow(self.workflow_page.prison_management_panel.settings_patch())
             if "trade" in steps:
                 self._settings.save_trade_inputs(self.trade_page.collect_ui_state())
             if "battle" in steps:
@@ -818,6 +829,10 @@ class ResonanceMainWindow(QMainWindow):
                     "step": "battle", "inputs": dict(snapshots["battle"]),
                     "label": "自动战斗", "dispatch": "battle",
                 })
+            elif step == "prison_management":
+                pending.append({"step": step, "task_ref": PC_PRISON_MANAGEMENT_TASK_REF,
+                                "inputs": run_snapshots[step], "label": "整顿中心经营", "dispatch": "pc_task",
+                                "timeout_sec": 0.0})
             elif step == "rewards":
                 pending.append({
                     "step": step, "task_ref": PC_REWARD_COLLECTION_TASK_REF, "inputs": run_snapshots[step],
@@ -1239,9 +1254,17 @@ class ResonanceMainWindow(QMainWindow):
 
     def _show_run_result(self, payload: Mapping[str, Any], failure: RunFailure | None = None) -> None:
         failure = failure or present_run_failure(payload)
-        self.run_detail.show_text(failure.text if failure else render_result_text(payload))
+        detail = failure.text if failure else render_result_text(payload)
+        gui_item = payload.get("gui_item")
+        if (failure and isinstance(gui_item, Mapping) and gui_item.get("task_ref") == PC_PRISON_MANAGEMENT_TASK_REF
+                and extract_status(payload) == "failed" and not payload.get("gui_timeout_cancelled")
+                and not payload.get("gui_soft_stop_requested")):
+            business = prison_business_result(payload, extract_final_result(payload))
+            detail = prison_failure_detail(business, detail)
+            payload = {**payload, "business": business}
+        self.run_detail.show_text(detail)
         if failure:
-            self.history_failure_details.set_report(failure.text, payload)
+            self.history_failure_details.set_report(detail, payload)
         else:
             self.history_failure_details.set_report()
 
@@ -1555,6 +1578,24 @@ class ResonanceMainWindow(QMainWindow):
                             or payload.get("gui_soft_stop_requested")):
                         raise ValueError(failure.text if failure else "作战执行异常或被取消。")
                     state, detail = battle_continuation_detail(result)
+                except ValueError as exc:
+                    self._abort_workflow(str(exc), payload)
+                else:
+                    self.workflow_page.mark_step(step, state, detail)
+                    self.workflow_page.append_log(detail)
+                    self._workflow_current = None
+            elif step == "prison_management":
+                try:
+                    item = payload.get("gui_item")
+                    if not isinstance(item, dict) or item.get("task_ref") != PC_PRISON_MANAGEMENT_TASK_REF:
+                        raise ValueError("整顿中心经营返回了不匹配的任务结果。")
+                    if payload.get("gui_timeout_cancelled") or payload.get("gui_soft_stop_requested") or status == "cancelled":
+                        raise ValueError(failure.text if failure else "整顿中心经营被取消或未收到运行结果。")
+                    if status != "success":
+                        business = prison_business_result(payload, result)
+                        payload = {**payload, "business": business}
+                        raise ValueError(prison_failure_detail(business, failure.text if failure else "整顿中心经营执行失败。"))
+                    state, detail = prison_continuation_detail(result)
                 except ValueError as exc:
                     self._abort_workflow(str(exc), payload)
                 else:
