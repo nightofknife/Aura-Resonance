@@ -613,6 +613,7 @@ public partial class WorkflowView : UserControl
         {
             var steps = new JsonArray();
             JsonObject? trade = null;
+            JsonObject? battleInputs = null;
             foreach (var key in keys)
             {
                 validationTask = key;
@@ -627,7 +628,7 @@ public partial class WorkflowView : UserControl
                         break;
                     case "battle":
                         await battle.LoadAsync();
-                        inputs = battle.CollectInputs();
+                        inputs = battleInputs = battle.CollectInputs();
                         break;
                     case "startup":
                         inputs = Startup();
@@ -656,7 +657,7 @@ public partial class WorkflowView : UserControl
             if (hostBusy || workflowActive || shuttingDown || session.IsShuttingDown) return;
             orderSaveError = "";
             validation = "启动流程";
-            PrepareRun(keys, trade);
+            PrepareRun(keys, trade, battleInputs);
             RuntimeStatusChanged?.Invoke();
             var response = await session.CallAsync("run_workflow", new { steps, options = new { close_on_failure = closeOnFailure } });
             if (!Flag(response["accepted"]))

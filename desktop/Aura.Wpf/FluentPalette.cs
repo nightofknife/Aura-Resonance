@@ -19,6 +19,24 @@ public partial class App
 internal sealed class FluentPalette : IDisposable
 {
     private const string NativeThemePath = "PresentationFramework.Fluent;component/Themes/Fluent";
+    private const int BattleDepthCount = 64;
+    private static readonly double[] FirstBattleDepthHues = [255, 165, 30, 300, 210, 120, 345, 75];
+    private static readonly double[] BattleDepthHueOffsets = [0, 22.5, 11.25, 33.75, 5.625, 28.125, 16.875, 39.375];
+    private static readonly (string State, uint Light, uint LightTint, uint Dark, uint DarkTint)[] BattleStates =
+    [
+        ("Starting",    0xFF09677D, 0xFFDFF6FB, 0xFF83DDF0, 0xFF143442),
+        ("Running",     0xFF1758A6, 0xFFE3EDFF, 0xFF95C3FF, 0xFF1B3050),
+        ("Completed",   0xFF176440, 0xFFE2F4E9, 0xFF89DFAC, 0xFF173B2C),
+        ("Failed",      0xFFA32735, 0xFFFCE7E9, 0xFFFF9DAB, 0xFF49242D),
+        ("Waiting",     0xFF4D596C, 0xFFEDF0F5, 0xFFBEC8DA, 0xFF2A303B),
+        ("NotStarted",  0xFF5D5A5D, 0xFFF3F1F2, 0xFFC8C2C6, 0xFF302D30),
+        ("Skipped",     0xFF6E4B91, 0xFFF2EBFA, 0xFFD4ADEB, 0xFF342A42),
+        ("Partial",     0xFF825600, 0xFFFFF1CB, 0xFFF3D47A, 0xFF423620),
+        ("Unconfirmed", 0xFF954900, 0xFFFFEBDC, 0xFFFFBD88, 0xFF432F22),
+        ("Stopping",    0xFF913867, 0xFFFBE8F1, 0xFFF0A6CE, 0xFF432839),
+        ("Stopped",     0xFF824A42, 0xFFF9EDE8, 0xFFE6ADA0, 0xFF402C29),
+        ("Cancelled",   0xFF61526D, 0xFFF0E9F3, 0xFFC6AFCF, 0xFF362E3C),
+    ];
     private static readonly IReadOnlyDictionary<string, Brush> LightColors = CreateColors(dark: false);
     private static readonly IReadOnlyDictionary<string, Brush> DarkColors = CreateColors(dark: true);
     private static readonly IReadOnlyDictionary<string, Brush> NoColors = new Dictionary<string, Brush>();
@@ -174,6 +192,21 @@ internal sealed class FluentPalette : IDisposable
         Add(0xFF854600, 0xFFFFCF7D, "WarningBrush");
         Add(0xFFA52948, 0xFFFFA7B9, "ErrorBrush");
 
+        for (var depth = 0; depth < BattleDepthCount; depth++)
+        {
+            // Each eight-column band adds a different offset between the original hue families.
+            var hue = (FirstBattleDepthHues[depth % 8] + BattleDepthHueOffsets[depth / 8]) % 360;
+            colors.Add(BattleDepthKey(depth), HslBrush(hue, dark ? .63 : .55, dark ? .77 : .30));
+            colors.Add(BattleDepthKey(depth, tint: true), HslBrush(hue, dark ? .32 : .53, dark ? .16 : .95));
+        }
+        foreach (var (state, light, lightTint, night, nightTint) in BattleStates)
+        {
+            Add(light, night, $"Battle{state}Brush");
+            Add(lightTint, nightTint, $"Battle{state}TintBrush");
+        }
+        Add(0xFF8390A7, 0xFF73829C, "BattleLinkBrush");
+        colors.Add("BattleActivePathBrush", colors["BattleRunningBrush"]);
+
         // Native Fluent templates use different dynamic keys for each control and state.
         Add(0xFF304BD2, 0xFF91A7FF, "AccentButtonBackground", "AccentFillColorDefaultBrush",
             "AccentFillColorSelectedTextBackgroundBrush", "ProgressBarForeground", "TextControlFocusedBorderBrush",
@@ -207,7 +240,62 @@ internal sealed class FluentPalette : IDisposable
         AddBrush(colors, foreground, "BorderBrush", "ShellDividerBrush", "ForegroundBrush", "CaptionBrush",
             "AccentBrush", "ShellCueBrush", "ShellSelectionForegroundBrush", "ShellSelectionStrokeBrush",
             "ShellPickerStrokeBrush", "SupportAccentBrush", "SupportStrokeBrush", "SuccessBrush", "WarningBrush", "ErrorBrush");
+        var link = ContrastInk(SystemColors.HotTrackBrush, background, foreground);
+        var highlight = ContrastInk(SystemColors.HighlightBrush, background, foreground);
+        for (var depth = 0; depth < BattleDepthCount; depth++)
+        {
+            Brush ink = (depth % 3) switch { 0 => foreground, 1 => link, _ => highlight };
+            colors.Add(BattleDepthKey(depth), ink);
+            colors.Add(BattleDepthKey(depth, tint: true), background);
+        }
+        foreach (var (state, _, _, _, _) in BattleStates)
+        {
+            Brush ink = state switch
+            {
+                "Starting" or "Running" => link,
+                "Failed" or "Partial" or "Unconfirmed" => highlight,
+                _ => foreground
+            };
+            colors.Add($"Battle{state}Brush", ink);
+            colors.Add($"Battle{state}TintBrush", background);
+        }
+        colors.Add("BattleLinkBrush", foreground);
+        colors.Add("BattleActivePathBrush", link);
         return colors;
+    }
+
+    internal static string BattleDepthKey(int depth, bool tint = false) =>
+        $"BattleDepth{Math.Max(0, depth) % BattleDepthCount}{(tint ? "TintBrush" : "Brush")}";
+
+    private static SolidColorBrush HslBrush(double hue, double saturation, double lightness)
+    {
+        double chroma = (1 - Math.Abs(2 * lightness - 1)) * saturation;
+        double sector = hue / 60;
+        double secondary = chroma * (1 - Math.Abs(sector % 2 - 1));
+        var (red, green, blue) = sector switch
+        {
+            < 1 => (chroma, secondary, 0d), < 2 => (secondary, chroma, 0d),
+            < 3 => (0d, chroma, secondary), < 4 => (0d, secondary, chroma),
+            < 5 => (secondary, 0d, chroma), _ => (chroma, 0d, secondary)
+        };
+        double offset = lightness - chroma / 2;
+        uint Channel(double value) => (uint)Math.Round((value + offset) * 255);
+        return Solid(0xFF000000u | Channel(red) << 16 | Channel(green) << 8 | Channel(blue));
+    }
+
+    private static Brush ContrastInk(SolidColorBrush candidate, Brush background, Brush fallback)
+    {
+        if (background is not SolidColorBrush surface)
+            return fallback;
+        static double Linear(byte channel)
+        {
+            double value = channel / 255d;
+            return value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
+        }
+        static double Luminance(Color color) => .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
+        var ink = Luminance(candidate.Color);
+        var paper = Luminance(surface.Color);
+        return (Math.Max(ink, paper) + .05) / (Math.Min(ink, paper) + .05) >= 4.5 ? candidate : fallback;
     }
 
     private static void AddBrush(Dictionary<string, Brush> colors, Brush brush, params string[] keys)

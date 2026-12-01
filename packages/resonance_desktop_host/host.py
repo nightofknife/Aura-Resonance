@@ -19,6 +19,7 @@ from packages.resonance_gui import logic
 from packages.resonance_gui.bridge import RunnerBridge
 from packages.resonance_gui.independent_progress_controller import IndependentProgressController
 from packages.resonance_gui.update_checker import find_available_update
+from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA, battle_progress_summary
 
 from .settings import GAME_EXECUTABLE, GAME_NAME, Settings, object_value
 from .tasks import (
@@ -84,7 +85,7 @@ class DesktopHost(QObject):
         self._bridge.logMessage.connect(self._log_event)
         self._bridge.closeCompleted.connect(self._bridge_closed)
         self._bridge.closeFailed.connect(self._bridge_close_failed)
-        for signal in (self._bridge.tradeProgress, self._bridge.calculationRecordingProgress,
+        for signal in (self._bridge.battleProgress, self._bridge.tradeProgress, self._bridge.calculationRecordingProgress,
                        self._bridge.eternalScuffleProgress, self._bridge.affixRefreshProgress,
                        self._bridge.deepDiveLoopProgress, self._bridge.deepDivePlannedRunProgress):
             signal.connect(self._backend_progress)
@@ -188,8 +189,13 @@ class DesktopHost(QObject):
                 state["log_root"] = str(resolve_log_root(self._root, configured))
             except (OSError, TypeError, ValueError):
                 state["log_root"] = None
+        latest = self._latest_progress
+        if latest and latest.get("battle_progress"):
+            observed = self._bridge.battle_progress_snapshot(latest.get("cid", ""))
+            if observed:
+                latest = {**latest, "battle_progress": observed}
         return {**state, "target": self._target, "bridge_status": self._bridge_status,
-                "latest_progress": self._latest_progress, "last_result": self._last_result,
+                "latest_progress": latest, "last_result": self._last_result,
                 "workflow_results": self._workflow_results,
                 "root_path": str(self._root)}
 
@@ -412,6 +418,8 @@ class DesktopHost(QObject):
         if item.task_id:
             self._progress.progress(item.task_id, event)
         data = {**event, **self._route(), "phase": "event", **(self._inspector_view or {})}
+        if item.kind == "battle_run":
+            data["battle_progress"] = event["payload"]
         self._latest_progress = data
         self._emit("progress", data)
 
@@ -490,7 +498,18 @@ class DesktopHost(QObject):
                     summary["passenger"] = passenger
             data["trade_summary"] = summary
         if active.kind == "battle_run":
-            data["battle_cleanup"] = logic.extract_battle_cleanup_evidence(payload, expected_cid=self._cid)
+            evidence = logic.extract_battle_cleanup_evidence(payload, expected_cid=self._cid)
+            data["battle_cleanup"] = evidence
+            # A run can finish before the UI queue delivers its final event. The
+            # durable root receipt supersedes that event and survives the next workflow step.
+            snapshot = logic.extract_battle_progress_snapshot(payload, expected_cid=self._cid)
+            latest = self._bridge.battle_progress_snapshot(self._cid)
+            if evidence:
+                header = {**latest, "schema": BATTLE_PROGRESS_SCHEMA, "cid": self._cid,
+                          "stage": evidence.get("status", ""), **snapshot}
+                data["battle_progress"] = battle_progress_summary(header, {**snapshot.get("result", {}), **evidence})
+            elif latest:
+                data["battle_progress"] = latest
         if active.task_id:
             self._complete_inspector(active, data, final)
             data.update(self._inspector_view or {})

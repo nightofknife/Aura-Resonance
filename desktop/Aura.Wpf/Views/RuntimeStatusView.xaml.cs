@@ -13,7 +13,14 @@ internal partial class RuntimeStatusView : UserControl
 
     private readonly RunStatusModel _model;
     private readonly DesktopSession _session;
-    private readonly RuntimeFreightView _freight;
+    private readonly ProgressTreeView _freightTree = new("Freight", "货运进度图", keepAncestorsVisible: true);
+    private readonly ProgressTreeView _battleTree = new("Battle", "战斗进度图");
+    private FreightProgress? _freightRun;
+    private bool _freightFocused;
+    private ProgressTreeSnapshot? _renderedFreight;
+    private object? _battleIdentity;
+    private bool _battleFocused;
+    private ProgressTreeSnapshot? _renderedBattle;
     private readonly Dictionary<string, TimelineRow> _rows = new(StringComparer.Ordinal);
     private RuntimeSnapshot? _previous;
     private (string Kind, string Task, string Unit, FreightProgress? Freight, long? PlanRevision)? _meterScope;
@@ -25,8 +32,8 @@ internal partial class RuntimeStatusView : UserControl
         _model = model;
         _session = session;
         InitializeComponent();
-        _freight = new RuntimeFreightView();
-        FreightHost.Content = _freight;
+        FreightHost.Content = _freightTree;
+        BattleSection.Content = _battleTree;
         CurrentStatusIcon.IsVisibleChanged += CurrentStatusVisibilityChanged;
         Loaded += (_, _) =>
         {
@@ -95,11 +102,85 @@ internal partial class RuntimeStatusView : UserControl
         UpdateMeasurement(snapshot, previous, workflow);
         UpdateCurrentStatusIcon(CurrentCardState(snapshot, showFreight),
             CurrentMeasurement.Visibility == Visibility.Visible || WorkflowMeasurement.Visibility == Visibility.Visible);
-        FreightHost.Visibility = VisibleIf(showFreight);
-        if (showFreight || snapshot.Freight is null && previous?.Freight is not null)
-            _freight.Update(snapshot.Freight, snapshot.State);
+        UpdateFreightTree(snapshot, showFreight);
 
+        UpdateBattleTree(snapshot);
         _previous = snapshot;
+    }
+
+    private void UpdateFreightTree(RuntimeSnapshot snapshot, bool focused)
+    {
+        var freight = snapshot.Freight;
+        var changedRun = !ReferenceEquals(freight, _freightRun);
+        if (changedRun)
+        {
+            _freightTree.SetNodes([]);
+            _renderedFreight = null;
+            _freightRun = freight;
+        }
+        FreightHost.Visibility = VisibleIf(freight != null && (focused || freight.Stage.Length > 0));
+        var toggleSection = (changedRun || focused != _freightFocused) && FreightHost.IsExpanded != focused;
+        _freightFocused = focused;
+        if (toggleSection)
+            FreightHost.IsExpanded = focused; // Expanded renders the latest snapshot.
+        else if (FreightHost.IsExpanded && freight != null)
+            RenderFreight(snapshot);
+    }
+
+    private void FreightSectionExpanded(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(e.OriginalSource, FreightHost))
+            RenderFreight(_model.Current);
+    }
+
+    private void RenderFreight(RuntimeSnapshot snapshot)
+    {
+        if (snapshot.Freight is not { } freight) return;
+        var tree = freight.TreeSnapshot(_freightFocused ? CurrentCardState(snapshot, true) : freight.State);
+        if (ReferenceEquals(_renderedFreight, tree)) return;
+        _freightTree.SetNodes(tree.Nodes, tree.ActiveNodeId);
+        _renderedFreight = tree;
+    }
+
+    private static bool FocusBattleTree(RuntimeSnapshot snapshot) =>
+        snapshot.Kind != "workflow" || snapshot.ActiveStep == "battle" ||
+        IsTerminal(snapshot.State) && snapshot.Steps.Any(step => step.Id == "battle" && step.State == "failed");
+
+    private void UpdateBattleTree(RuntimeSnapshot snapshot)
+    {
+        var battle = snapshot.Battle;
+        BattleSection.Visibility = VisibleIf(battle is { Nodes.Count: > 0 });
+        var identity = battle is null ? null : _model.CurrentIdentity;
+        var changedRun = !ReferenceEquals(identity, _battleIdentity);
+        if (changedRun)
+        {
+            if (_renderedBattle is not null)
+                _battleTree.SetNodes([]);
+            _renderedBattle = null;
+            _battleIdentity = identity;
+        }
+        if (battle is not { Nodes.Count: > 0 })
+            return;
+
+        var focusBattle = FocusBattleTree(snapshot);
+        if (changedRun || focusBattle != _battleFocused)
+            BattleSection.IsExpanded = focusBattle;
+        _battleFocused = focusBattle;
+        if (BattleSection.IsExpanded)
+            RenderBattle(battle);
+    }
+
+    private void BattleSectionExpanded(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(e.OriginalSource, BattleSection) && _model.Current.Battle is { } battle)
+            RenderBattle(battle);
+    }
+
+    private void RenderBattle(ProgressTreeSnapshot battle)
+    {
+        if (ReferenceEquals(_renderedBattle, battle)) return;
+        _battleTree.SetNodes(battle.Nodes, battle.ActiveNodeId);
+        _renderedBattle = battle;
     }
 
     private void SetStatusBadge(string state, bool announce)
@@ -115,7 +196,7 @@ internal partial class RuntimeStatusView : UserControl
 
     private void UpdateTask(RuntimeSnapshot snapshot, bool hasFreight)
     {
-        var step = snapshot.Kind == "workflow" && (hasFreight || !IsTerminal(snapshot.State))
+        var step = snapshot.Kind == "workflow" && (hasFreight || snapshot.ActiveStep == "battle" || !IsTerminal(snapshot.State))
             ? snapshot.Steps.FirstOrDefault(candidate => candidate.Id == snapshot.ActiveStep)?.Label : null;
         var title = !string.IsNullOrWhiteSpace(step) ? step : snapshot.Title;
         if (string.IsNullOrWhiteSpace(title))

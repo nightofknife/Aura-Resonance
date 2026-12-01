@@ -19,3 +19,19 @@ suite. Experimental releases can reuse successful source CI from the same
 Test doubles for framework services should implement the public interface they
 stand in for. Avoid assertions on raw workflow source or private implementation
 details unless that exact structure is the documented contract.
+
+### Freight tree in the Windows status page
+
+From the repository root with the project Python environment and .NET 10, the
+following replays both the completed run and a failure on the second cup through
+the WPF status page. The fixture supplies offline game I/O.
+
+```powershell
+$tempDir = (New-Item -ItemType Directory -Force .pytest_tmp/freight-tree-check/temp).FullName
+$env:TEMP = $env:TMP = $env:TMPDIR = $tempDir
+$traces = '.pytest_tmp/freight-tree-check/protocol'
+python -m pytest -q tests/unit/test_freight_desktop_progress.py --basetemp=$traces
+$success = (Get-ChildItem $traces -Recurse -Filter runner.jsonl).FullName
+$failure = (Get-ChildItem $traces -Recurse -Filter failure.jsonl).FullName
+dotnet run --project tests/smoke/FreightProgressTreeChecks -- $success $failure
+```

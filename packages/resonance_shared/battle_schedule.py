@@ -16,6 +16,20 @@ GAME_TIMEZONE = timezone(timedelta(hours=8), "Asia/Shanghai")
 GAME_REFRESH_HOUR = 5
 MAX_JOBS = 50
 MAX_RUN_COUNT = 9999
+BATTLE_PROGRESS_EVENT = "task.resonance_pc_battle_plan_progress"
+BATTLE_PROGRESS_SCHEMA = "resonance_pc.battle_plan_progress.v1"
+
+
+def battle_progress_summary(snapshot: Mapping[str, Any], result: Mapping[str, Any]) -> dict[str, Any]:
+    """Project the current receipt without sending the complete challenge history on every event."""
+    summary = {key: value for key, value in snapshot.items() if key != "result"}
+    for key in ("status", "effective_date", "weekday", "counts", "cleanup", "stop_reason",
+                "job_results", "structural_types", "structural"):
+        if key in result:
+            summary[key] = result[key]
+    receipts = result.get("results")
+    summary["latest_result"] = receipts[-1:] if isinstance(receipts, list) else []
+    return summary
 
 
 def battle_game_day(now: datetime | None = None) -> tuple[str, str]:

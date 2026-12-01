@@ -9,7 +9,8 @@ internal sealed record RuntimeStep(string Id, string Label, string State);
 
 internal sealed record RuntimeSnapshot(string Kind, string State, string Title, string Detail,
     IReadOnlyList<RuntimeStep> Steps, string ActiveStep, int CompletedSteps, int TotalSteps,
-    double? Done, double? Total, string Unit, FreightProgress? Freight, bool CanStop, string? DetailsDestination);
+    double? Done, double? Total, string Unit, FreightProgress? Freight, bool CanStop, string? DetailsDestination,
+    ProgressTreeSnapshot? Battle = null);
 
 internal sealed class RunStatusModel
 {
@@ -22,6 +23,7 @@ internal sealed class RunStatusModel
         internal string Mode { get; } = mode;
         internal string Cid { get; set; } = "";
         internal bool HasLiveProgress { get; set; }
+        internal BattleProgress? Battle { get; set; }
 
         internal bool MatchesRoute(JsonObject data) => Text(data, "task_id") == TaskId &&
             Text(data, "task_ref") == TaskRef && Text(data, "mode") == Mode;
@@ -74,6 +76,7 @@ internal sealed class RunStatusModel
     }
 
     internal RuntimeSnapshot Current { get; private set; }
+    internal object? CurrentIdentity => SelectOperation()?.Identity;
     internal event Action? Changed;
 
     internal async Task StopAsync()
@@ -275,7 +278,7 @@ internal sealed class RunStatusModel
 
         var stage = Text(data, "stage");
         var cancelFailed = name == "failure" && stage == "cancel_task";
-        if (name == "failure" && !cancelFailed && stage is not ("run_task" or "run_pc_task" or "preview_pc_trade")) return false;
+        if (name == "failure" && !cancelFailed && stage is not ("run_task" or "run_pc_task" or "run_pc_battle" or "preview_pc_trade")) return false;
 
         var view = data["view"] as JsonObject;
         var fallback = operation.Snapshot;
@@ -295,6 +298,17 @@ internal sealed class RunStatusModel
         };
         var title = First(Text(data, "label"), Text(data["item"] as JsonObject, "label"), fallback.Title);
         var next = fallback with { State = state, Title = title, Detail = detail };
+        if (Text(data, "active_kind") == "battle_run")
+        {
+            var battle = host.Battle ??= _workflow.CreateHostBattleProgress();
+            if (finish)
+            {
+                battle.ObserveResult(data);
+                battle.Finish(state);
+            }
+            else battle.Observe(data, fromSnapshot);
+            next = next with { Battle = battle.Snapshot };
+        }
         if (view is not null)
         {
             var meter = view["meter"] as JsonArray;

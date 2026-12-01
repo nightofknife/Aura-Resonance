@@ -13,6 +13,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
+from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA
 from packages.resonance_shared.freight_parameters import effective_freight_inputs
 from packages.resonance_shared.market_proxy import (
     normalize_market_proxy,
@@ -1133,6 +1134,13 @@ def extract_battle_cleanup_evidence(
     public = extract_final_result(payload)
     if public.get("schema") == BATTLE_RESULT_SCHEMA:
         return public
+    return extract_battle_progress_snapshot(payload, expected_cid=expected_cid).get("result", {})
+
+
+def extract_battle_progress_snapshot(
+    payload: Mapping[str, Any] | None, *, expected_cid: str,
+) -> dict[str, Any]:
+    """Find the dispatcher's own receipt, including on an interrupted task."""
     data: Any = normalize_run_payload(payload)
     for _ in range(6):
         if not isinstance(data, Mapping):
@@ -1141,11 +1149,11 @@ def extract_battle_cleanup_evidence(
         if isinstance(framework, Mapping):
             progress = framework.get("battle_plan_progress")
             if (isinstance(progress, Mapping) and expected_cid
-                    and progress.get("schema") == "resonance_pc.battle_plan_progress.v1"
+                    and progress.get("schema") == BATTLE_PROGRESS_SCHEMA
                     and progress.get("cid") == expected_cid):
                 partial = progress.get("result")
                 if isinstance(partial, Mapping) and partial.get("schema") == BATTLE_RESULT_SCHEMA:
-                    return dict(partial)
+                    return dict(progress)
         if isinstance(data.get("final_result"), Mapping):
             data = data["final_result"]
             continue

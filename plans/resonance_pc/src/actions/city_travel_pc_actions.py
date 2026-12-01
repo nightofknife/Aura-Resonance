@@ -23,7 +23,7 @@ from ._city_panel_vision import CityPanelVisionError, VISIT_REGION, VISIT_THRESH
 from ._depart_button_vision import DepartButtonError, wait_depart_button
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
 from ._departure_fatigue_observation import read_departure_fatigue
-from ._operation_progress import observe_operation
+from ._operation_progress import has_operation_observer, observe_operation
 from ._cancellable_wait import sleep_slices
 from ._freight_trailer_policy import validate_trailer_options, verified_quota_skip
 from ._intercity_map_drag import perform_map_drag
@@ -67,6 +67,7 @@ _PASSENGER_ARRIVAL_REGION = [30, 470, 540, 180]
 _TRAVEL_HORN_TEMPLATE = "templates/navigation/travel/horn.png"
 _TRAVEL_HORN_REGION = [960, 640, 80, 80]
 _TRAVEL_HORN_THRESHOLD = 0.90
+_ROAD_OBSERVATION_INTERVAL = 5.0
 _AUTO_PICKUP_POINT = (770, 400)
 _AUTO_PICKUP_INTERVAL = 0.5
 
@@ -1143,12 +1144,15 @@ def resonance_pc_intercity_depart_and_wait(
     if use_trailer:
         # Import locally: the standalone operation reuses navigation observation constants.
         from .trailer_service_pc_actions import resonance_pc_use_trailer_service_from_map
+        observe_operation("travel.trailer", "请求拖车服务", "started")
         trailer = resonance_pc_use_trailer_service_from_map(
             daily_first_n=trailer_daily_first_n, payment=trailer_payment,
             app=app, ocr=ocr, vision=vision,
         )
         trailer_attempts.append(trailer)
         if verified_quota_skip(trailer):
+            observe_operation("travel.trailer", "拖车额度已用完，转普通出发", "skipped",
+                              reason=trailer.get("reason"))
             logger.info("[IntercityDeparture] towing quota ended; ordinary departure reason=%s", trailer["reason"])
         elif (trailer.get("success") is True and trailer.get("status") == "departed"
               and trailer.get("submitted") is True and trailer.get("departed") is True
@@ -1265,6 +1269,7 @@ class _TravelPickup:
         self.click_count = 0
         self.next_click_at = 0.0
         self.horn_present: Optional[bool] = None
+        self.last_pickup_report = -float("inf")
         self.end_reason = "finished"
 
     def __enter__(self) -> "_TravelPickup":
@@ -1296,6 +1301,10 @@ class _TravelPickup:
         present = bool(match.get("found"))
         if present != self.horn_present:
             logger.info("[AutoPickup] %s confidence=%.4f", "resumed" if present else "paused", match.get("confidence", 0.0))
+            if present:
+                observe_operation("travel.road_visible", "已识别行车界面", "completed", horn_observed=True)
+            elif self.horn_present is True:
+                observe_operation("travel.pickup_paused", "未识别行车提示，暂停拾取", "progress")
             self.horn_present = present
         _check_intercity_cancelled()
         if time.monotonic() >= deadline:
@@ -1304,6 +1313,10 @@ class _TravelPickup:
             _check_intercity_cancelled()
             self.app.click(x=_AUTO_PICKUP_POINT[0], y=_AUTO_PICKUP_POINT[1])
             self.click_count += 1
+            # Give the UI an input count, never an inferred item or a frame-rate stream.
+            if now - self.last_pickup_report >= 5.0:
+                self.last_pickup_report = now
+                observe_operation("travel.pickup", "途中拾取操作", "progress", click_count=self.click_count)
         self.next_click_at = time.monotonic() + self.interval_sec
 
     def wait(self, deadline: float, max_wait_sec: float = 3.0, *,
@@ -1379,6 +1392,22 @@ def _confirmed_passenger_arrival(app: Any, vision: Any) -> Dict[str, Any]:
     return {"confirmed": True, "observations": observations}
 
 
+def _observe_ordinary_travel(app: Any, vision: Any, deadline: float) -> bool:
+    # The arrival button and city-entry crops both exclude the horn.
+    try:
+        match = _match_template_in_region(
+            app, vision, _TRAVEL_HORN_TEMPLATE, _TRAVEL_HORN_REGION, _TRAVEL_HORN_THRESHOLD,
+            use_grayscale=False, require_valid_capture=True,
+        )
+    except IntercityDestinationError:
+        return False  # The optional read cannot fail the actual trip.
+    _check_intercity_cancelled()
+    if match.get("found") and time.monotonic() < deadline:
+        observe_operation("travel.road_visible", "已识别行车界面", "completed", horn_observed=True)
+        return True
+    return False
+
+
 def _wait_intercity_arrival_loop(
     timeout_sec: float, interval_sec: float, arrival_template: str,
     arrival_template_region: Optional[List[int]], arrival_template_threshold: float,
@@ -1393,6 +1422,7 @@ def _wait_intercity_arrival_loop(
     interval = max(float(interval_sec), 0.1)
     started = time.monotonic()
     deadline = started + timeout
+    next_road_probe = started if has_operation_observer() and not pickup.enabled else math.inf
     gear_recovery = (TravelGearRecovery(app, vision, started=started, check_cancelled=_check_intercity_cancelled)
                      if pickup.enabled else None)
     escort = None
@@ -1522,6 +1552,10 @@ def _wait_intercity_arrival_loop(
                     app, vision, started=time.monotonic(), check_cancelled=_check_intercity_cancelled,
                 )
             continue
+        now = time.monotonic()
+        if next_road_probe <= now < deadline:
+            road_visible = _observe_ordinary_travel(app, vision, deadline)
+            next_road_probe = math.inf if road_visible else time.monotonic() + _ROAD_OBSERVATION_INTERVAL
         wait_interval = interval
         if escort is not None:
             wait_interval = min(interval, max(0.0, escort.next_check_at - time.monotonic()))

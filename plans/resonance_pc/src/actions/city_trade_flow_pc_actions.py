@@ -322,7 +322,7 @@ def _with_trade_progress(func: Callable[..., Any]) -> Callable[..., Any]:
                 await reporter.emit("task", "started")
             def operation_observer(operation: Dict[str, Any]) -> None:
                 stage = operation["key"].split(".", 1)[0]
-                if stage == "travel" and reporter.operation_stage == "reposition":
+                if stage in {"travel", "sparkling_water", "bento", "fatigue_medicine"} and reporter.operation_stage == "reposition":
                     stage = "reposition"
                 _report_worker(stage, "progress", data={"operation": operation})
 
@@ -628,6 +628,7 @@ def _probe_shop_menu(app: Any, vision: Any) -> Dict[str, Any]:
 
 def _enter_exchange(*, city_name: str, app: Any, vision: Any, city_shop_data: Any) -> Dict[str, Any]:
     point = city_shop_data.resolve_shop_point(city_name=city_name, shop_name="交易所")
+    observe_operation("city_trade.enter", "进入交易所", "started", city_name=city_name)
     try:
         entry = enter_resolved_city_shop(
             point, app=app, vision=vision, check_cancelled=_check_trade_cancelled,
@@ -642,6 +643,7 @@ def _enter_exchange(*, city_name: str, app: Any, vision: Any, city_shop_data: An
     match = entry["last_observation"]["menu"]
     ready = {**entry, "entry_type": "exchange", "point": point,
              "stable_matches": _SHOP_MENU_READY_STABLE_MATCHES, "match": match, "last_match": match}
+    observe_operation("city_trade.enter", "交易所菜单已确认", "completed", city_name=city_name, menu_confirmed=True)
     return {"success": True, "page_state": "shop_page", "click": point, "menu_ready": ready}
 
 
@@ -1712,11 +1714,16 @@ def _execute_city_trade_inside_current_city_scoped(
         buy.get("page_state") if isinstance(buy, dict) else None,
         dict(_WORKER_PROGRESS_CONTEXT.get()),
     )
+    if return_to_main:
+        observe_operation("city_trade.return", "离开交易所", "started", city_name=current_city, source_page="shop_page")
     main = resonance_pc_go_city_main_direct(app=app, vision=vision) if return_to_main else None
     if return_to_main and (main.get("success") is not True or main.get("page_state") != "city_main"):
         _raise_error("trade_main_not_restored", "City trade did not return to main", {
             **main, "city_trade": {"success": True, "page_state": "shop_page",
                                   "current_city": current_city, "sell": sell, "buy": buy}})
+    if return_to_main:
+        observe_operation("city_trade.return", "已返回站场", "completed", city_name=current_city,
+                          source_page="shop_page", main_confirmed=True)
     logger.info(
         "[CityTrade] phase=completed city=%s sold_confirmed=%s buy_confirmed=%s page_state=%s context=%s",
         current_city,

@@ -22,6 +22,10 @@ def utc_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def has_operation_observer() -> bool:
+    return _OBSERVER.get() is not None
+
+
 @contextmanager
 def operation_progress(observer: Callable[..., None] | None) -> Iterator[None]:
     token = _OBSERVER.set(observer)

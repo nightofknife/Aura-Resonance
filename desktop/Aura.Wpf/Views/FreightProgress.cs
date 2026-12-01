@@ -8,7 +8,7 @@ using static Aura.Wpf.WorkflowUi;
 
 namespace Aura.Wpf;
 
-internal sealed class FreightProgress(JsonObject inputs)
+internal sealed partial class FreightProgress(JsonObject inputs)
 {
     internal sealed class Phase(string key, string state = "waiting", string detail = "")
     {
@@ -87,7 +87,7 @@ internal sealed class FreightProgress(JsonObject inputs)
         ["passenger_planning"] = "安排附加客运", ["passenger_recruit"] = "传单揽客", ["passenger_settlement"] = "客运结算",
         ["city_trade"] = "城市交易", ["books"] = "使用进货书", ["leg"] = "执行路线", ["sell"] = "售出货物",
         ["buy"] = "购买货物", ["negotiation"] = "协商", ["travel"] = "前往下一城市", ["arrival"] = "到达城市",
-        ["black_moon_local_purchase"] = "黑月本地采购",
+        ["black_moon_local_purchase"] = "黑月本地采购", ["carriage"] = "车厢编组",
         ["investment"] = "蜃息岛投资", ["trade_goods_investment"] = "交易品投资", ["rubbish_recycling"] = "倒垃圾",
         ["sparkling_water"] = "喝气泡水", ["bento"] = "吃便当", ["fatigue_medicine"] = "使用疲劳药",
         ["final_sale"] = "终点清仓", ["route"] = "执行路线", ["task"] = "任务"
@@ -123,12 +123,24 @@ internal sealed class FreightProgress(JsonObject inputs)
 
     internal bool Apply(JsonObject envelope, bool stopping)
     {
+        var payload = envelope["payload"] as JsonObject ?? envelope;
+        var previousSequence = sequence;
+        var transferBefore = repositionLeg;
+        var wasActive = FrozenState.Length == 0 && !taskSucceeded && !stopping;
+        if (!ApplyEvent(envelope, stopping)) return false;
+        cachedTree = null;
+        if (wasActive && sequence != previousSequence) ObserveTree(payload, transferBefore);
+        return true;
+    }
+
+    private bool ApplyEvent(JsonObject envelope, bool stopping)
+    {
         var payload = Object(envelope["payload"]);
         if (payload.Count == 0) payload = envelope;
         if (Text(payload["schema"]) != "resonance_pc.trade_progress.v1") return false;
         var cid = First(Text(payload["cid"]), Text(envelope["cid"]));
         var nextSequence = Integer(payload["sequence"]);
-        if ((Cid.Length > 0 && cid != Cid) || nextSequence == null || nextSequence <= sequence) return false;
+        if (cid.Length == 0 || (Cid.Length > 0 && cid != Cid) || nextSequence == null || nextSequence <= sequence) return false;
         var data = Object(payload["data"]);
         var revision = data.ContainsKey("route_revision") ? Integer(data["route_revision"]) : Revision;
         if (revision == null || revision < Revision) return false;
@@ -159,9 +171,30 @@ internal sealed class FreightProgress(JsonObject inputs)
             return acceptState || passenger != null;
         }
 
+        if (stage == "travel" && HasPlan && revision == plannedRevision)
+        {
+            if (GetRouteSegment(payload) is not { } leg || leg.FromVisit != (RuntimeVisit ?? Cities.FirstOrDefault()?.Index) ||
+                !MatchesVisit(payload["city_index"], leg.FromVisit) ||
+                !MatchesCity(payload["current_city"], leg.From)) return false;
+        }
+        if (HasPlan && revision == plannedRevision && stage is "leg" or "arrival")
+        {
+            if (GetRouteSegment(payload) is not { } leg) return false;
+            bool atDestination = state == "completed" && TravelArrived(Object(data["travel"]));
+            if (RuntimeVisit is { } at && at != leg.FromVisit && !(atDestination && at == leg.ToVisit)) return false;
+            bool destinationPacket = stage == "arrival" && atDestination;
+            if (!MatchesVisit(payload["city_index"], destinationPacket ? leg.ToVisit : leg.FromVisit) ||
+                !MatchesCity(payload["current_city"], destinationPacket ? leg.To : leg.From)) return false;
+        }
         var cityIndex = ResolveCity(payload, stage, state);
         var city = cityIndex == null ? null : Cities.FirstOrDefault(c => c.Index == cityIndex);
+        if (HasPlan && revision == plannedRevision && (InCityPhase(stage) || stage == "negotiation") &&
+            payload["city_index"] != null && (city == null || !MatchesVisit(payload["city_index"], city.Index))) return false;
         var phaseKey = ResolvePhase(payload, stage, state, city);
+        if (HasPlan && revision == plannedRevision && InCityPhase(phaseKey) && city != null &&
+            (!MatchesCity(payload["current_city"], city.Name) ||
+             RuntimeSegment != null && RuntimeSegment.FromVisit == city.Index ||
+             RuntimeVisit != city.Index && (!IsExpectedVisit(city) || Text(payload["current_city"]) != city.Name))) return false;
         var phase = city?.Phases.Find(item => item.Key == phaseKey);
         var checkpoint = (stage is "sparkling_water" or "bento" or "fatigue_medicine") &&
             data["scope"] != null && data["phase"] != null ? $"{Text(data["scope"])}:{Text(data["phase"])}" : "";
@@ -295,7 +328,10 @@ internal sealed class FreightProgress(JsonObject inputs)
                     PlanChanged = true;
                     if (data["summary"] is JsonObject summary) Merge(Summary, summary);
                     foreach (var key in new[] { "committed_segment", "provisional_route", "visit_offset" })
+                    {
                         if (data.ContainsKey(key)) Summary[key] = data[key]?.DeepClone();
+                        else if (replace && !Object(data["summary"]).ContainsKey(key)) Summary.Remove(key);
+                    }
                     if (replace)
                     {
                         plannedRevision = revision.Value;
@@ -304,7 +340,9 @@ internal sealed class FreightProgress(JsonObject inputs)
                         explicitPlan = visits is JsonArray { Count: > 0 };
                         Cities = explicitPlan ? ReadCities(visits) : InferCities(Route);
                         Reposition = Clone(Object(data["reposition"] ?? Object(data["summary"])["reposition"]));
-                        AdoptRuntimePlan(previousCities, segment is JsonObject ? Int(offset) : 0);
+                        var completedLegs = segment is JsonObject ? Int(offset) : SharedVisitedPrefix(previousCities);
+                        AlignTreeRoute(previousCities, completedLegs);
+                        AdoptRuntimePlan(previousCities, completedLegs);
                     }
                     PlanAdopted = Route.Count > 0 && Text(Summary["status"]) is not
                         ("failed" or "error" or "blocked" or "no_plan" or "no_positive_profit_route");
@@ -373,7 +411,8 @@ internal sealed class FreightProgress(JsonObject inputs)
 
     private void AdoptRuntimePlan(List<City> previousCities, long completedLegs)
     {
-        if (completedLegs > 0 && completedLegs < Cities.Count && completedLegs < previousCities.Count &&
+        if (completedLegs >= 0 && completedLegs < Cities.Count && completedLegs < previousCities.Count &&
+            (completedLegs > 0 || ConfirmedVisits.Contains(previousCities[0].Index)) &&
             previousCities.Take((int)completedLegs + 1).Select(c => (c.Index, c.Name))
                 .SequenceEqual(Cities.Take((int)completedLegs + 1).Select(c => (c.Index, c.Name))))
         {
@@ -404,6 +443,19 @@ internal sealed class FreightProgress(JsonObject inputs)
             confirmedVisits.Add(first.Index);
             RuntimeActivity = new(first.Index, "city", "city", "识别货运起点", "", "completed");
         }
+    }
+
+    private int SharedVisitedPrefix(List<City> previous)
+    {
+        int last = -1;
+        while (last + 1 < previous.Count && last + 1 < Cities.Count)
+        {
+            var old = previous[last + 1];
+            var next = Cities[last + 1];
+            if (old.Index != next.Index || old.Name != next.Name || !ConfirmedVisits.Contains(old.Index)) break;
+            last++;
+        }
+        return last;
     }
 
     private void ObserveRuntimeCity(JsonObject payload, JsonObject data, JsonObject operation, string stage,
@@ -454,10 +506,16 @@ internal sealed class FreightProgress(JsonObject inputs)
         if (Integer(payload["leg_index"]) is not { } index || index < 0 || index >= Cities.Count - 1)
             return null;
         var leg = RouteSegmentAt((int)index);
-        var from = Text(payload["from_city"]);
-        var to = Text(payload["to_city"]);
-        return (from.Length == 0 || from == leg.From) && (to.Length == 0 || to == leg.To) ? leg : null;
+        var detail = Object(Object(Object(payload["data"])["operation"])["detail"]);
+        return MatchesCity(payload["from_city"], leg.From) && MatchesCity(payload["to_city"], leg.To) &&
+            MatchesCity(detail["from_city_name"], leg.From) && MatchesCity(detail["to_city_name"], leg.To) ? leg : null;
     }
+
+    private static bool MatchesCity(JsonNode? city, string expected) =>
+        Text(city) is not { Length: > 0 } name || name == expected;
+
+    private static bool MatchesVisit(JsonNode? reported, int? expected) =>
+        reported == null || Integer(reported) is { } index && index == expected;
 
     private Segment RouteSegmentAt(int index) => new(index, Cities[index].Index, Cities[index + 1].Index,
         Cities[index].Name, Cities[index + 1].Name, false, false);
@@ -498,8 +556,13 @@ internal sealed class FreightProgress(JsonObject inputs)
     private void ObserveDeparture(Segment leg, JsonObject operation)
     {
         var detail = Object(operation["detail"]);
-        var confirmed = detail["departure_confirmed"]?.GetValueKind() == JsonValueKind.True ||
-            Text(operation["key"]) == "travel.departure_confirming" && detail["confirmed"]?.GetValueKind() == JsonValueKind.True;
+        var confirmed = Text(operation["key"]) switch
+        {
+            "travel.wait_arrival" => detail["departure_confirmed"]?.GetValueKind() == JsonValueKind.True,
+            "travel.departure_confirming" => detail["confirmed"]?.GetValueKind() == JsonValueKind.True,
+            "travel.road_visible" => detail["horn_observed"]?.GetValueKind() == JsonValueKind.True,
+            _ => false
+        };
         if (!confirmed) return;
         RuntimeSegment = leg with { DepartureConfirmed = true };
     }
@@ -511,9 +574,16 @@ internal sealed class FreightProgress(JsonObject inputs)
             Flag(detail["arrival_confirmed"]) && Text(detail["arrival_status"], "arrived") == "arrived";
     }
 
-    private static bool TravelArrived(JsonObject travel) => Flag(travel["success"]) &&
-        Text(travel["status"]) is not ("blocked" or "failed" or "cancelled") &&
-        (Text(travel["arrival_status"]) == "arrived" || Flag(Object(travel["arrival"])["success"]));
+    private static bool TravelArrived(JsonObject travel)
+    {
+        if (travel["success"]?.GetValueKind() != JsonValueKind.True ||
+            Text(travel["status"]) is "blocked" or "failed" or "cancelled") return false;
+        var arrival = Text(travel["arrival_status"]);
+        if (arrival.Length > 0) return arrival == "arrived";
+        // Older completed travel receipts return the confirmed city page directly.
+        return Object(travel["arrival"])["success"]?.GetValueKind() == JsonValueKind.True ||
+               Text(travel["page_state"]) == "city_main" && Text(travel["status"]) is "ok" or "completed" or "arrived";
+    }
 
     private void ConfirmVisit(City city, Segment? incoming)
     {
@@ -534,7 +604,7 @@ internal sealed class FreightProgress(JsonObject inputs)
         }
     }
 
-    private static bool InCityPhase(string phase) => phase is "sell" or "books" or "buy" or "final_sale" or
+    private static bool InCityPhase(string phase) => phase is "city_trade" or "carriage" or "sell" or "books" or "buy" or "final_sale" or
         "passenger_recruit" or "passenger_settlement" or "investment" or "trade_goods_investment" or
         "rubbish_recycling" or "sparkling_water" or "bento" or "fatigue_medicine" or "black_moon_local_purchase";
 
@@ -614,6 +684,12 @@ internal sealed class FreightProgress(JsonObject inputs)
             "below_start_threshold" or "estimate_at_or_below_start_threshold" => "当前疲劳未达到恢复条件",
             "no_rest_in_city" => "本站没有可用的休息点",
             "no_available_meals" => "没有可用便当",
+            "water_failed" or "sparkling_water_not_completed" => "饮用气泡水未取得完成回执",
+            "sparkling_water_capture_failed" => "未能读取气泡水界面",
+            "sparkling_water_fatigue_not_decreased" => "饮用后未确认疲劳下降",
+            "not_planned_stop" => "本次没有安排在本站恢复",
+            "not_destination" => "本站不是这批乘客的目的地",
+            "not_selected" => "本站未入选",
             "fatigue_medicine_limit_reached" => "已用完本趟疲劳药额度",
             "batch_onboard" => "客舱已有乘客",
             "no_cargo" or "empty_cargo" => "没有可出售的货物",
@@ -637,7 +713,9 @@ internal sealed class FreightProgress(JsonObject inputs)
 
     internal void ApplyResult(JsonObject data)
     {
+        if (Cid.Length > 0 && Text(data["cid"]) is { Length: > 0 } incoming && incoming != Cid) return;
         if (data["trade_summary"] is not JsonObject summary) return;
+        cachedTree = null;
         var recycling = Text(Summary["rubbish_recycling_status"]);
         var recyclingPlan = Summary["rubbish_recycling_plan"]?.DeepClone();
         foreach (var (key, value) in summary)
@@ -683,6 +761,7 @@ internal sealed class FreightProgress(JsonObject inputs)
     internal void Complete()
     {
         if (FrozenState.Length > 0) return;
+        cachedTree = null;
         taskSucceeded = true;
         State = "completed";
         Preparation.State = "completed";
@@ -698,7 +777,14 @@ internal sealed class FreightProgress(JsonObject inputs)
         if (taskSucceeded) return;
         if (FrozenState is "failed" or "cancelled" or "stopped") return;
         if (FrozenState == "stopping" && state is ("blocked" or "waiting_confirmation" or "awaiting_confirmation")) return;
+        if (FrozenState.Length == 0 && Failure(state) &&
+            (Stage is "task" or "route" || treeFacts.TryGetValue(treeFocus, out var current) && current.State == "completed"))
+        {
+            treeFocus = FinishId;
+            terminalTreeDetail = detail;
+        }
         FrozenState = state;
+        cachedTree = null;
         State = state;
         var phase = Cities.FirstOrDefault(x => x.Index == ActiveCity)?.Phases.Find(p => p.Key == ActivePhase);
         if (ActivePhase == "reposition") phase = Position;

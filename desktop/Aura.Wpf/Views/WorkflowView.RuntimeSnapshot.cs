@@ -34,6 +34,7 @@ public partial class WorkflowView
             (Text(session.LastState["workflow_id"]) != workflowId || !Flag(session.LastState["stopping"])));
 
     internal Task StopFromRuntimeStatusAsync() => StopWorkflow();
+    internal BattleProgress CreateHostBattleProgress() => battle.CreateProgress();
 
     internal void RestoreRuntimeState(JsonObject state)
     {
@@ -76,7 +77,7 @@ public partial class WorkflowView
         var units = currentStep == "trade" ? freight?.MeasuredUnits : null;
         return new("workflow", state, "工作流程", detail, steps, currentStep, top.Count(entry => CountsAsCompleted(entry.Value)),
             top.Length, units?.Done, units?.Total, units.HasValue ? "个执行单元" : "", freight,
-            CanStopRuntimeWorkflow, "workflow_details");
+            CanStopRuntimeWorkflow, "workflow_details", battleProgress?.Snapshot);
     }
 
     private bool AcceptWorkflowIdentity(string id)

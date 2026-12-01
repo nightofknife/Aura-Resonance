@@ -25,6 +25,7 @@ from ._bento_consumption_store import load_cached_inventory, record_portion
 from ._bento_target_locator import find_target_on_frame
 from .love_bento_pc_actions import LoveBentoScanner, load_love_bento_catalog
 from .player_recovery_pc_actions import RecoveryReader, load_recovery_layout, _roi
+from ._operation_progress import observe_operation
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
 from .passenger_pc_actions import _MAIN_SCREEN_TEMPLATE, _MAIN_SCREEN_REGION
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
@@ -431,6 +432,7 @@ class BentoConsumptionSession:
         use = self.match(use_key)
         if not use["found"]:
             self.fail("bento_target_changed", "Use button disappeared before clicking")
+        observe_operation("bento.consume", "食用已选便当", "started", kind=meal["kind"], number=len(self.items))
         self.click(use["center"])
         self.page = "transition"
         self._wait_consumption_effect()
