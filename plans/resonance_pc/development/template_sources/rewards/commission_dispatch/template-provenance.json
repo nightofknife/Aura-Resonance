@@ -1,0 +1,826 @@
+{
+  "client_size": [
+    1280,
+    720
+  ],
+  "reference_canvas": [
+    1920,
+    1080
+  ],
+  "design": {
+    "enabled_by_default": true,
+    "entry_template": "claim_notice",
+    "search_area": "full_client",
+    "on_match": "click_match_center",
+    "offset": [
+      0,
+      0
+    ],
+    "on_miss": "skip"
+  },
+  "templates": {
+    "claim_notice": {
+      "image": "templates/rewards/commission_dispatch/claim_notice.png",
+      "mask": "templates/rewards/commission_dispatch/claim_notice.mask.png",
+      "size": [
+        218,
+        65
+      ],
+      "matching": "masked TM_CCOEFF_NORMED",
+      "colors": "RGB",
+      "source": {
+        "sha256": "d13235b0ecaa048bfc26de9734971246276ba6f45b750dbfbe79b3f5dfe3606c",
+        "state": "Group_Over",
+        "sprite": "main_btn_enntrustOver",
+        "sprite_path_id": 420426803839932108,
+        "source_png_sha256": "34b2929bd004003bb657efc7f11c755f268f097df87bd92d2e862846e0ea8dfe",
+        "image_node": "/MainUI/Group_Common/Btn_Safe/Btn_Tip/Group_Over/Img_",
+        "text_node": "/MainUI/Group_Common/Btn_Safe/Btn_Tip/Group_Over/Txt_",
+        "label": "委派奖励可收取",
+        "font": "SourceHanSansCN-Bold",
+        "font_sha256": "97e5eff6dd208ccb814726458c8c7ab4b59327c62b9ee8df3440e7e835209ab9",
+        "font_size_in_prefab": 14,
+        "best_fit": true,
+        "render_em": 22,
+        "note": "Text in this review render uses FreeType; the mask excludes all text pixels.",
+        "included_mask_pixels": 3262
+      },
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 4,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 3262,
+        "mask_sha256": "5edc7940c797a771e223feca252d67f52f4106801fb825bb73525562162f1d9c",
+        "preserves_original_canvas": true,
+        "additional_exclusions": [
+          "Both upper 24x24 corners excluded for notification badge overlap."
+        ],
+        "input_mask_sha256": "78eb53e489d54bb12043ce5ad616da5057019a8c920ad7a4158bdce897e3532b"
+      }
+    },
+    "claim_reward": {
+      "image": "templates/rewards/commission_dispatch/claim_reward.png",
+      "mask": "templates/rewards/commission_dispatch/claim_reward.mask.png",
+      "size": [
+        463,
+        47
+      ],
+      "matching": "masked TM_CCOEFF_NORMED",
+      "colors": "RGB",
+      "source": {
+        "size": [
+          463,
+          47
+        ],
+        "mask_pixels": 16982,
+        "sha256": "bfe4416338311cac472be7dedc0590408229ae3501beb54d80fabcdec811d2ff",
+        "sources": {
+          "prefab": "ui/entrust/entrust.asset",
+          "root_node": "Entrust/Group_Right/Group_Btn/Group_Get/",
+          "icon_node": "Entrust/Group_Right/Group_Btn/Group_Get/Group_/Img_",
+          "face_node": "Entrust/Group_Right/Group_Btn/Group_Get/Img_",
+          "face": {
+            "bundle": "ui/entrust.asset",
+            "name": "btn_complete",
+            "path_id": 2767574879127807968,
+            "sha256": "c2cabf8aac06c72b83b95cc3e3b753fc88b4eca42e57f669e2a683996d0afe83"
+          },
+          "icon": {
+            "bundle": "ui/entrust.asset",
+            "name": "icon_complete",
+            "path_id": -2943465041874481000,
+            "sha256": "cdc83c09f433c4454201ae84c50acd325f760a79054689d9219efad025d5991e"
+          },
+          "label": {
+            "node": "Entrust/Group_Right/Group_Btn/Group_Get/Group_/Txt_",
+            "text": "领取奖励",
+            "color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "native_font_size": 36,
+            "font_style": 0,
+            "font": "SourceHanSansCN-Medium",
+            "font_sha256": "f748b45d0253b2a9b80315a287daca65874f297122683c9e9eaf2ca16cbc283f",
+            "sampling": "FreeType; middle-left optical centering; one-pixel positive-x synthetic bold when requested"
+          }
+        }
+      },
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 4,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 16982,
+        "mask_sha256": "e9b28cc0908c9f612c0bbe8e73a96ddb69080f98ae2c9034d5ade010e5b8c064",
+        "preserves_original_canvas": true,
+        "input_mask_sha256": "6c75993699fd44f99bcf3296936b9152f3932902ac5304708d365a3d3134f731"
+      }
+    },
+    "repeat_dispatch": {
+      "image": "templates/rewards/commission_dispatch/repeat_dispatch.png",
+      "mask": "templates/rewards/commission_dispatch/repeat_dispatch.mask.png",
+      "size": [
+        223,
+        49
+      ],
+      "matching": "masked TM_CCOEFF_NORMED",
+      "colors": "RGB",
+      "source": {
+        "size": [
+          223,
+          49
+        ],
+        "mask_pixels": 8003,
+        "sha256": "b474758074987126f6443603797f6e519a4c4c91531fa504fb3a2e8e34a69acb",
+        "sources": {
+          "prefab": "ui/entrust/report.asset",
+          "root_node": "Report/Btn_Again",
+          "icon_node": "Report/Btn_Again/Img_",
+          "face": {
+            "bundle": "ui/entrust/report.asset",
+            "name": "btn_again",
+            "path_id": -7777057127685198700,
+            "sha256": "a32284d1179bc7431feae6dcb24d5f070246f0cde25b475b1252c7768eb3acc3"
+          },
+          "icon": {
+            "bundle": "ui/entrust/report.asset",
+            "name": "icon_again",
+            "path_id": -3938040647319963467,
+            "sha256": "46a5694e5dc5423e8197b79695b8cbed896f4ee344e8b982ecbc03e0bb1ac103"
+          },
+          "label": {
+            "node": "Report/Btn_Again/Txt_",
+            "text": "再次委托",
+            "color": [
+              50,
+              50,
+              50,
+              255
+            ],
+            "native_font_size": 32,
+            "font_style": 1,
+            "font": "SourceHanSansCN-Medium",
+            "font_sha256": "f748b45d0253b2a9b80315a287daca65874f297122683c9e9eaf2ca16cbc283f",
+            "sampling": "FreeType; middle-left optical centering; one-pixel positive-x synthetic bold when requested"
+          },
+          "layout": "preferred widths, 80px left and right padding, 10px spacing and 3px bottom padding"
+        }
+      },
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 4,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 8003,
+        "mask_sha256": "1480736d0f01dabed242fc9b808487794cd545803b924cf942141e327de5d0fe",
+        "preserves_original_canvas": true,
+        "input_mask_sha256": "8e40eb5936e9da8d7c83c3c94e0f93ebb5feae5d53d351befeeef7727198fb8f"
+      }
+    },
+    "report_title": {
+      "image": "templates/rewards/commission_dispatch/report_title.png",
+      "mask": "templates/rewards/commission_dispatch/report_title.mask.png",
+      "size": [
+        173,
+        43
+      ],
+      "matching": "masked TM_CCOEFF_NORMED",
+      "colors": "RGB",
+      "source": {
+        "size": [
+          173,
+          43
+        ],
+        "mask_pixels": 3794,
+        "sha256": "813bfd23e4ba8b11dae23b90922c97f53373074d070e7aca5b8c3e8a4ee5cc34",
+        "sources": {
+          "prefab": "ui/entrust/report.asset",
+          "root_node": "Report/Group_",
+          "icon_node": "Report/Group_/Img_",
+          "icon": {
+            "bundle": "ui/entrust.asset",
+            "name": "icon_report",
+            "path_id": 3101057568308524946,
+            "sha256": "af2c4a8637d4307f2b4f96c0ecf448e8ac7f6182c8f6d3fc77b63e52a052bcf3"
+          },
+          "label": {
+            "node": "Report/Group_/Txt_",
+            "text": "委托报告",
+            "color": [
+              255,
+              255,
+              255,
+              255
+            ],
+            "native_font_size": 50,
+            "font_style": 1,
+            "font": "SourceHanSansCN-Medium",
+            "font_sha256": "f748b45d0253b2a9b80315a287daca65874f297122683c9e9eaf2ca16cbc283f",
+            "sampling": "FreeType; middle-left optical centering; one-pixel positive-x synthetic bold when requested"
+          },
+          "mask": "local two-pixel contour around shape; neutral luminance stands in for shader-blurred report background"
+        }
+      },
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 2,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 3794,
+        "mask_sha256": "fb4b04d110ff1acafa293de0688938a04581f030ad847e8170928a377576bbf5",
+        "preserves_original_canvas": true,
+        "input_mask_sha256": "d0b5f80ed7347bc6c2354c846abbe0a2faa94505706e645b9e759c1638f34af8"
+      }
+    },
+    "board_title": {
+      "image": "templates/rewards/commission_dispatch/board_title.png",
+      "mask": "templates/rewards/commission_dispatch/board_title.mask.png",
+      "size": [
+        111,
+        31
+      ],
+      "matching": "masked TM_CCOEFF_NORMED",
+      "colors": "grayscale",
+      "source": {
+        "prefab": "ui/entrust/entrust.asset",
+        "node": "Entrust/Group_Top/Txt_",
+        "font": "SourceHanSansCN-Medium",
+        "font_path_id": 6136794397608061395,
+        "source_font_sha256": "f748b45d0253b2a9b80315a287daca65874f297122683c9e9eaf2ca16cbc283f",
+        "text": "派遣委托",
+        "native_font_size": 40,
+        "original_ratio": 0.6666666666666666,
+        "calibrated_factor": 0.98,
+        "mask": "2-pixel glyph neighbourhood; background tinted for normalized grayscale matching",
+        "tint": [
+          54,
+          83,
+          142
+        ],
+        "client_xywh": [
+          442,
+          15,
+          111,
+          31
+        ],
+        "size": [
+          111,
+          31
+        ],
+        "primary_space": "grayscale, masked TM_CCOEFF_NORMED",
+        "source": "prefab-styled native font rendered via FreeType and Lanczos; no screenshot pixels in template",
+        "sha256": "530d26f424d269e0ee27d0c39453b4325b83948dc473c9cef84672adfb790471"
+      },
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 2,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 1792,
+        "mask_sha256": "e3c54000a7066de3a0ef03e67b6d6e86ae13e2f788bb97b7e100c27449812539",
+        "preserves_original_canvas": true,
+        "input_mask_sha256": "b78f3179f46fecdf10ac9f26df17f6f6e7677c155b9d0863ebdd30598316a9dc"
+      }
+    },
+    "patrol_running": {
+      "image": "templates/rewards/commission_dispatch/patrol_running.png",
+      "mask": "templates/rewards/commission_dispatch/patrol_running.mask.png",
+      "size": [
+        96,
+        24
+      ],
+      "matching": "masked TM_CCOEFF_NORMED",
+      "colors": "grayscale",
+      "source": {
+        "prefab": "ui/entrust/entrust.asset",
+        "node": "Entrust/Group_Left/Group_On/Group_State/Group_On/Txt_",
+        "font": "SourceHanSansCN-Medium",
+        "font_path_id": 6136794397608061395,
+        "source_font_sha256": "f748b45d0253b2a9b80315a287daca65874f297122683c9e9eaf2ca16cbc283f",
+        "text": "巡逻进行中",
+        "native_font_size": 28,
+        "original_ratio": 0.6666666666666666,
+        "calibrated_factor": 0.96,
+        "mask": "2-pixel glyph neighbourhood; background tinted for normalized grayscale matching",
+        "tint": [
+          25,
+          40,
+          43
+        ],
+        "client_xywh": [
+          328,
+          415,
+          96,
+          24
+        ],
+        "size": [
+          96,
+          24
+        ],
+        "primary_space": "grayscale, masked TM_CCOEFF_NORMED",
+        "source": "prefab-styled native font rendered via FreeType and Lanczos; no screenshot pixels in template",
+        "sha256": "8431b74b59e43122aa6d57c192a9e81b07044e99c08cb9b515c9e14e97719760"
+      },
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 2,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 1215,
+        "mask_sha256": "134beaf705a60dfad23b4ca3e3a7859783c995836e3740fb804afae0787d6145",
+        "preserves_original_canvas": true,
+        "input_mask_sha256": "696f05bb0ee154deeffc502b0575d7088a72af884fd34249a4e9e5ed16a2031b"
+      }
+    },
+    "return_home": {
+      "image": "templates/navigation/global/city_main.png",
+      "size": [
+        82,
+        46
+      ],
+      "sha256": "c7dff2f7570d3ccb9dcb052b2170d9edcdc61b60c1c3dada1074889e40d365f2",
+      "source": "Existing plan template",
+      "colors": "grayscale",
+      "matching": "masked TM_CCOEFF_NORMED",
+      "mask": "templates/rewards/commission_dispatch/return_home.mask.png",
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 4,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 1800,
+        "mask_sha256": "63ff501207729bd354ba9aadef6247aad1fc273fe336d3b189515c2372fceaf4",
+        "preserves_original_canvas": true,
+        "additional_exclusions": [
+          "Only the central train pictogram and its background, x=16..65, y=5..40 (inclusive)."
+        ]
+      }
+    },
+    "station_marker": {
+      "image": "templates/navigation/city/visit_entry.png",
+      "size": [
+        35,
+        29
+      ],
+      "sha256": "121af10b632c6253d787f012caf3a938345f3010e2895b317f95ad85a8f36b51",
+      "source": "Existing plan template",
+      "colors": "RGB",
+      "matching": "masked TM_SQDIFF_NORMED",
+      "mask": "templates/rewards/commission_dispatch/station_marker.mask.png",
+      "interior_mask": {
+        "opacity": 255,
+        "erosion_radius_px": 3,
+        "kernel": "square",
+        "image_border_policy": "zero padding",
+        "selected_pixels": 667,
+        "mask_sha256": "486f678ee08c238911203e84a8eb935cc7e389d124c9f44d40e01360a0846773",
+        "preserves_original_canvas": true
+      }
+    }
+  },
+  "source_bundles_entry": {
+    "ui/mainui.asset": {
+      "rows": "bundles/49/4961f301f1626814d9508d787c7e5d64352a8b08661d14e6e9948cf1aba94d3e.jsonl.gz",
+      "bundle_sha256": "4f9ceead9dd40402f3248719070aab42abd0388ff18b32f91b9faa5710814176",
+      "installed_sha256": "4f9ceead9dd40402f3248719070aab42abd0388ff18b32f91b9faa5710814176",
+      "matches_installed": true
+    },
+    "ui/mainui/mainui.asset": {
+      "rows": "bundles/bd/bdf4d8fa91853adf850afd16df47253b497174073f3cfea027b5e95fe1bf3f8f.jsonl.gz",
+      "bundle_sha256": "c68a3b6f9f9b6c21a3cfc7af5f210e84a965c17d5b712464db0c2c7845f81f61",
+      "installed_sha256": "c68a3b6f9f9b6c21a3cfc7af5f210e84a965c17d5b712464db0c2c7845f81f61",
+      "matches_installed": true
+    },
+    "ui/font/originpack.asset": {
+      "rows": "bundles/48/4831d4948faf7a6baddee0daa6e59c211eaa779274d7a859069b330690df909a.jsonl.gz",
+      "bundle_sha256": "78cd645775c9f0dff1b5b94a9e16d1c1bfea86a27f83a60701244fc5daebcaf1",
+      "installed_sha256": "3143777f2ca17b18071db7a1a46b448484e8e979f070855f6cd8ccb2862cb6a7",
+      "matches_installed": false
+    }
+  },
+  "checks": {
+    "on_supplied_station_with_red_badges": {
+      "sha256": "56f42b993967238077182f46676f25b5190ca506ca04a9c65d9daf1bfa61cf48",
+      "roi_xywh": [
+        25,
+        56,
+        1280,
+        720
+      ],
+      "claim_notice": {
+        "score": 0.3655,
+        "center": [
+          1157,
+          675
+        ],
+        "top_left": [
+          1048,
+          643
+        ]
+      },
+      "station_marker": {
+        "score": 0.9497,
+        "center": [
+          1110,
+          503
+        ],
+        "top_left": [
+          1093,
+          489
+        ]
+      },
+      "station_marker_unmasked": {
+        "score": 0.9258,
+        "center": [
+          1110,
+          503
+        ],
+        "top_left": [
+          1093,
+          489
+        ]
+      },
+      "visit_badge_xywh_client": [
+        1072,
+        463,
+        22,
+        22
+      ],
+      "red_badge_pixels_in_final_station_mask": 0
+    },
+    "patrol_reference_sha256": "4833e4531a1ce9fa699bbdc1a1596232eb95b62bbca1dd27273ad334788bf6e7",
+    "on_supplied_patrol": {
+      "claim_notice": {
+        "score": 0.4061,
+        "center": [
+          808,
+          632
+        ],
+        "top_left": [
+          699,
+          600
+        ]
+      },
+      "claim_reward": {
+        "score": 0.3318,
+        "center": [
+          236,
+          458
+        ],
+        "top_left": [
+          5,
+          435
+        ]
+      },
+      "repeat_dispatch": {
+        "score": 0.3294,
+        "center": [
+          632,
+          209
+        ],
+        "top_left": [
+          521,
+          185
+        ]
+      },
+      "report_title": {
+        "score": 0.2036,
+        "center": [
+          782,
+          208
+        ],
+        "top_left": [
+          696,
+          187
+        ]
+      },
+      "board_title": {
+        "score": 0.8947,
+        "center": [
+          497,
+          30
+        ],
+        "top_left": [
+          442,
+          15
+        ]
+      },
+      "patrol_running": {
+        "score": 0.8389,
+        "center": [
+          376,
+          427
+        ],
+        "top_left": [
+          328,
+          415
+        ]
+      },
+      "return_home": {
+        "score": 0.9854,
+        "center": [
+          198,
+          37
+        ],
+        "top_left": [
+          157,
+          14
+        ]
+      },
+      "station_marker": {
+        "score": 0.5526,
+        "center": [
+          1025,
+          505
+        ],
+        "top_left": [
+          1008,
+          491
+        ]
+      }
+    },
+    "composite_tests": [
+      {
+        "template": "claim_notice",
+        "expected": [
+          146,
+          543
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            146,
+            543
+          ],
+          "top_left": [
+            37,
+            511
+          ]
+        }
+      },
+      {
+        "template": "claim_notice",
+        "expected": [
+          1077,
+          292
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            1077,
+            292
+          ],
+          "top_left": [
+            968,
+            260
+          ]
+        }
+      },
+      {
+        "template": "claim_reward",
+        "expected": [
+          327,
+          311
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            327,
+            311
+          ],
+          "top_left": [
+            96,
+            288
+          ]
+        }
+      },
+      {
+        "template": "repeat_dispatch",
+        "expected": [
+          207,
+          312
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            207,
+            312
+          ],
+          "top_left": [
+            96,
+            288
+          ]
+        }
+      },
+      {
+        "template": "report_title",
+        "expected": [
+          182,
+          309
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            182,
+            309
+          ],
+          "top_left": [
+            96,
+            288
+          ]
+        }
+      },
+      {
+        "template": "board_title",
+        "expected": [
+          151,
+          303
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            151,
+            303
+          ],
+          "top_left": [
+            96,
+            288
+          ]
+        }
+      },
+      {
+        "template": "patrol_running",
+        "expected": [
+          144,
+          300
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            144,
+            300
+          ],
+          "top_left": [
+            96,
+            288
+          ]
+        }
+      },
+      {
+        "template": "return_home",
+        "expected": [
+          137,
+          311
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            137,
+            311
+          ],
+          "top_left": [
+            96,
+            288
+          ]
+        }
+      },
+      {
+        "template": "station_marker",
+        "expected": [
+          113,
+          302
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            113,
+            302
+          ],
+          "top_left": [
+            96,
+            288
+          ]
+        }
+      }
+    ],
+    "claim_notice_with_red_badge_overlays": [
+      {
+        "side": "upper_left",
+        "expected": [
+          1095,
+          322
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            1095,
+            322
+          ],
+          "top_left": [
+            986,
+            290
+          ]
+        }
+      },
+      {
+        "side": "upper_right",
+        "expected": [
+          1095,
+          322
+        ],
+        "detected": {
+          "score": 1.0,
+          "center": [
+            1095,
+            322
+          ],
+          "top_left": [
+            986,
+            290
+          ]
+        }
+      }
+    ],
+    "actual_claim_and_repeat_verified": true,
+    "live_validation": {
+      "date": "2026-12-01",
+      "runtime": "resonance_pc",
+      "completed_teams": 2,
+      "repeated_teams": 2,
+      "repeat_hours": 20,
+      "returned_to_station": true,
+      "subsequent_run_skipped_without_input": true
+    },
+    "station_negative_frames": 20,
+    "highest_station_negative_score": 0.3961,
+    "station_marker_min_score": 0.9431,
+    "idle_negative_compose": {
+      "score": 0.3699,
+      "center": [
+        1156,
+        676
+      ],
+      "top_left": [
+        1047,
+        644
+      ]
+    },
+    "calibrated_on_patrol_reference": [
+      "board_title",
+      "patrol_running"
+    ],
+    "entry_font": "Archive font bundle differs from installed bundle; label is excluded from mask.",
+    "corrected_notice_screen": {
+      "present": {
+        "source_sha256": "31b99c3bb392e75d31d9f07f4c96681dc6cf46f4cef743a9726cb8d012b44d64",
+        "state": "present",
+        "score": 0.938653,
+        "station_score": 0.94965,
+        "center_client": [
+          1166,
+          348
+        ],
+        "fixture": "screenshots/station_notice_present.png",
+        "fixture_sha256": "b253c769578d7550461a66bc5f4f6f6a56dc5b88bb35cd5998bed5bff37019e1",
+        "fixture_xyxy": [
+          1030,
+          285,
+          1280,
+          427
+        ],
+        "match_xywh": [
+          1057,
+          316,
+          218,
+          65
+        ],
+        "badge_xyxy": [
+          1091,
+          384,
+          1113,
+          406
+        ],
+        "mask_badge_overlap": 0
+      },
+      "absent": {
+        "source_sha256": "56f42b993967238077182f46676f25b5190ca506ca04a9c65d9daf1bfa61cf48",
+        "state": "absent",
+        "score": 0.365539,
+        "station_score": 0.94965,
+        "center_client": null,
+        "fixture": "screenshots/station_notice_absent.png",
+        "fixture_sha256": "26369ecb0abc46f03f94d31f3b62848cb5d9d611b46a73efe598ac6b1a51f28e",
+        "fixture_xyxy": [
+          1030,
+          285,
+          1280,
+          427
+        ]
+      }
+    }
+  }
+}

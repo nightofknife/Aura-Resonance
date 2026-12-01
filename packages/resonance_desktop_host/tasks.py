@@ -197,7 +197,7 @@ def prepare_workflow(settings: Settings, rows: Any, options: dict[str, Any]) -> 
                 if any(type(value) is not bool for value in rewards.values()):
                     raise ValueError("奖励组件必须为布尔值。")
                 if not any(rewards.values()):
-                    raise ValueError("请选择每日奖励领取或通行证奖励领取。")
+                    raise ValueError("请至少勾选一个奖励领取环节。")
                 requests.append(RunRequest(logic.PC_REWARD_COLLECTION_TASK_REF, label, rewards, step=step))
         except (ValueError, OSError) as exc:
             raise ValueError(f"{label}：{exc}") from exc

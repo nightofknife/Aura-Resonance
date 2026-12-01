@@ -778,7 +778,7 @@ class ResonanceMainWindow(QMainWindow):
                 validating = "奖励领取"
                 snapshots["rewards"] = self.workflow_page.reward_inputs()
                 if not any(snapshots["rewards"].values()):
-                    raise ValueError("请选择每日奖励领取或通行证奖励领取。")
+                    raise ValueError("请至少勾选一个奖励领取环节。")
             validating = "保存设置"
             if "trade" in steps:
                 self._settings.save_trade_inputs(self.trade_page.collect_ui_state())

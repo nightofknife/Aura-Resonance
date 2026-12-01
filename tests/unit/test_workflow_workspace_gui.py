@@ -127,17 +127,27 @@ def test_workflow_tasks_have_flat_runtime_tree_and_busy_lock(window):
     assert window.trade_page.fatigue_budget.isEnabled()
 
 
-@pytest.mark.parametrize("enabled", [("daily_mission",), ("battle_pass",), ("daily_mission", "battle_pass")])
-def test_reward_options_are_saved_and_dispatched_as_one_task(window, enabled):
+@pytest.mark.parametrize("receipts, expected_status", [
+    ({"daily_mission": "collected"}, "完成"),
+    ({"battle_pass": "skipped_no_reminder"}, "跳过"),
+    ({"daily_mission": "collected", "battle_pass": "skipped_no_reminder"}, "完成"),
+    ({"commission_dispatch": "skipped_no_claimable"}, "跳过"),
+    ({"commission_dispatch": "collected"}, "失败"),
+    ({"commission_dispatch": "dispatched"}, "完成"),
+    ({"daily_mission": "collected", "battle_pass": "skipped_no_reminder",
+      "commission_dispatch": "skipped_no_claimable"}, "完成"),
+])
+def test_reward_options_are_saved_and_dispatched_as_one_task(window, receipts, expected_status):
     page = window.workflow_page
     assert not page._task_checks["rewards"].isChecked()
+    assert page.reward_inputs() == {"daily_mission": True, "battle_pass": True, "commission_dispatch": True}
     for key, check in page._task_checks.items():
         check.setChecked(key == "rewards")
     page._select_task("rewards")
     assert page.config_stack.currentWidget() is page._task_config_pages["rewards"]
     for component, check in page.reward_checks.items():
-        check.setChecked(component in enabled)
-    expected = {component: component in enabled for component in ("daily_mission", "battle_pass")}
+        check.setChecked(component in receipts)
+    expected = {component: component in receipts for component in ("daily_mission", "battle_pass", "commission_dispatch")}
     page._load_state()
     assert page.workflow_steps() == ["rewards"]
     assert page.reward_inputs() == expected
@@ -152,15 +162,28 @@ def test_reward_options_are_saved_and_dispatched_as_one_task(window, enabled):
         "status": "success",
         "gui_item": {"task_ref": PC_REWARD_COLLECTION_TASK_REF},
         "user_data": {
-            component: {"success": True, "component": component, "returned_to_main": True,
-                        "status": "collected" if component == "daily_mission" else "skipped_no_reminder"}
-            for component in enabled
+            component: {"success": True, "component": component, "returned_to_main": True, "status": status}
+            for component, status in receipts.items()
         },
     })
-    assert page._tree_items["rewards"].text(1) == ("完成" if "daily_mission" in enabled else "跳过")
+    assert page._tree_items["rewards"].text(1) == expected_status
     window._on_busy_changed(False)
     assert not window._workflow_active
     assert len(dispatches) == 1
+
+
+@pytest.mark.parametrize("legacy", ["daily_mission,battle_pass", "battle_pass", ""])
+def test_legacy_reward_choices_enable_commission_until_explicitly_disabled(window, repository, legacy):
+    repository.set_value("workflow/reward_components", legacy)
+    page = window.workflow_page
+    page._load_state()
+    expected = {"daily_mission": "daily_mission" in legacy.split(","),
+                "battle_pass": "battle_pass" in legacy.split(","), "commission_dispatch": True}
+    assert page.reward_inputs() == expected
+
+    page.reward_checks["commission_dispatch"].setChecked(False)
+    page._load_state()
+    assert page.reward_inputs() == {**expected, "commission_dispatch": False}
 
 
 def test_incomplete_reward_result_stops_workflow(window):

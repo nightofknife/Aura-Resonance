@@ -10,7 +10,7 @@ from typing import Any
 from packages.aura_game.executable_locator import validate_executable_path
 from packages.resonance_gui import config_repository as config
 from packages.resonance_gui.hotkeys import validate_hotkeys
-from packages.resonance_gui.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS
+from packages.resonance_gui.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS, selected_reward_components
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
@@ -164,7 +164,8 @@ class Settings:
     def _workflow(self) -> dict[str, Any]:
         order = workflow_order(self.storage.value("workflow/task_order", ",".join(WORKFLOW_LABELS)))
         enabled = csv_ids(self.storage.value("workflow/enabled", "startup,trade,battle,close"))
-        rewards = csv_ids(self.storage.value("workflow/reward_components", ",".join(REWARD_COMPONENT_LABELS)))
+        rewards = selected_reward_components(self.storage.value("workflow/disabled_reward_components"),
+                                             self.storage.value("workflow/reward_components"))
         game = self._lifecycle()
         return {
             "task_order": ",".join(order),
@@ -266,7 +267,7 @@ class Settings:
         if "reward_components" in patch:
             values = patch["reward_components"]
             selected = [key for key, checked in values.items() if checked] if isinstance(values, dict) else csv_ids(values)
-            updates["reward_components"] = ",".join(key for key in REWARD_COMPONENT_LABELS if key in selected)
+            updates["disabled_reward_components"] = ",".join(key for key in REWARD_COMPONENT_LABELS if key not in selected)
         for key in ("close_on_failure", "inspector_mode", "workspace_widths"):
             if key in patch:
                 updates[key] = patch[key]

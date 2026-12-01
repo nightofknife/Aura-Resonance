@@ -28,8 +28,12 @@ public partial class WorkflowView : UserControl
     private readonly TextBox settleRounds = Field("300");
     private readonly TextBox gracefulTimeout = Field("10");
     private readonly CheckBox forceClose = Check("超时后结束进程");
-    private readonly CheckBox dailyMission = Check("每日奖励领取");
-    private readonly CheckBox battlePass = Check("通行证奖励领取");
+    private readonly (string Id, string Summary, CheckBox Check)[] rewardOptions =
+    [
+        ("daily_mission", "每日奖励", Check("每日奖励领取")),
+        ("battle_pass", "通行证奖励", Check("通行证奖励领取")),
+        ("commission_dispatch", "委托派遣", Check("委托派遣"))
+    ];
     private readonly System.Threading.SemaphoreSlim workflowSaves = new(1, 1);
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Dictionary<string, string> parameterErrors = new();
@@ -224,10 +228,10 @@ public partial class WorkflowView : UserControl
         }
         finally { applyingWorkflowConfig = false; }
         var components = config["reward_components"];
-        dailyMission.IsChecked = components is JsonObject obj ? Flag(obj["daily_mission"]) :
-            !config.ContainsKey("reward_components") || Keys(components).Contains("daily_mission");
-        battlePass.IsChecked = components is JsonObject rewards ? Flag(rewards["battle_pass"]) :
-            !config.ContainsKey("reward_components") || Keys(components).Contains("battle_pass");
+        var enabledRewards = components is JsonObject ? null : Keys(components).ToHashSet();
+        foreach (var (id, _, check) in rewardOptions)
+            check.IsChecked = components is JsonObject flags ? Flag(flags[id], id == "commission_dispatch") :
+                !config.ContainsKey("reward_components") || enabledRewards?.Contains(id) == true;
         savedRewards = Rewards();
         closeOnFailure = Flag(config["close_on_failure"]);
         RebuildRail();
@@ -329,10 +333,13 @@ public partial class WorkflowView : UserControl
         if (from != to) ReorderTasks(from, to);
     }
 
-    private JsonObject Rewards() => new()
+    private JsonObject Rewards()
     {
-        ["daily_mission"] = dailyMission.IsChecked == true, ["battle_pass"] = battlePass.IsChecked == true
-    };
+        var rewards = new JsonObject();
+        foreach (var (id, _, check) in rewardOptions)
+            rewards[id] = check.IsChecked == true;
+        return rewards;
+    }
 
     private async Task SaveWorkflowOrder()
     {
@@ -418,9 +425,10 @@ public partial class WorkflowView : UserControl
 
     private UIElement BuildRewards()
     {
-        var panel = EditorPanel("按下列顺序领取所选奖励。");
-        foreach (var check in new[] { dailyMission, battlePass })
+        var panel = EditorPanel("按下列顺序执行勾选的环节。");
+        foreach (var (id, _, check) in rewardOptions)
         {
+            if (id == "commission_dispatch") check.ToolTip = "领取到期委托的奖励，再用原队员和时长派遣。";
             panel.Children.Add(check);
             check.Click += async (_, _) =>
             {
@@ -634,7 +642,7 @@ public partial class WorkflowView : UserControl
                     default:
                         inputs = Rewards();
                         if (!inputs.Any(x => Flag(x.Value)))
-                            throw new InvalidOperationException("请选择每日奖励领取或通行证奖励领取。");
+                            throw new InvalidOperationException("请至少勾选一个奖励领取环节。");
                         break;
                 }
                 steps.Add(new JsonObject { ["id"] = key, ["inputs"] = inputs });
@@ -754,7 +762,8 @@ public partial class WorkflowView : UserControl
         var canEdit = loadedConfig && !Locked;
         var steps = EnabledSteps();
         RefreshOverview(canEdit, steps.Length);
-        autoLaunch.IsEnabled = forceClose.IsEnabled = dailyMission.IsEnabled = battlePass.IsEnabled = canEdit;
+        autoLaunch.IsEnabled = forceClose.IsEnabled = canEdit;
+        foreach (var option in rewardOptions) option.Check.IsEnabled = canEdit;
         windowTimeout.IsReadOnly = settleRounds.IsReadOnly = gracefulTimeout.IsReadOnly = !canEdit;
         freight.SetEditingEnabled(canEdit);
         battle.SetEditingEnabled(canEdit);
