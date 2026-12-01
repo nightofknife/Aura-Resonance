@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import Any
 
-from .logic import expected_profit_per_fatigue, market_fallback_notice, market_price_status_text
+from .logic import expected_profit_per_fatigue, freight_planned_water_text, market_fallback_notice, market_price_status_text
 from .trade_catalog import PC_TRADE_CITY_NAMES
 
 
@@ -132,6 +132,8 @@ def _trade(p: Mapping, inputs: Mapping, state: str) -> dict:
     if state in {"cancelled", "failed"} or title == "本次未生成可执行路线":
         focus = ("本次方案", "未确认可执行路线")
         meter = None
+    if water := freight_planned_water_text(plan):
+        rows.append(("气泡水", water))
     market = dict(plan)
     if stage == "market" and data.get("source"):
         market.update(market_source=data["source"], market_fetched_at=data.get("fetched_at"),

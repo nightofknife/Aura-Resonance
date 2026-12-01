@@ -277,6 +277,11 @@ auto_cycle_trade_pc:
         required: false
         default: false
         description: 不定线路至少到达一次设有垃圾处理中心的城市，并在首次到站时回收。
+      - name: plan_sparkling_water
+        type: boolean
+        required: false
+        default: false
+        description: 安排本次货运至少喝一次免费气泡水。
       - name: city_tax_rates_bps
         type: dict
         required: false
@@ -1530,6 +1535,7 @@ auto_cycle_trade_pc:
         required_arrivals: "{{ inputs.required_arrivals | default({}) }}"
         ignore_unmet_arrivals: "{{ inputs.ignore_unmet_arrivals | default(false) }}"
         require_rubbish_recycling: "{{ inputs.require_rubbish_recycling | default(false) }}"
+        plan_sparkling_water: "{{ inputs.plan_sparkling_water | default(false) }}"
         city_prestige: "{{ inputs.city_prestige | default({'default': 20, 'overrides': {}}) }}"
         city_tax_rates_bps: "{{ inputs.city_tax_rates_bps | default({}) }}"
         product_unlocks: "{{ inputs.product_unlocks | default({'mode': 'all', 'product_ids': []}) }}"

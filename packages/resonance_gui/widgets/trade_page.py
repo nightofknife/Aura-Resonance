@@ -67,6 +67,8 @@ from ..logic import (
     freight_passenger_attention,
     freight_rubbish_recycling_result,
     freight_rubbish_recycling_text,
+    freight_planned_water_fields,
+    freight_planned_water_text,
     extract_freight_passenger_cleanup_evidence,
     market_fallback_notice,
     market_price_status_text,
@@ -730,6 +732,10 @@ class TradePage(QWidget):
         self.carriage_pool_button.clicked.connect(self._edit_carriage_pool)
         self.carriage_pool_note = QLabel(content)
         parameter_row(layout, "可调度车厢", self.carriage_pool_button, self.carriage_pool_note)
+        self.plan_sparkling_water = FreightSwitch("至少喝一次气泡水", content)
+        self.plan_sparkling_water.setToolTip("在现有路线中选预计能喝最多杯免费气泡水的休息区，同杯数优先较早站。试算使用已保存的数据，正式运行按现场读数执行。")
+        self.plan_sparkling_water.toggled.connect(self._route_constraint_changed)
+        parameter_row(layout, "至少喝一次气泡水", self.plan_sparkling_water)
         self.nonfixed_panel = self._build_free_route_selector(content)
         self.fixed_panel = self._build_fixed_route_selector(content)
         layout.addWidget(self.nonfixed_panel)
@@ -770,13 +776,13 @@ class TradePage(QWidget):
         parameter_row(rows, "最低到达次数", self.arrivals_button, self.arrivals_note)
         self.ignore_unmet_arrivals = QCheckBox("无法满足时，按普通跑商规划", settings)
         self.ignore_unmet_arrivals.setToolTip("仅移除指定到达次数，保留候选城市、终点、收益目标和疲劳预算等其他设置。")
-        self.ignore_unmet_arrivals.toggled.connect(self._arrival_inputs_changed)
+        self.ignore_unmet_arrivals.toggled.connect(self._route_constraint_changed)
         rows.addWidget(self.ignore_unmet_arrivals, 0, Qt.AlignmentFlag.AlignLeft)
         parameter_divider(rows)
 
         self.require_rubbish_recycling = FreightSwitch("倒一次垃圾", settings)
         self.require_rubbish_recycling.setToolTip("路线必须至少驶入一次有垃圾处理中心的站点，出发时所在城市不计。正式货运到站后会执行回收。")
-        self.require_rubbish_recycling.toggled.connect(self._arrival_inputs_changed)
+        self.require_rubbish_recycling.toggled.connect(self._route_constraint_changed)
         parameter_row(rows, "倒一次垃圾", self.require_rubbish_recycling)
         parameter_divider(rows)
 
@@ -1232,7 +1238,7 @@ class TradePage(QWidget):
 
     def _planning_key(self, inputs: Mapping[str, Any] | None = None) -> dict[str, Any]:
         source = inputs if inputs is not None else self.collect_ui_state()
-        planning_keys = (*FREIGHT_PLANNING_KEYS, "start_city_id", "auto_passenger", "passenger_options", "carriage_pool")
+        planning_keys = (*FREIGHT_PLANNING_KEYS, "start_city_id", "auto_passenger", "passenger_options", "carriage_pool", "plan_sparkling_water")
         data = normalize_trade_task_inputs({key: source[key] for key in planning_keys if key in source})
         return deepcopy({key: data[key] for key in planning_keys if key in data})
 
@@ -1464,6 +1470,11 @@ class TradePage(QWidget):
         self.rubbish_recycling_summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.rubbish_recycling_summary_label.hide()
         result_layout.addWidget(self.rubbish_recycling_summary_label)
+        self.planned_water_summary_label = QLabel("", self.result_band)
+        self.planned_water_summary_label.setWordWrap(True)
+        self.planned_water_summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.planned_water_summary_label.hide()
+        result_layout.addWidget(self.planned_water_summary_label)
         self.reason_label = QLabel("", self.result_band)
         self.reason_label.setWordWrap(True)
         self.reason_label.setProperty("status", "error")
@@ -1672,7 +1683,7 @@ class TradePage(QWidget):
             with QSignalBlocker(self.ignore_unmet_arrivals):
                 self.ignore_unmet_arrivals.setChecked(fallback.isChecked())
             self._sync_city_controls()
-            self._arrival_inputs_changed()
+            self._route_constraint_changed()
         dialog.deleteLater()
 
     def _arrival_conflict_names(self) -> list[str]:
@@ -1687,7 +1698,7 @@ class TradePage(QWidget):
             return f"{'、'.join(conflicts)}有最低到达次数要求，但未参与规划。请在「设置次数」中修正或启用普通跑商回退。"
         return ""
 
-    def _arrival_inputs_changed(self, *_args: object) -> None:
+    def _route_constraint_changed(self, *_args: object) -> None:
         if not self._form_ready or self._restoring:
             return
         self._on_planning_inputs_changed()
@@ -1911,6 +1922,7 @@ class TradePage(QWidget):
         self._required_arrivals = dict(values.get("required_arrivals") or {})
         self.ignore_unmet_arrivals.setChecked(bool(values.get("ignore_unmet_arrivals", False)))
         self.require_rubbish_recycling.setChecked(bool(values.get("require_rubbish_recycling", False)))
+        self.plan_sparkling_water.setChecked(bool(values.get("plan_sparkling_water", False)))
         self.book_policy.setCurrentIndex(max(self.book_policy.findData(values.get("book_policy", "profit")), 0))
         self.negotiation_policy.setCurrentIndex(max(self.negotiation_policy.findData(values.get("negotiation_policy", "auto")), 0))
         self.fixed_route.clear()
@@ -2052,6 +2064,7 @@ class TradePage(QWidget):
             "auto_passenger": passenger_enabled,
             "passenger_options": passenger_options,
             "fatigue_budget": self.fatigue_budget.value(),
+            "plan_sparkling_water": self.plan_sparkling_water.isChecked(),
             "cargo_capacity": self.cargo_capacity.value(),
             "carriage_pool": dict(self._carriage_pool),
             "trade_mode": mode,
@@ -2350,6 +2363,7 @@ class TradePage(QWidget):
         self.market_warning_label.hide()
         self.rubbish_recycling_summary_label.clear()
         self.rubbish_recycling_summary_label.hide()
+        self.planned_water_summary_label.hide()
         self._active_mode = "run"
         self._current_cid = str(payload.get("cid") or extract_run_id(payload))
         self._progress = TradeProgressState(cid=self._current_cid)
@@ -2447,6 +2461,8 @@ class TradePage(QWidget):
         self._last_result = dict(payload)
         status = extract_status(payload)
         summary = trade_result_summary(payload)
+        summary.update({**freight_planned_water_fields(self._progress.summary),
+                        **freight_planned_water_fields(summary)})
         summary.update(freight_rubbish_recycling_result(summary, self._progress.summary))
         passenger = extract_freight_passenger_cleanup_evidence(payload, expected_cid=self._current_cid)
         if not passenger and not isinstance(summary.get("passenger"), Mapping):
@@ -2595,6 +2611,7 @@ class TradePage(QWidget):
             self.fatigue_budget,
             self.cargo_capacity,
             self.arrival_timeout_minutes,
+            self.plan_sparkling_water,
             self.auto_sparkling_water,
             self.auto_bento,
             self.passenger_panel,
@@ -2918,6 +2935,9 @@ class TradePage(QWidget):
         self.rubbish_recycling_summary_label.setVisible(bool(text))
 
     def _render_overview(self, summary: Mapping[str, Any], *, route: list[dict[str, Any]]) -> None:
+        water = freight_planned_water_text(summary)
+        self.planned_water_summary_label.setText(f"气泡水 · {water}" if water else "")
+        self.planned_water_summary_label.setVisible(bool(water))
         self.result_values["trade_mode"].setText({"free": "不定线路", "fixed": "固定线路"}.get(str(summary.get("trade_mode")), "--"))
         planning_status = str(summary.get("planning_status") or "--")
         self.result_values["planning_status"].setText({
@@ -2965,6 +2985,7 @@ class TradePage(QWidget):
         self.passenger_summary_label.hide()
         self.rubbish_recycling_summary_label.clear()
         self.rubbish_recycling_summary_label.hide()
+        self.planned_water_summary_label.hide()
         self.result_captions["average_book_profit"].hide()
         self.result_values["average_book_profit"].hide()
 

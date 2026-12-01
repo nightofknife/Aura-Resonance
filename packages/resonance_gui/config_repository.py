@@ -92,6 +92,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "required_arrivals": {},
     "ignore_unmet_arrivals": False,
     "require_rubbish_recycling": False,
+    "plan_sparkling_water": False,
     "city_prestige": {"default": 20, "overrides": {}},
     "city_tax_rates_bps": {},
     "product_unlocks": {"mode": "all", "product_ids": []},
@@ -153,6 +154,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "required_arrivals",
     "ignore_unmet_arrivals",
     "require_rubbish_recycling",
+    "plan_sparkling_water",
     "city_prestige",
     "city_tax_rates_bps",
     "product_unlocks",
@@ -572,6 +574,8 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("忽略指定到达次数的选项必须为布尔值。")
     if type(merged["require_rubbish_recycling"]) is not bool:
         raise ValueError("倒一次垃圾开关必须为布尔值。")
+    if type(merged["plan_sparkling_water"]) is not bool:
+        raise ValueError("至少喝一次气泡水开关必须为布尔值。")
     budget = merged["book_budget"]
     if budget is not None and (type(budget) is not int or budget < 0):
         raise ValueError("进货书必须为非负整数或无限。")

@@ -8,7 +8,7 @@ from typing import Any
 from packages.resonance_shared.freight_parameters import FATIGUE_MEDICINES, normalize_fatigue_medicine_limits
 from packages.aura_core.observability.logging.core_logger import logger
 
-from ._freight_recovery_policy import plan_threshold_water_use, validate_recovery_thresholds
+from ._freight_recovery_policy import plan_threshold_water_use, planned_water_cups, validate_recovery_thresholds
 from ._freight_fatigue_ledger import FreightFatigueLedger
 
 
@@ -23,7 +23,7 @@ class FreightRecoverySession:
                  bento_start, bento_stop, priority, refresh_fatigue, water_counts,
                  has_rest, drink_water, consume_bentos, emit=None, travel_cost=None,
                  medicine_enabled=False, medicine_start=600, medicine_stop=100,
-                 medicine_limits=None, consume_medicine=None):
+                 medicine_limits=None, consume_medicine=None, planned_water=None, replan_water=None):
         if type(water_enabled) is not bool or type(bento_enabled) is not bool:
             raise ValueError("Recovery switches must be booleans")
         if water_enabled:
@@ -33,6 +33,8 @@ class FreightRecoverySession:
         if medicine_enabled:
             validate_recovery_thresholds(medicine_start, medicine_stop, resource="fatigue_medicine")
         self.water_enabled, self.bento_enabled = water_enabled, bento_enabled
+        self.planned_water = planned_water
+        self.replan_water = replan_water
         self.water_start, self.water_stop = water_start, water_stop
         self.bento_start, self.bento_stop = bento_start, bento_stop
         self.priority = list(priority or [])
@@ -92,10 +94,41 @@ class FreightRecoverySession:
 
     @property
     def enabled(self):
-        return self.water_enabled or self.bento_enabled or self.medicine_enabled
+        return (self.water_enabled or self.bento_enabled or self.medicine_enabled
+                or bool(self.planned_water and self.planned_water.get("enabled")))
+
+    @property
+    def completed_water_cups(self):
+        """Count confirmed cups, including receipts retained from a partial visit."""
+        total = 0
+        for event in self.events:
+            water = event.get("sparkling_water") or {}
+            count = water.get("completed_count")
+            if water.get("triggered") and type(count) is int and count > 0:
+                total += count
+        return total
+
+    def _has_remaining_water_stop(self, city_index):
+        plan = self.planned_water
+        if not plan or not plan.get("enabled") or plan.get("free_uses") == 0 or self.completed_water_cups:
+            return False
+        last_stop = plan.get("fallback_city_index")
+        if last_stop is None and plan.get("planned"):
+            last_stop = plan["city_index"]
+        return last_stop is not None and city_index <= last_stop
+
+    def planned_water_due(self, city_index):
+        if not self._has_remaining_water_stop(city_index):
+            return False
+        plan = self.planned_water
+        return ((plan.get("planned") and plan["city_index"] == city_index)
+                or plan.get("fallback_city_index") == city_index)
 
     async def _emit(self, stage, state, event, **data):
         if self.emit is not None:
+            if stage == "sparkling_water" and self.planned_water and self.planned_water.get("enabled"):
+                data.update(sparkling_water_plan={"route_plan": deepcopy(self.planned_water)},
+                            sparkling_water={"completed_count": self.completed_water_cups})
             await self.emit(stage, state, city_index=event["city_index"],
                             current_city=event["city_name"],
                             data={"scope": event["scope"], "phase": event["phase"],
@@ -110,27 +143,40 @@ class FreightRecoverySession:
                 "page_state": page_state, "final_fatigue": self.final_fatigue,
                 "current_fatigue": fatigue, "fatigue_source": self.ledger.source}
 
-    async def _check_water(self, event, page_state, rest_stop):
+    async def _check_water(self, event, page_state, rest_stop, planned_due, remaining):
         city_name, city_index = event["city_name"], event["city_index"]
         current = self.ledger.current_fatigue
         before_water_source = self.ledger.source
         selection = None
         reason = "disabled"
-        if self.water_enabled:
-            reason = "below_start_threshold"
-            if current > self.water_start:
-                if not self.has_rest(city_name):
-                    reason = "no_rest_in_city"
-                else:
+        if planned_due or (self.water_enabled and current > self.water_start):
+            if not self.has_rest(city_name):
+                reason = "no_rest_in_city"
+            else:
+                if remaining is None:
                     remaining, _ = self.water_counts()
+                if self.planned_water and self.planned_water.get("enabled"):
+                    self.planned_water["free_uses"] = remaining
+                if planned_due:
+                    count = planned_water_cups(current, remaining)
+                    reason = ("selected" if count else "no_remaining_free_uses" if remaining == 0
+                              else "positive_fatigue_guard")
+                    planned = {"mode": "planned_stop", "planned": count > 0, "reason": reason,
+                               "estimated_drink_count": self.planned_water["drink_count"],
+                               "current_fatigue": current, "free_uses": remaining, "drink_count": count,
+                               "recovery_amount": count * 50, "immediate_fatigue": current - count * 50}
+                else:
                     planned = plan_threshold_water_use(current, self.water_start, self.water_stop, remaining)
-                    planned.update(city_name=city_name, city_index=city_index,
-                                   scope=event["scope"], phase=event["phase"])
-                    planned["fatigue_source"] = self.ledger.source
-                    self.water_plans.append(deepcopy(planned))
-                    reason = planned["reason"]
-                    if planned["planned"]:
-                        selection = planned
+                planned.update(city_name=city_name, city_index=city_index, scope=event["scope"],
+                               phase=event["phase"], fatigue_source=self.ledger.source)
+                self.water_plans.append(deepcopy(planned))
+                reason = planned["reason"]
+                if planned["planned"]:
+                    selection = planned
+        elif self.water_enabled:
+            reason = "below_start_threshold"
+        elif self.planned_water and self.planned_water.get("enabled"):
+            reason = "not_planned_stop"
         event["sparkling_water"] = self._skip(reason, page_state, current)
         if selection:
             event["sparkling_water"] = {"triggered": True, "success": False,
@@ -146,13 +192,18 @@ class FreightRecoverySession:
                 {"sparkling_water": await self.drink_water(selection, page_state)} if selection else
                 {"page_state": page_state})
         water = rest.get("sparkling_water")
-        page_state = rest.get("page_state", (water or {}).get("page_state", page_state))
+        if isinstance(water, dict):
+            page_state = water.get("page_state", page_state)
+        page_state = rest.get("page_state", page_state)
         if selection:
-            event["sparkling_water"] = {**event["sparkling_water"], **(water or {}), "triggered": True}
-            if (not isinstance(water, dict) or water.get("success") is not True
-                    or page_state not in {"city_main", "city_panel"}
-                    or type(water.get("completed_count")) is not int
+            if (not isinstance(water, dict) or type(water.get("completed_count")) is not int
                     or not 0 <= water["completed_count"] <= selection["drink_count"]):
+                raise RecoveryStopError("sparkling_water_not_completed", event)
+            event["sparkling_water"].update(water, triggered=True, requested_count=selection["drink_count"])
+            if (self.planned_water and self.planned_water.get("enabled")
+                    and type(water.get("remaining_free_uses")) is int):
+                self.planned_water["free_uses"] = water["remaining_free_uses"]
+            if water.get("success") is not True or page_state not in {"city_main", "city_panel"}:
                 raise RecoveryStopError("sparkling_water_not_completed", event)
             before_water = current
             current = await self.refresh_fatigue(page_state)
@@ -161,8 +212,9 @@ class FreightRecoverySession:
             page_state = "city_main"
             event["final_fatigue"] = current
             self._set_observed(current, "water")
-            event["sparkling_water"].update(final_fatigue=current,
-                                            reached_stop_threshold=current <= self.water_stop)
+            event["sparkling_water"]["final_fatigue"] = current
+            if not planned_due:
+                event["sparkling_water"]["reached_stop_threshold"] = current <= self.water_stop
             if (water["completed_count"] > 0 and current >= before_water
                     and before_water_source != "route_derived"):
                 raise RecoveryStopError("sparkling_water_fatigue_not_decreased", event)
@@ -265,9 +317,12 @@ class FreightRecoverySession:
         return "city_main"
 
     async def check(self, *, city_name, city_index, page_state, scope="route", phase="arrival",
-                    rest_stop=None, confirm_after_trade=False):
+                    rest_stop=None, confirm_after_trade=False, water_only=False):
         """A rest callback may share one visit with unrelated local shopping."""
-        if not self.enabled:
+        plan_pending = scope == "route" and self._has_remaining_water_stop(city_index)
+        planned_due = plan_pending and self.planned_water_due(city_index)
+        regular_recovery = not water_only and (self.water_enabled or self.bento_enabled or self.medicine_enabled)
+        if not regular_recovery and not planned_due:
             return (await rest_stop(None, page_state) if rest_stop else {"page_state": page_state})
         event = {"scope": scope, "phase": phase, "city_index": city_index, "city_name": city_name,
                  "initial_fatigue": None, "final_fatigue": None}
@@ -288,7 +343,7 @@ class FreightRecoverySession:
                              estimate_invalid_reason=self.ledger.invalid_reason)
                 # Trading may change fatigue. The pre-trade value only gates profile navigation.
                 self.invalidate_fatigue()
-                should_refresh = current is None or any(
+                should_refresh = planned_due or current is None or any(
                     enabled and current > start for _, enabled, start in thresholds)
                 logger.info("[FreightRecovery] city=%s estimated_arrival_fatigue=%s refresh_profile=%s",
                             city_name, current, should_refresh)
@@ -301,7 +356,7 @@ class FreightRecoverySession:
                             await self._emit(stage, "skipped", event, reason=reason)
                     return {"page_state": page_state, "recovery": event}
                 current = None
-            if current is None:
+            if current is None or planned_due:
                 current = await self.refresh_fatigue(page_state)
                 page_state = "city_main"
                 self._set_observed(current, "profile")
@@ -310,19 +365,37 @@ class FreightRecoverySession:
                 raise RecoveryStopError("recovery_fatigue_invalid", event)
             event.update(initial_fatigue=current, initial_fatigue_source=self.ledger.source)
             self._track_event(event)
-            rest = {"page_state": page_state}
-            event["checked_order"] = []
-            for resource in ("sparkling_water", "bento"):
-                stage = "sparkling_water" if resource == "sparkling_water" else "bento"
-                event["checked_order"].append(resource)
-                if resource == "sparkling_water":
-                    rest, page_state = await self._check_water(event, page_state, rest_stop)
-                else:
-                    page_state = await self._check_bento(event, page_state)
-            if self.medicine_enabled:
+            remaining = None
+            if plan_pending and self.replan_water and self.ledger.source != "route_derived":
+                if planned_due:
+                    remaining, _ = self.water_counts()
+                    self.planned_water["free_uses"] = remaining
+                if (not planned_due or not self.planned_water["planned"]
+                        or planned_water_cups(current, remaining) < self.planned_water["drink_count"]):
+                    self.replan_water(city_index, current, True)
+                    # Keep a zero-quota receipt for the city where it was observed.
+                    planned_due = self.planned_water_due(city_index) or remaining == 0
+            event["checked_order"] = ["sparkling_water"]
+            rest, page_state = await self._check_water(event, page_state, rest_stop, planned_due, remaining)
+            if not water_only:
+                stage = "bento"
+                event["checked_order"].append(stage)
+                page_state = await self._check_bento(event, page_state)
+            if self.medicine_enabled and not water_only:
                 stage = "fatigue_medicine"
                 event["checked_order"].append(stage)
                 page_state = await self._check_medicine(event, page_state)
+            last_stop = (self.planned_water or {}).get("fallback_city_index")
+            if (plan_pending and self.replan_water and not self.completed_water_cups
+                    and last_stop is not None and last_stop > city_index
+                    and self.ledger.source != "route_derived"
+                    and (planned_due or current != self.ledger.current_fatigue)):
+                stage = "sparkling_water"
+                prior_plan = self.planned_water.copy()
+                self.replan_water(city_index, self.ledger.current_fatigue, False)
+                if prior_plan != self.planned_water:
+                    await self._emit("sparkling_water", "skipped", event,
+                                     reason=event["sparkling_water"].get("reason") or "not_planned_stop")
             event.update(success=True, page_state=page_state)
             self._track_event(event)
             return {**rest, "page_state": page_state, "recovery": event}
@@ -335,8 +408,14 @@ class FreightRecoverySession:
                 detail = getattr(exc, "detail", {})
                 if isinstance(detail, dict) and detail is not event:
                     for key in ("completed_count", "consumed_count", "work_meals_used", "love_bentos_used"):
-                        if type(detail.get(key)) is int and detail[key] >= 0:
-                            resource[key] = detail[key]
+                        value = detail.get(key)
+                        if type(value) is not int or value < 0:
+                            continue
+                        if stage == "sparkling_water" and key == "completed_count":
+                            if resource.get(key, 0) <= value <= resource["requested_count"]:
+                                resource[key] = value
+                        else:
+                            resource[key] = value
                 resource.update(success=False, status="cancelled" if "cancel" in event["reason"] else "failed",
                                 reason=event["reason"])
             await self._emit(stage, "failed", event, result=deepcopy(event))
@@ -363,9 +442,9 @@ class FreightRecoverySession:
                                 None if triggered else "disabled" if not enabled else "not_triggered",
                       "visits": rows}
             if key == "sparkling_water":
+                confirmed = self.completed_water_cups
                 result.update(requested_count=total(triggered, "requested_count"),
-                              completed_count=total(triggered, "completed_count"),
-                              recovered_fatigue=50 * total(triggered, "completed_count"))
+                              completed_count=confirmed, recovered_fatigue=50 * confirmed)
             else:
                 result.update({field: total(triggered, field) for field in
                                ("consumed_count", "completed_count", "work_meals_used", "love_bentos_used")})
@@ -375,7 +454,8 @@ class FreightRecoverySession:
             return result
 
         result = {"recovery_events": deepcopy(self.events),
-                "sparkling_water": summarize("sparkling_water", self.water_enabled),
+                "sparkling_water": summarize("sparkling_water", self.water_enabled or
+                                             bool(self.planned_water and self.planned_water.get("enabled"))),
                 "bento_consumption": summarize("bento_consumption", self.bento_enabled),
                 "final_fatigue": self.final_fatigue,
                 "estimated_fatigue": (self.ledger.current_fatigue
