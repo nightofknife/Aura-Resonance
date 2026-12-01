@@ -18,6 +18,7 @@ import numpy as np
 from . import _deep_dive_single_run_vision as single
 from . import _deep_dive_hud_templates as hud_templates
 from ._deep_dive_match_cache import exact_roi_cache
+from ._deep_dive_template_paths import template_path
 from ._deep_dive_node_rewards import ITEM_REPLACEMENT
 
 
@@ -68,7 +69,7 @@ NODE_EVENT_TYPES = {
 
 @lru_cache(maxsize=None)
 def _template(name: str) -> tuple[np.ndarray, np.ndarray | None]:
-    path = ROOT / (name + ".png")
+    path = template_path(ROOT, name)
     source = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if source is None:
         raise FileNotFoundError(path)
@@ -359,7 +360,7 @@ def observe(rgb: np.ndarray, event_family: str = "healing", *, read_operation_op
 
 @lru_cache(maxsize=None)
 def _cleanup_template(name: str) -> np.ndarray:
-    image = cv2.imread(str(ROOT.parent / "deep_dive_cleanup" / (name + ".png")), 0)
+    image = cv2.imread(str(template_path(ROOT.parent / "deep_dive_cleanup", name)), 0)
     if image is None:
         raise FileNotFoundError(name)
     return image

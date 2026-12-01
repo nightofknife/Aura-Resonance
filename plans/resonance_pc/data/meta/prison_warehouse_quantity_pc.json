@@ -163,7 +163,7 @@
       "variant": "tens_phase",
       "status": "supplied_screenshot_calibrated",
       "patch": "templates/workshop/warehouse/digits/digit_2_tens_phase.patch.png",
-      "source_card": "templates/workshop/warehouse/digits/digit_2_tens_phase.card.png",
+      "source_card": "templates/workshop/warehouse/digits/digit_0_ones.card.png",
       "mask": "templates/workshop/warehouse/digits/digit_2_tens_phase.mask.png",
       "response": "templates/workshop/warehouse/digits/digit_2_tens_phase.response.npy",
       "sha256": {

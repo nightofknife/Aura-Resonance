@@ -207,7 +207,7 @@
         "renderer_family": "tabs"
       },
       "file": "templates/rewards/battle_pass/manual_off.png",
-      "mask": "templates/rewards/battle_pass/manual_off.mask.png",
+      "mask": "templates/rewards/battle_pass/manual_on.mask.png",
       "sha256": "57c23241612d3fa8fd35dcce5f35588717211e5c1b1126f9ac798606d9f18c53",
       "mask_sha256": "a16e85922298073260591b0a7187b30db2f13d24da494d59d93403618bf1d256"
     },
@@ -279,7 +279,7 @@
         "renderer_family": "tabs"
       },
       "file": "templates/rewards/battle_pass/tasks_on.png",
-      "mask": "templates/rewards/battle_pass/tasks_on.mask.png",
+      "mask": "templates/rewards/battle_pass/manual_on.mask.png",
       "sha256": "0c4a24d97d3cf488b02fe2daf9963e05a18ce49b2155bba7607da97f22acd93b",
       "mask_sha256": "a16e85922298073260591b0a7187b30db2f13d24da494d59d93403618bf1d256"
     },
@@ -351,7 +351,7 @@
         "renderer_family": "tabs"
       },
       "file": "templates/rewards/battle_pass/tasks_off.png",
-      "mask": "templates/rewards/battle_pass/tasks_off.mask.png",
+      "mask": "templates/rewards/battle_pass/manual_on.mask.png",
       "sha256": "c1b6f98d13fb6aa83334c389914424b8c4e3f6c23540148c70529c7b82c8bc59",
       "mask_sha256": "a16e85922298073260591b0a7187b30db2f13d24da494d59d93403618bf1d256"
     },
@@ -529,9 +529,9 @@
     "city_main": {
       "original_candidate_id": "shared_city_main",
       "approved_candidate_sha256": "c7dff2f7570d3ccb9dcb052b2170d9edcdc61b60c1c3dada1074889e40d365f2",
-      "source": "plans/resonance_pc/templates/rewards/daily/city_main.png",
+      "source": "plans/resonance_pc/templates/navigation/global/city_main.png",
       "refinement_recipe": null,
-      "file": "templates/rewards/battle_pass/city_main.png",
+      "file": "templates/navigation/global/city_main.png",
       "mask": null,
       "sha256": "c7dff2f7570d3ccb9dcb052b2170d9edcdc61b60c1c3dada1074889e40d365f2",
       "mask_sha256": null
@@ -565,6 +565,6 @@
     "Sprite/font/layout recipes are native-source based; no screenshot crops used as runtime templates.",
     "Historical screenshot scores reuse calibration scenes; not independent accuracy or live-device validation.",
     "No lock, incomplete label or generic left reminder is included.",
-    "Reward title matches only the connected white box icon; text and the plus are excluded. Home anchor is reused from the daily runtime asset."
+    "Reward title matches only the connected white box icon; text and the plus are excluded. Home anchor is shared with navigation."
   ]
 }

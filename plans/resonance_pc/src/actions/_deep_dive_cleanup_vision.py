@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from ._deep_dive_planned_run_vision import _match as _match_native_title
+from ._deep_dive_template_paths import template_path
 
 ROOT=Path(__file__).resolve().parents[2]/'templates/deep_dive/deep_dive_cleanup'
 REGIONS={'settlement_title':(480,45,810,160),'continue':(525,605,760,695),
@@ -16,7 +17,7 @@ REGIONS={'settlement_title':(480,45,810,160),'continue':(525,605,760,695),
 
 @lru_cache(None)
 def template(name):
-    im=cv2.imread(str(ROOT/(name+'.png')),0)
+    im=cv2.imread(str(template_path(ROOT, name)),0)
     if im is None:raise FileNotFoundError(name)
     return im
 

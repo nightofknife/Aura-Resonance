@@ -115,6 +115,18 @@ def build(game_data: Path, devtools_src: Path, plan: Path = PLAN,
     destination = plan / "templates/workshop/warehouse/goods"
     destination.mkdir(parents=True, exist_ok=True)
     entries, assets = {}, {}
+    mask_paths = {}
+    if product_ids is not None:
+        # A partial build can also share masks belonging to products outside its selection.
+        for path in sorted(destination.glob("*.mask.png")):
+            if path.name.removesuffix(".mask.png") in requested:
+                continue
+            try:
+                with Image.open(path) as existing:
+                    if existing.mode == "L" and existing.size == (CROP[2], CROP[3]):
+                        mask_paths.setdefault(existing.tobytes(), path)
+            except OSError:
+                continue
     for product_id in sorted(requested, key=int):
         name = products[product_id]
         identity = identities.get(product_id, {})
@@ -137,9 +149,13 @@ def build(game_data: Path, devtools_src: Path, plan: Path = PLAN,
                     entry["reason"] = str(exc)
                     entries[product_id] = entry
                     continue
-                image_path, mask_path = destination / f"{product_id}.png", destination / f"{product_id}.mask.png"
+                image_path = destination / f"{product_id}.png"
                 template.save(image_path)
-                mask.save(mask_path)
+                pixels = mask.tobytes()
+                if pixels not in mask_paths:
+                    mask_paths[pixels] = destination / f"{product_id}.mask.png"
+                    mask.save(mask_paths[pixels])
+                mask_path = mask_paths[pixels]
                 entry.update(supported=True, image=image_path.relative_to(plan).as_posix(),
                              mask=mask_path.relative_to(plan).as_posix(),
                              native_size=list(icon.size), native_sprite_path_id=path_id)

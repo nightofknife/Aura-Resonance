@@ -9,6 +9,7 @@ import numpy as np
 
 from ._deep_dive_match_cache import exact_roi_cache
 from ._deep_dive_option_priority import choose_event_option
+from ._deep_dive_template_paths import template_path
 
 PLAN = Path(__file__).resolve().parents[2]
 ROOT = PLAN / 'templates/deep_dive/deep_dive_events'
@@ -17,7 +18,7 @@ LOST_ITEM_EXIT_MIN_SCORE = .85
 
 @lru_cache(None)
 def template(name, color=False):
-    im = cv2.imread(str(ROOT / (name + '.png')), cv2.IMREAD_COLOR if color else cv2.IMREAD_GRAYSCALE)
+    im = cv2.imread(str(template_path(ROOT, name)), cv2.IMREAD_COLOR if color else cv2.IMREAD_GRAYSCALE)
     if im is None:
         raise FileNotFoundError(name)
     return im

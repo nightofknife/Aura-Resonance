@@ -2865,7 +2865,7 @@
       "screenshot_calibrated": false,
       "source": "Item/Goods/Small/sucaiyanxunxiangmu180",
       "image": "templates/workshop/warehouse/goods/212.png",
-      "mask": "templates/workshop/warehouse/goods/212.mask.png",
+      "mask": "templates/workshop/warehouse/goods/211.mask.png",
       "native_size": [
         180,
         180
@@ -2878,7 +2878,7 @@
       "screenshot_calibrated": false,
       "source": "Item/Goods/Small/bailamu180",
       "image": "templates/workshop/warehouse/goods/213.png",
-      "mask": "templates/workshop/warehouse/goods/213.mask.png",
+      "mask": "templates/workshop/warehouse/goods/211.mask.png",
       "native_size": [
         180,
         180
@@ -2917,7 +2917,7 @@
       "screenshot_calibrated": false,
       "source": "Item/Goods/Small/youzhisongmu180",
       "image": "templates/workshop/warehouse/goods/216.png",
-      "mask": "templates/workshop/warehouse/goods/216.mask.png",
+      "mask": "templates/workshop/warehouse/goods/211.mask.png",
       "native_size": [
         180,
         180
@@ -6415,14 +6415,6 @@
       ],
       "mode": "RGB"
     },
-    "templates/workshop/warehouse/goods/212.mask.png": {
-      "sha256": "626c1d59aebdf3a144a4a3cfa6aee43830f27e90cb36641746e42e8068b8938d",
-      "size": [
-        68,
-        42
-      ],
-      "mode": "L"
-    },
     "templates/workshop/warehouse/goods/213.png": {
       "sha256": "7802d03e300e462e5c150297553e8ddc435af2cf4d65963aa545b8bf9fe613cb",
       "size": [
@@ -6430,14 +6422,6 @@
         42
       ],
       "mode": "RGB"
-    },
-    "templates/workshop/warehouse/goods/213.mask.png": {
-      "sha256": "626c1d59aebdf3a144a4a3cfa6aee43830f27e90cb36641746e42e8068b8938d",
-      "size": [
-        68,
-        42
-      ],
-      "mode": "L"
     },
     "templates/workshop/warehouse/goods/214.png": {
       "sha256": "11074bd2922575e732e1b60dcf12d3d4291454ea2357c27558abad1fe12a47b8",
@@ -6478,14 +6462,6 @@
         42
       ],
       "mode": "RGB"
-    },
-    "templates/workshop/warehouse/goods/216.mask.png": {
-      "sha256": "626c1d59aebdf3a144a4a3cfa6aee43830f27e90cb36641746e42e8068b8938d",
-      "size": [
-        68,
-        42
-      ],
-      "mode": "L"
     },
     "templates/workshop/warehouse/goods/217.png": {
       "sha256": "f4648bce0d4f22f973be1e138bb84d3daa442588e1c72ebf3bc1853d6db9896c",

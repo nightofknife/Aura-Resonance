@@ -49,6 +49,7 @@ GUI 只有在框架成功、业务返回成功且已确认主界面时显示完�
 ## 素材与实现状态
 
 运行目录是 `templates/rewards/daily/`，目录配置是 `data/meta/daily_reward_templates_pc.json`。
+主页锚点引用 `templates/navigation/global/city_main.png`。
 金色礼物和蓝色礼物遮罩使用不透明主体。奖励标题和退出提示使用已经审阅的
 「图标矩形＋文字矩形」遮罩。退出提示对截图和模板统一做 `blur` 预处理。
 来源、原生重建配方、供图和历史分数见

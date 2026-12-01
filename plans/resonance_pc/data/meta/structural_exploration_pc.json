@@ -1109,7 +1109,7 @@
           "rect_source": "/UI/Other/Btn_AutoBattle/Group_Disabled",
           "parts": [
             {
-              "template": "templates/battle/structural/hud_auto_disabled_disabled.png",
+              "template": "templates/battle/structural/hud_auto_disabled.png",
               "sprite": "AutoBattleDisabled",
               "path_id": 1022071445440147516,
               "bundle": "ui/battle/pause/img.asset",

@@ -147,7 +147,7 @@
       "mask_sha256": "4141ee2f5849caae47dc41f1b65aecdc01816012cd5b304fc5257e62072d9049"
     },
     "city_main": {
-      "template": "templates/rewards/daily/city_main.png",
+      "template": "templates/navigation/global/city_main.png",
       "mask": null,
       "roi": [
         140,
@@ -167,7 +167,7 @@
     },
     "incomplete": {
       "template": "templates/rewards/daily/incomplete.png",
-      "mask": "templates/rewards/daily/incomplete.mask.png",
+      "mask": "templates/rewards/daily/claimable.mask.png",
       "roi": [
         120,
         580,

@@ -272,12 +272,17 @@ def build(game_root: Path, devtools_src: Path, pythonlibs: Path | None = None) -
             parts.append({**part, "roi": [x, y, width, height], "rect_source": node["path"]})
         composite_path = target / f"hud_auto_{state}.png"
         combined.save(composite_path)
+        composite_sha = hashlib.sha256(composite_path.read_bytes()).hexdigest()
+        for part in parts:
+            if part["sha256"] == composite_sha:
+                (PLAN / part["template"]).unlink()
+                part["template"] = composite_path.relative_to(PLAN).as_posix()
         hud_states[state] = {
             "template": composite_path.relative_to(PLAN).as_posix(),
             "roi": [gx, gy, gw, gh], "size": [gw, gh],
             "rect_source": group_node["path"], "parts": parts,
             "identity_eligible": len(parts) == 2,
-            "sha256": hashlib.sha256(composite_path.read_bytes()).hexdigest(),
+            "sha256": composite_sha,
             "pixel_origin": "native sprite layers alpha-composited at their prefab rectangles",
         }
     catalog["native_auto"] = {

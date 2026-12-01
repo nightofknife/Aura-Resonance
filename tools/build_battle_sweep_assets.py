@@ -19,6 +19,7 @@ def build(game_root, devtools_src, pythonlibs):
     sys.dont_write_bytecode = True
     sys.path[:0] = [str(pythonlibs), str(devtools_src)]
     from PIL import Image, ImageChops, ImageDraw
+    from _template_png import save_unique_png
     from _trade_investment_native import inspect_prefab, load_bundle
     from aura_resonance_devtools.unity_bundle import _logical_sprite_image
 
@@ -28,6 +29,7 @@ def build(game_root, devtools_src, pythonlibs):
     destination = PLAN / "templates/battle/sweep"
     destination.mkdir(parents=True, exist_ok=True)
     bundles, prefabs, sources = {}, {}, {}
+    templates_by_digest = {}
 
     def load(relative):
         if relative not in bundles:
@@ -117,11 +119,10 @@ def build(game_root, devtools_src, pythonlibs):
                 cx, cy, cw, ch = child["rect_client"]
                 draw.rectangle((cx-x-3, cy-y-3, cx+cw-x+3, cy+ch-y+3), fill=0)
         image.putalpha(alpha)
-        output = destination / f"{filename}.png"
-        image.save(output)
+        output, digest = save_unique_png(image, destination / f"{filename}.png", templates_by_digest)
         record.update(template=output.relative_to(PLAN).as_posix(), sprite=sprite.m_Name,
                       sprite_bundle=sprite_bundle, sprite_path_id=sprite_id,
-                      sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
+                      sha256=digest,
                       native_image_type=tree.get("m_Type"), tint_rgba=list(tint),
                       text_mask="child_text_rectangles_with_three_pixel_guard")
         return record

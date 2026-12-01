@@ -61,7 +61,7 @@
       "preprocess": "blur",
       "mask_encoding": "uint8_binary_png",
       "template": "templates/rewards/battle_pass/manual_off.png",
-      "mask": "templates/rewards/battle_pass/manual_off.mask.png",
+      "mask": "templates/rewards/battle_pass/manual_on.mask.png",
       "size": [
         114,
         25
@@ -82,7 +82,7 @@
       "preprocess": "blur",
       "mask_encoding": "uint8_binary_png",
       "template": "templates/rewards/battle_pass/tasks_on.png",
-      "mask": "templates/rewards/battle_pass/tasks_on.mask.png",
+      "mask": "templates/rewards/battle_pass/manual_on.mask.png",
       "size": [
         114,
         25
@@ -103,7 +103,7 @@
       "preprocess": "blur",
       "mask_encoding": "uint8_binary_png",
       "template": "templates/rewards/battle_pass/tasks_off.png",
-      "mask": "templates/rewards/battle_pass/tasks_off.mask.png",
+      "mask": "templates/rewards/battle_pass/manual_on.mask.png",
       "size": [
         114,
         25
@@ -188,7 +188,7 @@
       "method": "TM_CCOEFF_NORMED",
       "preprocess": "none",
       "mask_encoding": "none",
-      "template": "templates/rewards/battle_pass/city_main.png",
+      "template": "templates/navigation/global/city_main.png",
       "mask": null,
       "size": [
         82,
