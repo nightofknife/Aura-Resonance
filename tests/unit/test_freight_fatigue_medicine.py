@@ -20,13 +20,14 @@ class MedicineGame:
         self.key = None
         self.selected = 0
         self.actions = []
+        self.app = SimpleNamespace(click=self.click_at)
         self.frames = count()
         monkeypatch.setattr(medicine, '_make_reader', lambda *args: self)
         monkeypatch.setattr(medicine, '_open_profile_panel', lambda *args: self.open_profile())
         monkeypatch.setattr(medicine, '_close_profile_panel_to_main', lambda *args: self.close_profile())
         monkeypatch.setattr(medicine, '_read_profile_fatigue', lambda *args: self.read_profile())
         monkeypatch.setattr(medicine, '_click', lambda reader, target, frame: self.click(target))
-        monkeypatch.setattr(medicine, '_read_digits', lambda reader, frame, roi, pattern: self.ocr(roi))
+        monkeypatch.setattr(medicine, '_read_fatigue_value', lambda reader, frame, roi: self.read_dialog_fatigue(roi))
         monkeypatch.setattr(medicine, '_sleep_with_cancel', lambda *args: None)
         monkeypatch.setattr(medicine, '_TIMEOUT', .1)
 
@@ -65,19 +66,22 @@ class MedicineGame:
     def preview(self):
         return max(0, self.current - self.selected * medicine._RECOVERY[self.key])
 
-    def ocr(self, roi):
-        if self.page == 'fatigue_recovery':
-            return next((self.stock[key],) for key, (x, y, _, _) in medicine._CARDS.items()
-                        if (x + 117, y + 130) == roi[:2])
+    def read_dialog_fatigue(self, roi):
         assert self.page == 'dialog'
-        return {medicine._INVENTORY_ROI: (self.stock[self.key],), medicine._CURRENT_ROI: (self.current,),
-                medicine._PREVIEW_ROI: (self.preview(),), medicine._SELECTION_ROI: (self.selected, self.maximum())}[roi]
+        return {medicine._CURRENT_ROI: self.current, medicine._PREVIEW_ROI: self.preview()}[roi]
+
+    def click_at(self, *, x, y):
+        assert self.page == 'dialog' and (x, y) == medicine._MINIMUM_POINT
+        self.actions.append(('minimum',))
+        self.selected = min(1, self.maximum())
 
     def click(self, target):
         if target.startswith('card_'):
             assert self.page == 'fatigue_recovery'
-            self.key = target.removeprefix('card_')
-            assert self.stock[self.key] > 0
+            key = target.removeprefix('card_')
+            if not self.stock[key]:
+                return False
+            self.key = key
             self.selected = min(self.default_selected, self.maximum())
             self.page = 'dialog'
             self.actions.append(('card', self.key))
@@ -90,9 +94,11 @@ class MedicineGame:
                     self.stock[self.key] -= self.selected
                 self.open_profile()
             else:
+                assert target == 'quantity_plus_one'
+                if self.selected >= self.maximum():
+                    return False
                 self.actions.append((target,))
-                self.selected += {'quantity_plus_one': 1, 'quantity_minus_one': -1}[target]
-                assert 0 < self.selected <= self.maximum()
+                self.selected += 1
         return True
 
     def run(self, *, stop=100, limits, start=600):
@@ -121,12 +127,11 @@ def test_batch_hits_floor_exactly_and_skips_zero_stock(monkeypatch):
     assert len(result['items']) == 1
 
 
-def test_existing_quantity_can_be_reduced_before_submitting(monkeypatch):
+def test_preselected_quantity_resets_before_submitting(monkeypatch):
     game = MedicineGame(monkeypatch, selected=3)
     result = game.run(limits={'gum': 1})
     assert result['success'] and result['final_fatigue'] == 705
-    assert game.actions == [('card', 'gum'), ('quantity_minus_one',), ('quantity_minus_one',),
-                            ('replenish', 'gum', 1, 705)]
+    assert game.actions == [('card', 'gum'), ('minimum',), ('replenish', 'gum', 1, 705)]
 
 
 @pytest.mark.parametrize(('current', 'start', 'stop', 'reason'), [
