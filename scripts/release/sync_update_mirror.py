@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 from urllib.error import HTTPError
@@ -183,6 +184,28 @@ def publish_index(index, payload):
     return True
 
 
+def publish_archive_alias(archive, alias, digest):
+    # Release notifications and older mirror services look up the public ZIP name.
+    if alias.is_file() and alias.samefile(archive):
+        return
+    pending = alias.with_suffix(".zip.new")
+    pending.unlink(missing_ok=True)
+    try:
+        try:
+            os.link(archive, pending)
+        except OSError:
+            try:
+                verified_size(alias, digest, MAX_MIRROR_ASSET_BYTES)
+                return
+            except (FileNotFoundError, ValueError):
+                pass
+            shutil.copyfile(archive, pending)
+            verified_size(pending, digest, MAX_MIRROR_ASSET_BYTES, durable=True)
+        pending.replace(alias)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def prune_packages(versions, channel, keep):
     for directory in versions.iterdir():
         if directory.is_symlink() or not directory.is_dir() or len(directory.name) > 48:
@@ -247,7 +270,7 @@ def sync_locked_channel(root, channel, stage):
         archive, partial, tag, filename, digest, MAX_MIRROR_ASSET_BYTES, download_package, legacy=legacy_archive
     )
     payload = {"tag": tag, "size": size, "sha256": digest}
-    keep = {archive}
+    keep = {archive, legacy_archive}
     if index_digest is not None:
         index_name = file_index_name(filename)
         index = immutable_asset(archive.with_name(index_name), index_digest)
@@ -258,6 +281,7 @@ def sync_locked_channel(root, channel, stage):
         keep.add(index)
 
     ready = parse_mirror_release(payload, channel)
+    publish_archive_alias(archive, legacy_archive, digest)
     changed = publish_index(channel_file, {key: value for key, value in asdict(ready).items() if value is not None})
     prune_packages(versions, channel, keep)
     status = "published and verified" if changed else "reverified"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -319,6 +319,10 @@ class MirrorHandler(BaseHTTPRequestHandler):
             with package:
                 if os.fstat(package.fileno()).st_size != release.size:
                     self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
+                    return
+                # The public alias can be replaced while an earlier ticket is waiting.
+                if asset.name == release.filename and file_digest(package, "sha256").hexdigest() != release.sha256:
+                    self.send_error(HTTPStatus.PRECONDITION_FAILED)
                     return
                 package.seek(start)
                 self.send_response(HTTPStatus.PARTIAL_CONTENT if byte_range else HTTPStatus.OK)
