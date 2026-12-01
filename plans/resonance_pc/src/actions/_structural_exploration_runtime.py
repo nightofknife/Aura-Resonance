@@ -263,9 +263,6 @@ class StructuralRuntime:
                 raise StructuralExplorationError('structural_native_template_unavailable', {'template': relative})
             self.native_images[relative] = native
         native = self.native_images[relative]
-        if item.get('template_crop') is not None:
-            left, top, right, bottom = map(int, item['template_crop'])
-            native = native[top:bottom, left:right]
         x, y, w, h = map(int, roi)
         actual = frame.rgb_image()[y:y+h, x:x+w]
         if actual.shape[:2] != (h, w) or native.shape[:2] != (h, w):
@@ -427,25 +424,7 @@ class StructuralRuntime:
                 return name
         return None
 
-    def _hud(self, frame):
-        hud = self.native.get('battle_hud', {})
-        if not hud.get('provided'):
-            return False
-        scores = []
-        for state in hud['states'].values():
-            if state.get('identity_eligible') and len(state['parts']) >= 2:
-                # Match the rendered composite, not its occluded bottom layer.
-                # Require the small status glyph separately, so the larger base
-                # cannot hide a wrong/missing mark inside an averaged score.
-                gx, gy, _, _ = map(int, state['roi'])
-                mark_x, mark_y, mark_w, mark_h = map(int, state['parts'][-1]['roi'])
-                mark = {**state, 'template_crop': [mark_x-gx, mark_y-gy,
-                                                  mark_x-gx+mark_w, mark_y-gy+mark_h]}
-                scores.append(min(self._colour_score(frame, state, state['roi']),
-                                  self._colour_score(frame, mark, [mark_x, mark_y, mark_w, mark_h])))
-        return bool(scores and max(scores) >= .94)
-
-    def _page(self, frame, items):
+    def _page(self, items):
         energy = self._energy_page(items)
         if energy:
             return 'energy:'+energy
@@ -453,7 +432,7 @@ class StructuralRuntime:
             return 'refreshing'
         titles = [i for i in items if i.get('confidence', 0) >= .80]
         defeat = find_text(titles, '作战失败', exact=True)
-        victory = find_text(titles, ('作战胜利', '作战完成'), exact=True)
+        victory = find_text(titles, ('作战胜利', '作战完成', '清剿完成'), exact=True)
         if defeat and victory:
             raise StructuralExplorationError('structural_settlement_ambiguous')
         if defeat:
@@ -468,8 +447,6 @@ class StructuralRuntime:
         if (find_text(items, '编队', region=(0, 0, 1280, 180))
                 and find_text(items, ('开始', '作战', 'START BATTLE'), region=(1050, 250, 230, 470))):
             return 'preparation'
-        if self._hud(frame):
-            return 'battle'
         if find_text(items, '作战终端', region=(1100, 380, 180, 140)):
             return 'main'
         return 'unknown'
@@ -485,7 +462,7 @@ class StructuralRuntime:
         stable, waiting_page, last_input = 0, None, 0.
         while time.monotonic() < deadline:
             frame, items = await self._read()
-            page = self._page(frame, items)
+            page = self._page(items)
             self.result['last_page'] = page
             if page != 'world_scan' or find_text(items, '关闭自动讨伐', region=MAP_AUTO_ROI):
                 stable = 0
@@ -532,8 +509,6 @@ class StructuralRuntime:
                         'interval_sec': .1, 'stable_scans': 1, 'after_click_sec': .1,
                     })
                     waiting_page = page
-            elif page == 'battle' and reason == 'defeat':
-                raise StructuralExplorationError('structural_stop_failed', {'reason': reason, 'page': page, 'detail': 'another battle observed after defeat'})
             elif page == 'main':
                 # Being home alone does not prove that the auto flags were cleared.
                 raise StructuralExplorationError('structural_stop_failed', {'reason': reason, 'page': page})
@@ -560,8 +535,15 @@ class StructuralRuntime:
         while True:
             if self._requested_stop():
                 self.stop_reason = 'cancelled'
-            frame, items = await self._read()
-            page = self._page(frame, items)
+            _, items = await self._read()
+            page = self._page(items)
+            if page == 'unknown':
+                # Native auto presses Start. Its disappearance ends the detail
+                # wait, including the loading screen before the fight.
+                if find_text(items, '开始作战', region=DETAIL_START_ROI):
+                    page = 'structural_detail'
+                elif previous in {'structural_detail', 'battle'}:
+                    page = 'battle'
             self.result['last_page'] = page
             now = time.monotonic()
             if page != previous:
