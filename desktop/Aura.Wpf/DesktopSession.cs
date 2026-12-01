@@ -1,0 +1,412 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows.Threading;
+
+namespace Aura.Wpf;
+
+public sealed class DesktopSession
+{
+    private static readonly Encoding Utf8 = new UTF8Encoding(false);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(90);
+    private readonly Dispatcher _dispatcher;
+    private readonly SemaphoreSlim _writeLock = new(1);
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
+    private readonly Queue<string> _stderr = new();
+    private readonly CancellationTokenSource _streams = new();
+    private Process? _process;
+    private Task? _startup;
+    private Task? _exit;
+    private Task? _stderrReader;
+    private Exception? _transportFailure;
+    private long _nextId;
+    private bool _shuttingDown;
+    private bool _disposed;
+
+    public DesktopSession(string rootPath, Dispatcher dispatcher)
+    {
+        RootPath = Path.GetFullPath(rootPath);
+        _dispatcher = dispatcher;
+    }
+
+    public event Action<JsonObject>? Received;
+    public event Action<string>? ConfigSaved;
+    internal event Action<string>? NavigationRequested;
+    internal event Action<string, Exception>? ErrorReported;
+
+    public string RootPath { get; }
+    public JsonObject LastState { get; private set; } = new();
+    internal bool IsShuttingDown => _shuttingDown;
+    internal bool HasExited => _exit is null || _exit.IsCompleted;
+    internal int? ExitCode => _process?.HasExited == true ? _process.ExitCode : null;
+
+    internal static string FindRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("AURA_WPF_ROOT");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var directory = Path.GetFullPath(configured);
+            return IsInstalled(directory) || IsWorktree(directory) ? directory :
+                throw new DirectoryNotFoundException($"找不到 Aura 安装目录或源码目录：{directory}");
+        }
+
+        // The packaged executable lives in <root>/runtime/wpf and can be opened from any working directory.
+        var runtime = new DirectoryInfo(AppContext.BaseDirectory).Parent;
+        if (string.Equals(runtime?.Name, "runtime", StringComparison.OrdinalIgnoreCase) &&
+            runtime?.Parent is { } installed && IsInstalled(installed.FullName))
+        {
+            return installed.FullName;
+        }
+
+        foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        {
+            for (DirectoryInfo? directory = new(start); directory is not null; directory = directory.Parent)
+            {
+                if (IsWorktree(directory.FullName))
+                    return directory.FullName;
+            }
+        }
+        throw new DirectoryNotFoundException("找不到完整的 Aura 便携安装或源码目录。请解压完整安装包，或从源码工作树运行 scripts/run_wpf.ps1。");
+    }
+
+    internal static bool IsInstalled(string path) =>
+        File.Exists(Path.Combine(path, "BUILD-INFO.json")) &&
+        File.Exists(PackagedHostPath(path)) &&
+        File.Exists(Path.Combine(path, "plans", "resonance_pc", "manifest.yaml"));
+
+    private static string PackagedHostPath(string path) => Path.Combine(path, "runtime", "AuraDesktopHost.exe");
+
+    private static bool IsWorktree(string path) =>
+        Directory.Exists(Path.Combine(path, "plans", "resonance_pc")) &&
+        Directory.Exists(Path.Combine(path, "packages", "resonance_gui"));
+
+    public void Go(string destination)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.BeginInvoke(() => Go(destination));
+            return;
+        }
+        NavigationRequested?.Invoke(destination);
+    }
+
+    public void ReportError(string operation, Exception error)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.BeginInvoke(() => ReportError(operation, error));
+            return;
+        }
+        ErrorReported?.Invoke(operation, error);
+    }
+
+    internal Task StartAsync()
+    {
+        _dispatcher.VerifyAccess();
+        if (_shuttingDown)
+            return Task.FromException(new InvalidOperationException("后端正在退出。"));
+        return _startup ??= StartCoreAsync();
+    }
+
+    private async Task StartCoreAsync()
+    {
+        await Dispatcher.Yield();
+        if (_shuttingDown)
+            throw new InvalidOperationException("后端正在退出。");
+        var installed = IsInstalled(RootPath);
+        var host = installed ? PackagedHostPath(RootPath) : FindSourcePython();
+
+        ProcessStartInfo info = new(host)
+        {
+            WorkingDirectory = RootPath,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = Utf8,
+            StandardOutputEncoding = Utf8,
+            StandardErrorEncoding = Utf8
+        };
+        if (!installed)
+        {
+            info.ArgumentList.Add("-u");
+            info.ArgumentList.Add("-m");
+            info.ArgumentList.Add("packages.resonance_desktop_host");
+        }
+        info.Environment["PYTHONIOENCODING"] = "utf-8";
+        info.Environment["PYTHONUNBUFFERED"] = "1";
+        info.Environment["PYTHONNOUSERSITE"] = "1";
+        info.Environment["AURA_BASE_PATH"] = RootPath;
+
+        _process = Process.Start(info) ?? throw new InvalidOperationException("无法启动 Python 后端。");
+        _process.StandardInput.NewLine = "\n";
+        _exit = _process.WaitForExitAsync();
+        _stderrReader = ReadStderrAsync(_process.StandardError);
+        _ = ReadMessagesAsync(_process.StandardOutput);
+        var state = await SendAsync("get_state", null, RequestTimeout);
+        if (state["busy"] is not JsonValue busy || !busy.TryGetValue<bool>(out _) ||
+            state["workflow_active"] is not JsonValue workflow || !workflow.TryGetValue<bool>(out _) ||
+            state["tasks"] is not JsonArray)
+        {
+            throw new DesktopProtocolException("Python 后端返回的启动状态与桌面协议不兼容。");
+        }
+
+        Publish(new JsonObject { ["event"] = "state", ["data"] = state.DeepClone() });
+    }
+
+    private string FindSourcePython()
+    {
+        var configured = Environment.GetEnvironmentVariable("AURA_WPF_PYTHON");
+        var python = string.IsNullOrWhiteSpace(configured)
+            ? Path.Combine(RootPath, ".venv", "Scripts", "python.exe")
+            : Path.GetFullPath(Environment.ExpandEnvironmentVariables(configured), RootPath);
+        if (!File.Exists(python))
+            throw new FileNotFoundException($"找不到 Python 运行环境：{python}。请准备项目虚拟环境或设置 AURA_WPF_PYTHON。");
+        return python;
+    }
+
+    public async Task<JsonObject> CallAsync(string command, object? args = null)
+    {
+        if (!_dispatcher.CheckAccess())
+            return await (await _dispatcher.InvokeAsync(() => CallAsync(command, args)));
+
+        await StartAsync();
+        if (_shuttingDown)
+            throw new InvalidOperationException("后端正在退出。");
+
+        // Persistence requests report their actual outcome before the caller rolls back UI state.
+        var timeout = command == "save_config" ? Timeout.InfiniteTimeSpan : RequestTimeout;
+        var result = await SendAsync(command, args, timeout);
+        if (command == "get_state")
+            Publish(new JsonObject { ["event"] = "state", ["data"] = result.DeepClone() });
+        if (command == "save_config")
+        {
+            var fields = args as JsonObject ?? JsonSerializer.SerializeToNode(args) as JsonObject;
+            var section = ShellJson.Text(fields, "section");
+            foreach (var listener in ConfigSaved?.GetInvocationList() ?? [])
+            {
+                try
+                {
+                    ((Action<string>)listener)(section);
+                }
+                catch (Exception error)
+                {
+                    ReportError("更新参数显示失败", error);
+                }
+            }
+        }
+        return result;
+    }
+
+    internal Task RequestShutdownAsync(bool force)
+    {
+        _dispatcher.VerifyAccess();
+        _shuttingDown = true;
+        return _process is null || HasExited
+            ? Task.CompletedTask
+            : SendAsync("shutdown", new { force }, force ? RequestTimeout : Timeout.InfiniteTimeSpan);
+    }
+
+    internal Task WaitForExitAsync() => _exit ?? Task.CompletedTask;
+
+    internal async Task ReclaimHostAsync()
+    {
+        _dispatcher.VerifyAccess();
+        if (_process is null || HasExited)
+            return;
+        var packagedWorker = IsInstalled(RootPath)
+            ? Path.Combine(RootPath, "runtime", "AuraResonanceRuntime.exe")
+            : null;
+        await Task.Run(() => OwnedPythonProcesses.Stop(_process, packagedWorker));
+        await WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    internal void Finish()
+    {
+        _dispatcher.VerifyAccess();
+        if (_disposed)
+            return;
+        _disposed = true;
+        _streams.Cancel();
+        CompletePending(new IOException("Python 后端连接已关闭。"));
+        _process?.Dispose();
+    }
+
+    private async Task<JsonObject> SendAsync(string command, object? args, TimeSpan timeout)
+    {
+        if (_process is null || HasExited || _transportFailure is not null)
+            throw _transportFailure ?? new IOException("Python 后端已经退出。");
+        var id = Interlocked.Increment(ref _nextId);
+        var arguments = args is null ? new JsonObject() : JsonSerializer.SerializeToNode(args) as JsonObject
+            ?? throw new ArgumentException("命令参数必须为 JSON 对象。", nameof(args));
+        var request = new JsonObject { ["id"] = id, ["command"] = command, ["args"] = arguments };
+        var completion = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending.TryAdd(id, completion);
+        try
+        {
+            using var deadline = new CancellationTokenSource(timeout);
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, _streams.Token);
+            await _writeLock.WaitAsync(lifetime.Token);
+            try
+            {
+                await _process.StandardInput.WriteLineAsync(request.ToJsonString().AsMemory(), _streams.Token);
+                await _process.StandardInput.FlushAsync(_streams.Token);
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+            return await completion.Task.WaitAsync(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_streams.IsCancellationRequested)
+        {
+            throw new IOException("Python 后端连接已关闭。");
+        }
+        catch (OperationCanceledException)
+        {
+            throw new TimeoutException($"Python 后端响应超时（{command}）。");
+        }
+        finally
+        {
+            _pending.TryRemove(id, out _);
+        }
+    }
+
+    private async Task ReadMessagesAsync(StreamReader reader)
+    {
+        Exception? fault = null;
+        try
+        {
+            while (await reader.ReadLineAsync(_streams.Token).ConfigureAwait(false) is { } line)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+                if (JsonNode.Parse(line) is not JsonObject message)
+                    throw new DesktopProtocolException("Python 后端返回了非对象消息。");
+                await _dispatcher.InvokeAsync(() => ReceiveMessage(message), DispatcherPriority.Normal, _streams.Token);
+            }
+        }
+        catch (OperationCanceledException) when (_streams.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception error)
+        {
+            fault = error;
+        }
+
+        if (_streams.IsCancellationRequested || _dispatcher.HasShutdownStarted)
+            return;
+        if (fault is null && _exit is not null)
+            await Task.WhenAny(_exit, Task.Delay(300)).ConfigureAwait(false);
+        if (fault is null && _stderrReader is not null)
+            await Task.WhenAny(_stderrReader, Task.Delay(300)).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() => EndTransport(fault));
+    }
+
+    private void ReceiveMessage(JsonObject message)
+    {
+        if (message.ContainsKey("event"))
+        {
+            if (string.IsNullOrWhiteSpace(ShellJson.Text(message, "event")) || message["data"] is not JsonObject)
+                throw new DesktopProtocolException("Python 后端返回的事件缺少名称或数据。");
+            Publish(message);
+            return;
+        }
+
+        if (!long.TryParse(ShellJson.Text(message, "id"), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
+            message["ok"] is not JsonValue accepted || !accepted.TryGetValue<bool>(out var ok))
+        {
+            throw new DesktopProtocolException("Python 后端返回的响应缺少请求编号或状态。");
+        }
+        if (!_pending.TryGetValue(id, out var completion))
+            return;
+        if (!ok)
+        {
+            completion.TrySetException(new DesktopCommandException(
+                ShellJson.First(ShellJson.Text(message, "error"), "Python 后端拒绝了请求。")));
+        }
+        else if (message["result"] is JsonObject result)
+        {
+            completion.TrySetResult(result);
+        }
+        else
+        {
+            completion.TrySetException(new DesktopProtocolException("Python 后端响应缺少结果对象。"));
+        }
+    }
+
+    private void Publish(JsonObject message)
+    {
+        if (ShellJson.Text(message, "event") == "state" && message["data"] is JsonObject state)
+        {
+            var merged = (JsonObject)LastState.DeepClone();
+            foreach (var (key, value) in state)
+                merged[key] = value?.DeepClone();
+            LastState = merged;
+        }
+
+        foreach (var listener in Received?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action<JsonObject>)listener)((JsonObject)message.DeepClone());
+            }
+            catch (Exception error)
+            {
+                ReportError("处理后端事件失败", error);
+            }
+        }
+    }
+
+    private void EndTransport(Exception? fault)
+    {
+        if (_disposed)
+            return;
+        string tail;
+        lock (_stderr)
+            tail = string.Join(Environment.NewLine, _stderr);
+        var status = _process?.HasExited == true ? $"，退出码 {_process.ExitCode}" : "";
+        var heading = fault is null ? $"Python 后端连接已断开{status}。" : $"Python 后端通信失败：{fault.Message}";
+        var message = string.IsNullOrWhiteSpace(tail) ? heading : $"{heading}{Environment.NewLine}{tail}";
+        var failure = new IOException(message, fault);
+        _transportFailure = failure;
+        CompletePending(failure);
+        if (!_shuttingDown)
+            ReportError("后端连接中断", failure);
+    }
+
+    private void CompletePending(Exception error)
+    {
+        foreach (var completion in _pending.Values)
+            completion.TrySetException(error);
+    }
+
+    private async Task ReadStderrAsync(StreamReader reader)
+    {
+        try
+        {
+            while (await reader.ReadLineAsync(_streams.Token).ConfigureAwait(false) is { } line)
+            {
+                lock (_stderr)
+                {
+                    _stderr.Enqueue(line.Length > 2000 ? line[..2000] : line);
+                    if (_stderr.Count > 24)
+                        _stderr.Dequeue();
+                }
+            }
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            Debug.WriteLine(error.Message);
+        }
+    }
+}
+
+internal sealed class DesktopProtocolException(string message) : IOException(message) { }
+internal sealed class DesktopCommandException(string message) : InvalidOperationException(message) { }
