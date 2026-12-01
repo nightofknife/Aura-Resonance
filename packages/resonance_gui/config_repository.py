@@ -26,7 +26,7 @@ from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SET
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
-    validate_book_limit_per_stop,
+    DEFAULT_CAPE_ISLAND_ACTION, normalize_cape_island_actions, validate_book_limit_per_stop,
 )
 from packages.resonance_shared.market_proxy import (
     DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
@@ -113,6 +113,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "fatigue_medicine_limits": normalize_fatigue_medicine_limits(None),
     "arrival_timeout_seconds": 3600,
     "auto_cape_island_investment": True,
+    "cape_island_actions": [DEFAULT_CAPE_ISLAND_ACTION],
     "auto_trade_goods_investment": False,
     "trade_goods_investment_mode": 10,
     "auto_rubbish_recycling": True,
@@ -340,6 +341,9 @@ class ResonanceConfigRepository:
                 normalize_black_moon_settings(parsed)
                 validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
                 validate_allow_stale_market(parsed.get("allow_stale_market", False))
+                normalize_cape_island_actions(
+                    parsed.get("cape_island_actions"), parsed.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
+                )
                 try:
                     return _merge_trade_inputs(parsed)
                 except (TypeError, ValueError):
@@ -649,6 +653,9 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     merged["book_budget"] = (None if merged["books_unlimited"] else finite) if merged["books_enabled"] else 0
     merged["book_limit_per_stop"] = normalize_book_limit_preference(merged["book_limit_per_stop"])
     merged["auto_cape_island_investment"] = bool(merged["auto_cape_island_investment"])
+    merged["cape_island_actions"] = normalize_cape_island_actions(
+        values.get("cape_island_actions"), values.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
+    )
     merged["auto_trade_goods_investment"] = bool(merged["auto_trade_goods_investment"])
     merged["trade_goods_investment_mode"] = validate_trade_goods_investment_level(merged["trade_goods_investment_mode"])
     merged["auto_rubbish_recycling"] = bool(merged["auto_rubbish_recycling"])

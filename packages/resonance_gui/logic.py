@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA
-from packages.resonance_shared.freight_parameters import effective_freight_inputs
+from packages.resonance_shared.freight_parameters import (
+    DEFAULT_CAPE_ISLAND_ACTION, cape_island_phase, effective_freight_inputs,
+)
 from packages.resonance_shared.market_proxy import (
     normalize_market_proxy,
     validate_market_refresh_interval_minutes,
@@ -250,6 +252,13 @@ STATUS_LABELS = {
     "cancelled": "已取消",
 }
 
+CAPE_ISLAND_PHASE_LABELS = {
+    "investment": "蜃息岛投资",
+    "cape_island_income": "蜃息岛领取收益",
+    "cape_island_garbage": "收取海岛垃圾",
+    "cape_island_visit": "蜃息岛到站操作",
+}
+
 TRADE_STAGE_LABELS = {
     "target": "准备目标",
     "city": "读取城市",
@@ -268,7 +277,7 @@ TRADE_STAGE_LABELS = {
     "negotiation": "协商",
     "travel": "城市移动",
     "arrival": "等待到站",
-    "investment": "蜃息岛投资",
+    **CAPE_ISLAND_PHASE_LABELS,
     "trade_goods_investment": "交易品投资",
     "rubbish_recycling": "倒垃圾",
     "sparkling_water": "喝气泡水",
@@ -308,7 +317,7 @@ FREIGHT_PHASE_LABELS = {
     "arrival": "到达城市",
     "sell": "售出货物",
     "buy": "购买货物",
-    "investment": "蜃息岛投资",
+    **CAPE_ISLAND_PHASE_LABELS,
     "trade_goods_investment": "交易品投资",
     "rubbish_recycling": "倒垃圾",
     "travel": "前往下一城市",
@@ -552,6 +561,7 @@ class WorkflowFreightProgressState(ProgressDisplayState):
     active_city_index: int | None = None
     active_phase: str = ""
     investment_enabled: bool = False
+    cape_island_actions: list[str] = field(default_factory=lambda: [DEFAULT_CAPE_ISLAND_ACTION])
     rubbish_recycling_enabled: bool = True
     bento_enabled: bool = False
     goods_investment_enabled: bool = False
@@ -765,7 +775,8 @@ def reduce_workflow_freight_progress(
             else:
                 state.cities = _build_freight_city_stages(new_route, state.investment_enabled,
                                                        state.rubbish_recycling_enabled, state.bento_enabled,
-                                                       goods_investment_enabled=state.goods_investment_enabled)
+                                                       goods_investment_enabled=state.goods_investment_enabled,
+                                                       cape_island_actions=state.cape_island_actions)
             offset = _int_or(data.get("visit_offset"), 0)
             if offset > 0:
                 for previous, city in zip(previous_cities[:offset + 1], state.cities):
@@ -827,8 +838,8 @@ def reduce_workflow_freight_progress(
         city.phases.append(phase)
     if phase is None and phase_key in {"passenger_recruit", "passenger_settlement"}:
         phase = FreightBusinessPhase(key=phase_key, label=FREIGHT_PHASE_LABELS[phase_key])
-        before_key = "travel" if phase_key == "passenger_recruit" else "investment"
-        position = next((i for i, item in enumerate(city.phases) if item.key == before_key),
+        before_keys = {"travel"} if phase_key == "passenger_recruit" else CAPE_ISLAND_PHASE_LABELS.keys()
+        position = next((i for i, item in enumerate(city.phases) if item.key in before_keys),
                         1 if phase_key == "passenger_settlement" and city.phases and city.phases[0].key == "arrival" else len(city.phases))
         city.phases.insert(position, phase)
     if phase is None:
@@ -927,6 +938,7 @@ def _build_freight_city_stages(
     rubbish_recycling_enabled: bool = True,
     bento_enabled: bool = False,
     goods_investment_enabled: bool = False,
+    cape_island_actions: list[str] | None = None,
 ) -> list[FreightCityStage]:
     if not route:
         return []
@@ -934,6 +946,7 @@ def _build_freight_city_stages(
     names.extend(str(leg.get("to_city") or f"城市 {index + 2}") for index, leg in enumerate(route))
     cities: list[FreightCityStage] = []
     city_count = len(names)
+    island_phase = cape_island_phase(cape_island_actions) if investment_enabled else None
     rubbish_city_index = next(
         (
             leg_index + 1
@@ -947,8 +960,8 @@ def _build_freight_city_stages(
         keys: list[str] = []
         if index > 0:
             keys.append("arrival")
-        if index > 0 and investment_enabled and _is_cape_city(name, route[index - 1]):
-            keys.append("investment")
+        if index > 0 and island_phase and _is_cape_city(name, route[index - 1]):
+            keys.append(island_phase)
         if index == rubbish_city_index:
             keys.append("rubbish_recycling")
         if index > 0 and goods_investment_enabled:
@@ -992,7 +1005,9 @@ def _freight_event_city_index(
     leg_index = _optional_int(payload.get("leg_index"))
     if leg_index is None:
         return city_count - 1 if stage in {"final_sale", "bento"} else None
-    if stage in {"arrival", "investment", "trade_goods_investment", "rubbish_recycling"} and event_state not in {
+    if stage in CAPE_ISLAND_PHASE_LABELS:
+        return leg_index + 1
+    if stage in {"arrival", "trade_goods_investment", "rubbish_recycling"} and event_state not in {
         "blocked",
         "failed",
         "error",
@@ -1379,6 +1394,17 @@ def freight_formation_text(summary: Mapping[str, Any]) -> str:
     return f"本段编组 · {cars}" if cars else ""
 
 
+def cape_island_collection_text(summary: Mapping[str, Any]) -> str:
+    parts = []
+    garbage = summary.get("cape_island_garbage_collected_count")
+    if type(garbage) is int and garbage > 0:
+        parts.append(f"蜃息岛收取垃圾 {garbage:,} 块")
+    amount = summary.get("cape_island_collected_amount")
+    if type(amount) is int and amount > 0:
+        parts.append(f"蜃息岛实际领取 {amount:,} 铁盟币")
+    return " · ".join(parts)
+
+
 def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     result = extract_final_result(payload)
     route = extract_trade_route(result)
@@ -1418,6 +1444,8 @@ def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
         "fatigue_medicine_used": list(result.get("fatigue_medicine_used") or []),
         "fatigue_medicine_use_count": result.get("fatigue_medicine_use_count"),
         "rubbish_recycling_status": execution.get("rubbish_recycling_status"),
+        "cape_island_collected_amount": execution.get("cape_island_collected_amount"),
+        "cape_island_garbage_collected_count": execution.get("cape_island_garbage_collected_count"),
         "trade_goods_investment": result.get(
             "trade_goods_investment", execution.get("trade_goods_investment")
         ),

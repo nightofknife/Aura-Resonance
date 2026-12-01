@@ -10,7 +10,9 @@ import weakref
 
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.logging.coordinator import get_session_descriptor, subscribe
-from packages.resonance_shared.freight_parameters import RUBBISH_RECYCLING_UNREACHABLE
+from packages.resonance_shared.freight_parameters import (
+    DEFAULT_CAPE_ISLAND_ACTION, RUBBISH_RECYCLING_UNREACHABLE, normalize_cape_island_actions,
+)
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -69,6 +71,7 @@ from .prison_management_panel import PrisonManagementPanel
 from .failure_details import FailureDetailsButton
 from ..logic import (
     WorkflowFreightProgressState,
+    cape_island_collection_text,
     expected_profit_per_fatigue,
     average_book_profit_text,
     reduce_workflow_freight_progress,
@@ -304,6 +307,9 @@ class _CityTimelineRow(QWidget):
         ordered_keys = [
             "arrival",
             "investment",
+            "cape_island_income",
+            "cape_island_garbage",
+            "cape_island_visit",
             "rubbish_recycling",
             "sparkling_water",
             "sell",
@@ -1393,6 +1399,9 @@ class WorkflowPage(QWidget):
         )
         self._freight_progress = WorkflowFreightProgressState(
             investment_enabled=self._trade_investment_enabled,
+            cape_island_actions=normalize_cape_island_actions(
+                inputs.get("cape_island_actions"), inputs.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
+            ),
             goods_investment_enabled=bool(
                 dict(trade_inputs or {}).get("auto_trade_goods_investment", False)
             ),
@@ -1576,7 +1585,8 @@ class WorkflowPage(QWidget):
             "actual_fatigue", "actual_fatigue_used", "fatigue_medicine_used", "fatigue_medicine_use_count",
             "expected_profit_estimate_status", "expected_profit_estimate_assumption", "unpriced_freight_sale_count",
             "target_reached", "completed_circuits", "partial_circuit_legs", "partial_circuit_city_path_ids",
-            "termination_route_position", "termination_city_id",
+            "termination_route_position", "termination_city_id", "cape_island_collected_amount",
+            "cape_island_garbage_collected_count",
         )
         aggregates = {key: result[key] for key in aggregate_keys if key in result}
         for key in (
@@ -1765,6 +1775,8 @@ class WorkflowPage(QWidget):
         self.runtime_passenger_summary.setText(passenger_text)
         self.runtime_passenger_summary.setVisible(bool(passenger_text))
         notes = [mode, FREIGHT_NET_PROFIT_NOTE, "预计疲劳来自规划，不代表实测。"]
+        if island_collections := cape_island_collection_text(summary):
+            notes.append(island_collections)
         if recycling := freight_rubbish_recycling_text(summary):
             notes.append(recycling)
         if water := freight_planned_water_text(summary):

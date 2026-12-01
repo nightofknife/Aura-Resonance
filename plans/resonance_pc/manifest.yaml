@@ -1011,8 +1011,8 @@ exports:
     public: true
     read_only: false
     timeout: null
-    description: Enter Mirage Island from the Cape City panel and perform the best
-      available investment.
+    description: Visit Mirage Island once to collect compressed garbage, claim income
+      and/or invest.
     parameters:
     - name: location_file_path
       type: Any
@@ -1042,6 +1042,14 @@ exports:
       type: Any
       required: false
       default: 60.0
+    - name: cape_island_action
+      type: Any
+      required: false
+      default: invest
+    - name: cape_island_actions
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.enter_city_shop
     module: plans.resonance_pc.src.actions.city_shop_navigation_pc_actions
     function: resonance_pc_enter_city_shop
@@ -1597,6 +1605,14 @@ exports:
       type: Any
       required: false
       default: false
+    - name: cape_island_action
+      type: Any
+      required: false
+      default: invest
+    - name: cape_island_actions
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.finish_auto_cycle_trade
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_finish_auto_cycle_trade
@@ -4053,8 +4069,7 @@ exports:
   - id: cape_island_investment_pc/cape_island_investment_pc
     title: Cape Island Investment (PC)
     source: tasks/cape_island_investment_pc.yaml
-    description: Enter Mirage Island from the Cape City main screen, invest once when
-      possible, and return.
+    description: 在海角城一次进入蜃息岛，执行勾选的垃圾收取、收益领取和投资，再返回城市。
     role: internal
     domain: 商贸运输
   - id: capture_prisoners_visual_pc/capture_prisoners_visual_pc

@@ -190,6 +190,7 @@ class SegmentLedger:
                       completed_leg_count=self.visit_offset, index=self.visit_offset,
                       route_count=sum(int(entry.get("route_count", 0)) for entry in self._executions))
         for key in ("cape_island_triggered_count", "cape_island_invested_count", "cape_island_skipped_count",
+                    "cape_island_collected_amount", "cape_island_garbage_collected_count",
                     "rubbish_recycling_triggered_count", "fatigue_medicine_use_count"):
             result[key] = sum(int(entry.get(key) or 0) for entry in self._executions)
         result["fatigue_medicine_used"] = _merge_usage_lists(*(entry.get("fatigue_medicine_used")

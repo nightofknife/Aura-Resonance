@@ -620,6 +620,8 @@ class DesktopHost(QObject):
         else:
             status, message = "success", "全部启用任务已完成。"
         trade_summary = self._workflow_results.get("trade", {}).get("trade_summary", {})
+        if island_collections := logic.cape_island_collection_text(trade_summary):
+            message = f"{message} · {island_collections}"
         attention = logic.freight_passenger_attention(trade_summary.get("passenger"), cancelled=status != "success")
         if attention:
             message = f"{message} {attention}"

@@ -73,7 +73,9 @@ from ._freight_segment_ledger import SegmentLedger
 from ._freight_action_journal import FreightActionJournal
 from ._freight_carriage import CarriageStock, validate_carriage_snapshot
 from ._freight_fatigue_medicine import consume_fatigue_medicine
-from packages.resonance_shared.freight_parameters import normalize_fatigue_medicine_limits
+from packages.resonance_shared.freight_parameters import (
+    cape_island_phase, normalize_cape_island_actions, normalize_fatigue_medicine_limits,
+)
 from packages.resonance_shared.market_proxy import DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES
 from ._fatigue_observation import fatigue_window_key
 from ._player_data_persistence import PlayerDataPersistenceError, load_pc_user_info
@@ -251,7 +253,8 @@ class _TradeProgressReporter:
         if self._total_units is not None:
             if stage == "reposition" and state == "completed" and not is_operation:
                 self._completed_units.add((stage, (data.get("reposition") or {}).get("leg_index")))
-            elif stage in {"arrival", "investment", "trade_goods_investment", "rubbish_recycling", "sparkling_water", "black_moon_local_purchase", "passenger_recruit", "passenger_settlement",
+            elif stage in {"arrival", "investment", "cape_island_income", "cape_island_garbage", "cape_island_visit",
+                           "trade_goods_investment", "rubbish_recycling", "sparkling_water", "black_moon_local_purchase", "passenger_recruit", "passenger_settlement",
                            "sell", "books", "buy", "travel", "final_sale", "bento", "fatigue_medicine"} and state in {"completed", "skipped"} and not is_operation:
                 key = (stage, payload.get("city_index"))
                 if key in self._phase_keys:
@@ -2379,6 +2382,7 @@ async def _execute_route(
     city_shop_data: ResonancePcCityShopDataService,
     state_store: StateStoreService,
     auto_cape_island_investment: bool = False,
+    cape_island_actions: list[str] | None = None,
     auto_trade_goods_investment: bool = False,
     trade_goods_investment_mode: int = 10,
     auto_rubbish_recycling: bool = True,
@@ -2505,6 +2509,7 @@ async def _execute_route(
                     city_shop_data=city_shop_data,
                     progress_fields=progress_fields,
                     auto_cape_island_investment=bool(auto_cape_island_investment),
+                    cape_island_actions=cape_island_actions,
                     auto_trade_goods_investment=bool(auto_trade_goods_investment),
                     trade_goods_investment_mode=trade_goods_investment_mode,
                     auto_rubbish_recycling=bool(
@@ -2531,6 +2536,9 @@ async def _execute_route(
                 attach_evidence(failure["error"], evidence_from(exc))
                 attach_evidence(failure, evidence_from(exc))
                 failed_leg = {"leg": leg, **failure}
+                island_visit = failure["error"]["detail"].get("cape_island_visit")
+                if island_visit:
+                    failed_leg["cape_island_investment"] = island_visit
                 confirmed_trade = failure["error"]["detail"].get("city_trade")
                 if isinstance(confirmed_trade, dict):
                     failed_leg["city_trade"] = confirmed_trade
@@ -2701,7 +2709,13 @@ async def _execute_route(
         ]
         summary["cape_island_triggered_count"] = len(island_results)
         summary["cape_island_invested_count"] = sum(
-            1 for item in island_results if str(item.get("status") or "") == "invested"
+            1 for item in island_results if (item.get("investment") or item).get("status") == "invested"
+        )
+        summary["cape_island_collected_amount"] = sum(
+            item["income"]["collected_amount"] for item in island_results if item.get("income")
+        )
+        summary["cape_island_garbage_collected_count"] = sum(
+            item["garbage"]["collected_count"] for item in island_results if item.get("garbage")
         )
         summary["cape_island_skipped_count"] = sum(
             1 for item in island_results if str(item.get("status") or "") == "skipped"
@@ -2748,6 +2762,7 @@ async def _execute_trade_leg(
     city_shop_data: ResonancePcCityShopDataService,
     progress_fields: Optional[Dict[str, Any]] = None,
     auto_cape_island_investment: bool = False,
+    cape_island_actions: list[str] | None = None,
     auto_trade_goods_investment: bool = False,
     trade_goods_investment_mode: int = 10,
     auto_rubbish_recycling: bool = True,
@@ -2918,23 +2933,27 @@ async def _execute_trade_leg(
         "status": "not_applicable",
         "reason": None,
     }
+    island_actions = normalize_cape_island_actions(cape_island_actions)
     if (
         bool(auto_cape_island_investment)
+        and island_actions
         and travel_status != "blocked"
         and bool(travel.get("success", True))
         and _is_cape_city_arrival(leg)
     ):
+        island_phase = cape_island_phase(island_actions)
         investment_fields = dict(progress_fields)
         investment_fields.update(
             city_index=int(progress_fields.get("city_index", index)) + 1,
             current_city=str(leg.get("to_city") or ""),
         )
         if reporter is not None:
-            await reporter.emit("investment", "started", **investment_fields)
+            await reporter.emit(island_phase, "started", **investment_fields)
         try:
             cape_island_investment = await _execute_cape_island_investment_after_arrival(
                 leg_index=index,
                 leg=leg,
+                cape_island_actions=island_actions,
                 app=app,
                 ocr=ocr,
                 vision=vision,
@@ -2946,7 +2965,7 @@ async def _execute_trade_leg(
             exc.detail = {**(getattr(exc, "detail", None) or {}), "city_trade": city_trade, "travel": travel}
             if reporter is not None:
                 await reporter.emit(
-                    "investment",
+                    island_phase,
                     "failed",
                     **investment_fields,
                     data={"error_type": type(exc).__name__, "message": str(exc)},
@@ -2955,10 +2974,10 @@ async def _execute_trade_leg(
         if reporter is not None:
             investment_status = str(cape_island_investment.get("status") or "").lower()
             await reporter.emit(
-                "investment",
+                island_phase,
                 "skipped" if investment_status == "skipped" else "completed",
                 **investment_fields,
-                data={"investment": dict(cape_island_investment)},
+                data={island_phase: dict(cape_island_investment)},
             )
     rubbish_recycling: Dict[str, Any] = {
         "triggered": False,
@@ -3040,13 +3059,18 @@ async def _execute_cape_island_investment_after_arrival(
     vision: Any,
     city_shop_data: ResonancePcCityShopDataService,
     engine: ExecutionEngine | None,
+    cape_island_actions: list[str],
 ) -> Dict[str, Any]:
     if engine is None:
         raise RuntimeError("Cape island investment requires the active execution engine")
     started_at = time.monotonic()
     arrival_city = str(leg.get("to_city") or "海角城")
+    operation = cape_island_phase(cape_island_actions)
+    label = "蜃息岛到站操作"
+    island_result = {}
     logger.info(
-        "Cape island investment triggered leg_index=%s from_city=%s to_city=%s to_city_id=%s",
+        "Cape island arrival action=%s leg_index=%s from_city=%s to_city=%s to_city_id=%s",
+        cape_island_actions,
         int(leg_index),
         leg.get("from_city"),
         arrival_city,
@@ -3059,30 +3083,36 @@ async def _execute_cape_island_investment_after_arrival(
             app=app,
             vision=vision,
         )
-        observe_operation("investment.execute", "投资子任务", "started")
-        investment = await resonance_pc_execute_cape_island_investment_from_city_panel(
+        observe_operation(f"{operation}.execute", label, "started")
+        island_result = await resonance_pc_execute_cape_island_investment_from_city_panel(
+            cape_island_actions=cape_island_actions,
             app=app,
             ocr=ocr,
             vision=vision,
             resonance_pc_city_shop_data=city_shop_data,
             engine=engine,
         )
-        observe_operation("investment.execute", "投资子任务返回", "completed",
-                          status=investment.get("status"), reason=investment.get("reason"),
-                          selected_option=investment.get("selected_option"))
-        observe_operation("investment.return_main", "投资后返回城市", "started")
+        observe_operation(f"{operation}.execute", label, "completed",
+                          status=island_result.get("status"), reason=island_result.get("reason"),
+                          selected_option=island_result.get("selected_option"), income=island_result.get("income"),
+                          garbage=island_result.get("garbage"))
+        observe_operation(f"{operation}.return_main", f"{label}后返回城市", "started")
         _check_trade_cancelled()
         return_main = await tracked_to_thread(
             resonance_pc_go_city_main_direct,
             app=app,
             vision=vision,
         )
-        observe_operation("investment.return_main", "投资后返回城市子任务返回", "completed",
+        observe_operation(f"{operation}.return_main", f"{label}后返回城市", "completed",
                           success=return_main.get("success"), page_state=return_main.get("page_state"))
     except Exception as exc:
+        if island_result:
+            exc.detail = {**(getattr(exc, "detail", {}) or {}),
+                          "cape_island_visit": {**island_result, "triggered": True, "status": "failed"}}
         code = str(getattr(exc, "code", type(exc).__name__))
         logger.exception(
-            "Cape island investment route hook failed leg_index=%s city=%s code=%s elapsed_ms=%s",
+            "Cape island arrival action=%s failed leg_index=%s city=%s code=%s elapsed_ms=%s",
+            cape_island_actions,
             int(leg_index),
             arrival_city,
             code,
@@ -3091,30 +3121,24 @@ async def _execute_cape_island_investment_after_arrival(
         raise
     result = {
         "triggered": True,
-        "status": str(investment.get("status") or "unknown"),
-        "reason": investment.get("reason"),
-        "degraded": bool(investment.get("degraded")),
-        "unclassified_slots": list(investment.get("unclassified_slots") or []),
+        "cape_island_action": island_result.get("cape_island_action"),
+        "cape_island_actions": cape_island_actions,
+        "status": str(island_result.get("status") or "unknown"),
+        "reason": island_result.get("reason"),
+        "degraded": bool(island_result.get("degraded")),
+        "unclassified_slots": list(island_result.get("unclassified_slots") or []),
         "arrival_city": arrival_city,
         "open_city": open_city,
-        "investment": investment,
         "return_main": return_main,
         "page_state": str(return_main.get("page_state") or "city_main"),
         "elapsed_ms": int((time.monotonic() - started_at) * 1000),
     }
-    selected = investment.get("selected_option") or {}
-    logger.info(
-        "Cape island investment route result leg_index=%s status=%s reason=%s "
-        "selected_slot=%s selected_category=%s selected_grade=%s returned_page=%s elapsed_ms=%s",
-        int(leg_index),
-        result["status"],
-        result["reason"],
-        selected.get("slot"),
-        selected.get("category"),
-        selected.get("grade"),
-        result["page_state"],
-        result["elapsed_ms"],
-    )
+    for key in ("income", "garbage", "investment"):
+        if key in island_result:
+            result[key] = island_result[key]
+    logger.info("Cape island visit actions=%s status=%s collected_amount=%s garbage_blocks=%s returned_page=%s",
+                cape_island_actions, result["status"], (result.get("income") or {}).get("collected_amount"),
+                (result.get("garbage") or {}).get("collected_count"), result["page_state"])
     return result
 
 
@@ -3775,8 +3799,11 @@ async def resonance_pc_auto_cycle_trade_flow(
     carriage_pool: Optional[Dict[str, Any]] = None,
     preflight_carriage_snapshot: Mapping[str, Any] | None = None,
     plan_sparkling_water: bool = False,
+    cape_island_action: str = "invest",
+    cape_island_actions: list[str] | None = None,
 ) -> Dict[str, Any]:
     del event_bus
+    cape_island_actions = normalize_cape_island_actions(cape_island_actions, cape_island_action)
     market_options = _market_request_options(
         market_proxy_mode, market_proxy_port, market_source_mode, market_refresh_interval_minutes,
     )
@@ -4052,6 +4079,7 @@ async def resonance_pc_auto_cycle_trade_flow(
                 resonance_pc_trade_planner=resonance_pc_trade_planner,
             )
     plan = plan_view(plan, request, kind="run", auto_bento=auto_bento,
+                     cape_island_actions=cape_island_actions,
                      investment=auto_cape_island_investment, rubbish=auto_rubbish_recycling,
                      auto_passenger=passenger_active)
     _log_freight_plan(plan, request, kind="run")
@@ -4105,6 +4133,7 @@ async def resonance_pc_auto_cycle_trade_flow(
                         current.get("city_name"), initial_fatigue, maximum_fatigue)
     plan["sparkling_water_plan"] = water_plan
     plan = plan_view(plan, request, kind="run", auto_bento=auto_bento, water_plan=water_plan,
+                     cape_island_actions=cape_island_actions,
                      auto_medicine=use_fatigue_medicine,
                      investment=auto_cape_island_investment, rubbish=auto_rubbish_recycling,
                      auto_passenger=passenger_active)
@@ -4208,6 +4237,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         "fatigue_medicine_use_count": 0,
         "cape_island_triggered_count": 0,
         "cape_island_invested_count": 0,
+        "cape_island_collected_amount": 0,
+        "cape_island_garbage_collected_count": 0,
         "cape_island_skipped_count": 0,
         "rubbish_recycling_triggered_count": 0,
         "rubbish_recycling_status": "not_triggered",
@@ -4283,6 +4314,7 @@ async def resonance_pc_auto_cycle_trade_flow(
                 projection = plan_view(
                     state.project_replan(next_plan, reposition_route=plan.get("reposition_route")),
                     request, kind="run", auto_bento=auto_bento, water_plan=water_plan,
+                    cape_island_actions=cape_island_actions,
                     auto_medicine=use_fatigue_medicine, investment=auto_cape_island_investment,
                     rubbish=auto_rubbish_recycling, auto_passenger=passenger_active,
                 )
@@ -4311,6 +4343,7 @@ async def resonance_pc_auto_cycle_trade_flow(
             city_shop_data=resonance_pc_city_shop_data,
             state_store=state_store,
             auto_cape_island_investment=bool(auto_cape_island_investment),
+            cape_island_actions=cape_island_actions,
             auto_trade_goods_investment=auto_trade_goods_investment,
             trade_goods_investment_mode=trade_goods_investment_mode,
             auto_rubbish_recycling=bool(auto_rubbish_recycling),
@@ -4332,6 +4365,7 @@ async def resonance_pc_auto_cycle_trade_flow(
         plan.update(ledger.plan_totals())
         plan["city_visits"] = plan_view(
             {**plan, "city_visits": []}, request, kind="run", auto_bento=auto_bento, water_plan=water_plan,
+            cape_island_actions=cape_island_actions,
             auto_medicine=use_fatigue_medicine, investment=auto_cape_island_investment,
             rubbish=auto_rubbish_recycling, auto_passenger=passenger_active,
         )["city_visits"]

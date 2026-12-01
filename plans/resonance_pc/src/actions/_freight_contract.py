@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
-from packages.resonance_shared.freight_parameters import DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS
+from packages.resonance_shared.freight_parameters import (
+    DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS, cape_island_phase,
+)
 
 from ..services.resonance_pc_freight_parameters import (
     FREIGHT_PLANNING_KEYS as PLANNING_KEYS, effective_freight_inputs,
@@ -145,7 +147,8 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
               auto_bento: bool = False, water_plan: dict[str, Any] | None = None,
               auto_medicine: bool = False,
               investment: bool = False, rubbish: bool = False,
-              auto_passenger: bool = False) -> dict[str, Any]:
+              auto_passenger: bool = False, cape_island_actions: list[str] | None = None) -> dict[str, Any]:
+    island_phase = cape_island_phase(cape_island_actions)
     result = deepcopy(plan)
     planning_status = str(plan.get("status") or "no_plan")
     route = [dict(leg) for leg in plan.get("route", [])]
@@ -189,7 +192,8 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
             phase("arrival", True)
             if auto_passenger:
                 phase("passenger_settlement", True)
-            phase("investment", investment and city_id == "11")
+            if island_phase:
+                phase(island_phase, investment and city_id == "11")
             eligible_rubbish = (index == rubbish_plan["city_index"] if rubbish_plan else
                                 rubbish and city_id in {"7", "14"} and not rubbish_selected)
             phase("rubbish_recycling", eligible_rubbish)

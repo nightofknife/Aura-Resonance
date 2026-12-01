@@ -404,6 +404,21 @@ auto_cycle_trade_pc:
         type: boolean
         required: false
         default: true
+      - name: cape_island_action
+        type: enum
+        required: false
+        default: invest
+        enum: [invest, collect_income]
+      - name: cape_island_actions
+        type: list
+        required: false
+        nullable: true
+        default: null
+        item:
+          name: island_action
+          type: enum
+          enum: [collect_garbage, collect_income, invest]
+          required: true
       - name: auto_trade_goods_investment
         type: boolean
         required: false
@@ -1545,6 +1560,8 @@ auto_cycle_trade_pc:
         fatigue_medicine_stop_threshold: "{{ inputs.fatigue_medicine_stop_threshold | default(100) }}"
         arrival_timeout_seconds: "{{ inputs.arrival_timeout_seconds | default(3600) }}"
         auto_cape_island_investment: "{{ inputs.auto_cape_island_investment | default(true) }}"
+        cape_island_action: "{{ inputs.cape_island_action | default('invest') }}"
+        cape_island_actions: "{{ inputs.cape_island_actions | default(none) }}"
         auto_trade_goods_investment: "{{ inputs.auto_trade_goods_investment | default(false) }}"
         trade_goods_investment_mode: "{{ inputs.trade_goods_investment_mode | default(10) }}"
         auto_pickup: "{{ inputs.auto_pickup | default(false) }}"

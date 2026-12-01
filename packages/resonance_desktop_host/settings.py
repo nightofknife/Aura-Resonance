@@ -241,6 +241,8 @@ class Settings:
             self._save_tools({task_id: patch} if task_id else patch)
         else:
             current = self.get(section)
+            if section == "trade" and "cape_island_action" in patch and "cape_island_actions" not in patch:
+                current.pop("cape_island_actions", None)
             if section in {"trade", "trade_preview"} and "book_budget" in patch:
                 budget = patch["book_budget"]
                 current.update(books_enabled=budget is None or budget != 0,

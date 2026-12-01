@@ -89,6 +89,8 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
     # saved form when the caller sends defaults or a partial set of overrides.
     full_snapshot = {"trade_mode", "fatigue_budget", "cargo_capacity", "book_budget"} <= supplied.keys()
     values = dict(supplied) if full_snapshot else _with_saved(settings, section, supplied)
+    if "cape_island_action" in supplied and "cape_island_actions" not in supplied:
+        values.pop("cape_island_actions", None)
     market = settings.get("market_proxy")
     values.update({key: supplied.get(key, default) for key, default in market.items()})
     mode = values["trade_mode"]

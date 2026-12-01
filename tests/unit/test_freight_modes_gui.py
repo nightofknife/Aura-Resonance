@@ -59,7 +59,60 @@ def test_default_contract(page):
     assert page.book_waste_limit.suffix() == ""
     assert inputs["arrival_timeout_seconds"] == 3600
     assert inputs["auto_cape_island_investment"] is True
+    assert inputs["cape_island_actions"] == ["invest"]
+    assert "cape_island_action" not in inputs
     assert not {"start_city_id", "auto_book", "trade_level", "active_events"} & inputs.keys()
+
+
+def test_island_actions_persist_while_disabled_and_restore_after_running(page):
+    checks = page.cape_island_checks
+    checks["collect_income"].setChecked(True)
+    checks["collect_garbage"].setChecked(True)
+    selected = ["collect_garbage", "collect_income", "invest"]
+    assert page.collect_task_inputs()["cape_island_actions"] == selected
+    page.auto_cape_island_investment.setChecked(False)
+    assert all(not check.isEnabled() for check in checks.values())
+    saved = page._settings.load_trade_inputs()
+    assert saved["auto_cape_island_investment"] is False
+    assert saved["cape_island_actions"] == selected
+    page.set_inputs(saved)
+    page.auto_cape_island_investment.setChecked(True)
+    page.set_busy(True)
+    assert all(not check.isEnabled() for check in checks.values())
+    page.set_busy(False)
+    assert all(check.isEnabled() and check.isChecked() for check in checks.values())
+    for check in checks.values():
+        check.setChecked(False)
+    assert page.collect_task_inputs()["cape_island_actions"] == []
+    assert page._settings.load_trade_inputs()["cape_island_actions"] == []
+    page.start_city.setCurrentIndex(page.start_city.findData("1"))
+    assert "cape_island_actions" not in page.collect_task_inputs(preview=True)
+
+
+def test_host_keeps_island_action_in_execution_only(tmp_path):
+    from packages.resonance_desktop_host.settings import Settings
+    from packages.resonance_desktop_host.tasks import freight_inputs
+    from packages.resonance_gui.config_repository import TRADE_INPUTS_KEY
+
+    settings = Settings(tmp_path)
+    assert freight_inputs(settings, {})["cape_island_actions"] == ["invest"]
+    settings.repository.set_value(TRADE_INPUTS_KEY, '{"cape_island_action": "collect_income", "auto_cape_island_investment": false}')
+    migrated = settings.get("trade")
+    assert migrated["cape_island_actions"] == ["collect_income"]
+    assert migrated["auto_cape_island_investment"] is False
+    settings.save("trade", {"cape_island_actions": ["invest", "collect_garbage", "invest"]})
+    assert freight_inputs(Settings(tmp_path), {})["cape_island_actions"] == ["collect_garbage", "invest"]
+    assert freight_inputs(settings, {"cape_island_action": "collect_income"})["cape_island_actions"] == ["collect_income"]
+    settings.save("trade", {"cape_island_action": "collect_income"})
+    assert freight_inputs(Settings(tmp_path), {})["cape_island_actions"] == ["collect_income"]
+    assert freight_inputs(settings, {"cape_island_action": "invest", "cape_island_actions": []})["cape_island_actions"] == []
+    with pytest.raises(ValueError, match="海岛操作"):
+        freight_inputs(settings, {"cape_island_action": "invalid"})
+    for invalid in ("collect_income", ["unknown"], [False], [[]]):
+        with pytest.raises(ValueError, match="海岛操作"):
+            freight_inputs(settings, {"cape_island_actions": invalid})
+    preview = freight_inputs(settings, {"start_city_id": "1", "cape_island_actions": ["collect_income"]}, preview=True)
+    assert not {"cape_island_actions", "cape_island_action", "auto_cape_island_investment"} & preview.keys()
 
 
 def test_arrival_dialog_persists_minimum_counts_and_only_dispatches_for_free(page, monkeypatch):

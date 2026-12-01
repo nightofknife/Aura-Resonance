@@ -26,6 +26,7 @@ public partial class FreightEditor : UserControl
     private readonly Dictionary<string, Grid> rows = new();
     private readonly Dictionary<string, CheckBox> switches = new();
     private readonly Dictionary<string, ComboBox> combos = new();
+    private readonly Dictionary<string, CheckBox> islandChecks = new();
     private readonly Dictionary<string, TextBox> entries = new();
     private readonly List<StackPanel> parameterSections = new();
     private readonly List<Choice> fixedRoute = new();
@@ -628,7 +629,23 @@ public partial class FreightEditor : UserControl
         panel.Children.Add(Label("行驶辅助", true));
         Toggle(panel, "auto_escort", "自动护卫队员迎击");
         panel.Children.Add(Label("到站操作", true));
-        Toggle(panel, "auto_cape_island_investment", "蜃息岛投资");
+        Toggle(panel, "auto_cape_island_investment", "到达海角城时前往蜃息岛");
+        var islandOptions = new WrapPanel();
+        rows["cape_island_actions"] = Row(panel, "海岛操作", islandOptions);
+        foreach (var action in CapeIslandAction.Ordered)
+        {
+            var check = Check(action.Label);
+            check.Margin = new Thickness(0, 2, 16, 2);
+            check.Click += (_, _) => Edited();
+            islandChecks.Add(action.Key, check);
+            islandOptions.Children.Add(check);
+        }
+        bindings.Add("cape_island_actions", new(value =>
+        {
+            var selected = CapeIslandAction.Read(value, draft["cape_island_action"]);
+            foreach (var action in CapeIslandAction.Ordered)
+                islandChecks[action.Key].IsChecked = selected.Contains(action);
+        }, () => Array(SelectedIslandActions().Select(action => action.Key))));
         Toggle(panel, "auto_rubbish_recycling", "垃圾回收");
         Toggle(panel, "auto_trade_goods_investment", "交易品投资");
         Number(panel, "trade_goods_investment_mode", "目标等级", 1, 20, 10);
@@ -819,6 +836,7 @@ public partial class FreightEditor : UserControl
         if (prestigeButton != null)
             prestigeButton.Content = $"编辑 · 默认声望 {Int(Object(draft["city_prestige"])["default"], 20)}";
         if (preview) return;
+        rows["cape_island_actions"].IsEnabled = Checked("auto_cape_island_investment");
         ShowRow("auto_pickup_interval_sec", Checked("auto_pickup"));
         Visible(trailerPanel, Checked("auto_trailer"));
         ShowRow("trade_goods_investment_mode", Checked("auto_trade_goods_investment"));
@@ -850,8 +868,17 @@ public partial class FreightEditor : UserControl
         catch (InvalidOperationException) { budget = "疲劳预算待修正"; }
         var mode = includeMode ? (Fixed ? "固定线路 · " : "不定线路 · ") : "";
         var passengerNote = includeMode && !Fixed && Checked("auto_passenger") ? " · 附加客运" : "";
-        return $"{mode}{path} · {budget}{passengerNote}";
+        var islandNote = "";
+        if (includeMode && !preview && Checked("auto_cape_island_investment"))
+        {
+            var actions = string.Join("、", SelectedIslandActions().Select(action => action.Label));
+            islandNote = actions.Length == 0 ? " · 蜃息岛未选操作" : $" · 蜃息岛：{actions}";
+        }
+        return $"{mode}{path} · {budget}{passengerNote}{islandNote}";
     }
+
+    private IEnumerable<CapeIslandAction> SelectedIslandActions() =>
+        CapeIslandAction.Ordered.Where(action => islandChecks[action.Key].IsChecked == true);
 
     private void ShowRow(string key, bool visible) => Visible(rows[key], visible);
 

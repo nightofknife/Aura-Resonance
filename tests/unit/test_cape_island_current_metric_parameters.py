@@ -1,10 +1,76 @@
 """Current sampling limits reach the metric reader without the retired alias."""
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from itertools import combinations
 
 import pytest
 
 from plans.resonance_pc.src.actions import cape_island_investment_pc_actions as island
+
+
+@pytest.mark.parametrize("actions", [list(combo) for n in range(4)
+                                     for combo in combinations(("invest", "collect_income", "collect_garbage"), n)])
+def test_each_choice_and_combination_uses_one_visit_and_at_most_one_overview(monkeypatch, actions):
+    events = []
+    def step(name, result):
+        async def run(*args, **kwargs):
+            events.append(name)
+            return result
+        return run
+    monkeypatch.setattr(island, "_enter_island", step("enter", {}))
+    monkeypatch.setattr(island, "collect_island_garbage", step("garbage", {"status": "collected", "collected_count": 9}))
+    monkeypatch.setattr(island, "_open_revenue_overview", step("overview", {}))
+    monkeypatch.setattr(island, "collect_island_income", step("income", {"status": "skipped", "reason": "no_income"}))
+    monkeypatch.setattr(island, "_invest_from_overview", step("invest", {"status": "invested", "reason": None}))
+    result = asyncio.run(island.resonance_pc_execute_cape_island_investment_from_city_panel(
+        app=object(), ocr=object(), vision=object(), resonance_pc_city_shop_data=object(), engine=object(),
+        cape_island_actions=actions,
+    ))
+    expected = ["enter"] if actions else []
+    if "collect_garbage" in actions:
+        expected.append("garbage")
+    if "invest" in actions or "collect_income" in actions:
+        expected.append("overview")
+    if "collect_income" in actions:
+        expected.append("income")
+    if "invest" in actions:
+        expected.append("invest")
+    assert events == expected
+    assert result["success"]
+    if not actions:
+        assert result["status"] == "skipped"
+
+
+def test_confirmed_garbage_is_preserved_if_income_page_fails(monkeypatch):
+    monkeypatch.setattr(island, "_enter_island", AsyncMock(return_value={}))
+    receipt = {"status": "collected", "collected_count": 1120}
+    monkeypatch.setattr(island, "collect_island_garbage", AsyncMock(return_value=receipt))
+    error = island.CapeIslandInvestmentError("revenue_overview_timeout", "timeout")
+    monkeypatch.setattr(island, "_open_revenue_overview", AsyncMock(side_effect=error))
+    with pytest.raises(island.CapeIslandInvestmentError) as raised:
+        asyncio.run(island.resonance_pc_execute_cape_island_investment_from_city_panel(
+            app=object(), ocr=object(), vision=object(), resonance_pc_city_shop_data=object(), engine=object(),
+            cape_island_actions=["collect_income", "collect_garbage"],
+        ))
+    assert raised.value.detail["cape_island_visit"]["garbage"] == receipt
+
+
+def test_income_choice_returns_before_any_investment_click(monkeypatch):
+    monkeypatch.setattr(island, "_enter_island", AsyncMock(return_value={}))
+    monkeypatch.setattr(island, "_open_revenue_overview", AsyncMock(return_value={}))
+    invest = AsyncMock(side_effect=AssertionError("income collection opened investment"))
+    monkeypatch.setattr(island, "_click_template_required", invest)
+    receipt = {"status": "collected", "reason": None, "collected_amount": 2817976}
+    collect = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(island, "collect_island_income", collect)
+    result = asyncio.run(island.resonance_pc_execute_cape_island_investment_from_city_panel(
+        app=object(), ocr=object(), vision=object(), resonance_pc_city_shop_data=object(), engine=object(),
+        cape_island_action="collect_income",
+    ))
+    collect.assert_awaited_once()
+    invest.assert_not_awaited()
+    assert result["income"] == receipt and result["status"] == "collected"
 
 
 def test_retired_metric_timeout_parameter_is_rejected():

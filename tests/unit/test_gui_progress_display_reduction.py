@@ -8,7 +8,9 @@ from packages.resonance_gui.logic import (
     TRADE_PROGRESS_EVENT,
     TRADE_PROGRESS_SCHEMA,
     WorkflowFreightProgressState,
+    cape_island_collection_text,
     reduce_workflow_freight_progress,
+    trade_result_summary,
 )
 
 
@@ -29,6 +31,36 @@ def plan(sequence=1, revision=1, route=None):
 
 
 REDUCERS = [(reduce_workflow_freight_progress, freight)]
+
+
+@pytest.mark.parametrize(("actions", "phase", "label"), [
+    ([], None, ""),
+    (["collect_income"], "cape_island_income", "蜃息岛领取收益"),
+    (["collect_garbage"], "cape_island_garbage", "收取海岛垃圾"),
+    (["invest"], "investment", "蜃息岛投资"),
+    (["collect_garbage", "invest"], "cape_island_visit", "蜃息岛到站操作"),
+])
+def test_cape_island_actions_share_one_arrival_phase(actions, phase, label):
+    state = WorkflowFreightProgressState(investment_enabled=True, cape_island_actions=actions)
+    route = [{"from_city": "修格里城", "to_city": "海角城"}]
+    state = reduce_workflow_freight_progress(state, plan(route=route))
+    phases = {phase.key: phase.label for phase in state.cities[1].phases}
+    island_keys = {"investment", "cape_island_income", "cape_island_garbage", "cape_island_visit"}
+    assert island_keys.intersection(phases) == ({phase} if phase else set())
+    if phase is None:
+        return
+    assert phases[phase] == label
+    state = reduce_workflow_freight_progress(state, freight(2, phase, "completed", leg_index=0))
+    assert state.active_city_index == 1 and state.active_phase == phase
+    assert next(phase for phase in state.cities[1].phases if phase.key == state.active_phase).state == "completed"
+
+
+def test_cape_island_summary_reports_confirmed_collections():
+    summary = trade_result_summary({"execution": {
+        "cape_island_collected_amount": 12345, "cape_island_garbage_collected_count": 3,
+    }})
+    assert cape_island_collection_text(summary) == "蜃息岛收取垃圾 3 块 · 蜃息岛实际领取 12,345 铁盟币"
+    assert cape_island_collection_text({"cape_island_collected_amount": 0, "cape_island_garbage_collected_count": 0}) == ""
 
 
 @pytest.mark.parametrize("reduce,event", REDUCERS)

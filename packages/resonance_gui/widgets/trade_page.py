@@ -58,6 +58,7 @@ from ..logic import (
     validate_trade_goods_investment_level,
     validate_city_tax_rates_bps,
     FREIGHT_NET_PROFIT_NOTE,
+    cape_island_collection_text,
     freight_book_stop_note,
     freight_leg_scope,
     freight_formation_text,
@@ -87,7 +88,7 @@ from ..logic import (
 )
 from packages.resonance_shared.freight_parameters import (
     FATIGUE_MEDICINES, FATIGUE_MEDICINE_LIMIT_MAX, FREIGHT_PLANNING_KEYS, FREIGHT_RECOVERY_THRESHOLD_KEYS,
-    DEFAULT_RECOVERY_THRESHOLDS,
+    DEFAULT_CAPE_ISLAND_ACTION, DEFAULT_RECOVERY_THRESHOLDS, normalize_cape_island_actions,
     RUBBISH_RECYCLING_UNREACHABLE,
     RUBBISH_RECYCLING_UNREACHABLE_MESSAGE,
     freight_control_state, normalize_fatigue_medicine_limits, validate_freight_recovery_thresholds,
@@ -519,7 +520,7 @@ class TradePage(QWidget):
             "use_fatigue_medicine": "交易后先处理气泡水和便当，再按三种药各自的上限判断用药。",
             "fatigue_medicine_start_threshold": "当前疲劳严格大于此值才开始用药。",
             "fatigue_medicine_stop_threshold": "游戏预览低于此值时不会补充。没有可用药能在这条线以上继续降低疲劳时结束。",
-            "auto_cape_island_investment": "货运到达蜃息岛时尝试投资；不会为投资额外改变货运线路。",
+            "auto_cape_island_investment": "货运到达海角城时进入蜃息岛，依次执行勾选的操作。",
             "auto_trade_goods_investment": "到站交易前按目标等级投资交易品；实际等级不足 10 时停止，受阻后最多尝试下一商品一次。",
             "auto_rubbish_recycling": "到达符合条件的城市时尝试垃圾回收，不为回收额外改变线路。",
             "auto_black_moon_local_purchase": "到达黑月本地商店时采购已选商品；关闭保留商品选择，保存设置不会立即购买。",
@@ -928,8 +929,21 @@ class TradePage(QWidget):
         parameter_row(layout, "自动护卫队员迎击", self.auto_escort)
 
         parameter_heading(layout, "到站操作")
-        self.auto_cape_island_investment = FreightSwitch("蜃息岛投资", content)
-        parameter_row(layout, "蜃息岛投资", self.auto_cape_island_investment)
+        self.auto_cape_island_investment = FreightSwitch("到达海角城时前往蜃息岛", content)
+        parameter_row(layout, "到达海角城时前往蜃息岛", self.auto_cape_island_investment)
+        self.cape_island_options = QWidget(content)
+        island_options = QHBoxLayout(self.cape_island_options)
+        island_options.setContentsMargins(0, 0, 0, 0)
+        self.cape_island_checks: dict[str, QCheckBox] = {}
+        for key, label in (("collect_garbage", "收取海岛垃圾"), ("collect_income", "领取收益"), ("invest", "投资")):
+            check = QCheckBox(label, self.cape_island_options)
+            check.setToolTip(f"到达蜃息岛时{label}。")
+            check.toggled.connect(self._save_cape_island_options)
+            self.cape_island_checks[key] = check
+            island_options.addWidget(check)
+        parameter_row(layout, "海岛操作（可多选）", self.cape_island_options)
+        self.auto_cape_island_investment.toggled.connect(self._sync_cape_island_controls)
+        self.auto_cape_island_investment.toggled.connect(self._save_cape_island_options)
         self.auto_rubbish_recycling = FreightSwitch("垃圾回收", content)
         parameter_row(layout, "垃圾回收", self.auto_rubbish_recycling)
         self.auto_trade_goods_investment = FreightSwitch("交易品投资", content)
@@ -1996,9 +2010,7 @@ class TradePage(QWidget):
         limits = normalize_fatigue_medicine_limits(values.get("fatigue_medicine_limits"))
         for key, field in self.medicine_limits.items():
             field.setValue(limits[key])
-        self.auto_cape_island_investment.setChecked(
-            bool(values.get("auto_cape_island_investment", True))
-        )
+        self._restore_cape_island_options(values)
         investment_mode = validate_trade_goods_investment_level(values.get("trade_goods_investment_mode", 10))
         self.trade_goods_investment_mode.setValue(investment_mode)
         self.auto_trade_goods_investment.setChecked(bool(values.get("auto_trade_goods_investment", False)))
@@ -2107,6 +2119,7 @@ class TradePage(QWidget):
             "use_fatigue_medicine": self.use_fatigue_medicine.isChecked(),
             "fatigue_medicine_limits": {key: field.value() for key, field in self.medicine_limits.items()},
             "auto_cape_island_investment": self.auto_cape_island_investment.isChecked(),
+            "cape_island_actions": self._selected_cape_island_actions(),
             "auto_trade_goods_investment": self.auto_trade_goods_investment.isChecked(),
             "trade_goods_investment_mode": self.trade_goods_investment_mode.value(),
             "auto_rubbish_recycling": self.auto_rubbish_recycling.isChecked(),
@@ -2187,6 +2200,37 @@ class TradePage(QWidget):
                 if key in TRADE_PREVIEW_REQUEST_KEYS
             }
         signal.emit(deepcopy(self._last_inputs), 0.0)
+
+    def _sync_cape_island_controls(self) -> None:
+        self.cape_island_options.setEnabled(self.auto_cape_island_investment.isChecked() and not self._busy)
+
+    def _selected_cape_island_actions(self) -> list[str]:
+        return [key for key, check in self.cape_island_checks.items() if check.isChecked()]
+
+    def _restore_cape_island_options(self, values: Mapping[str, Any]) -> None:
+        selected = normalize_cape_island_actions(
+            values.get("cape_island_actions"), values.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
+        )
+        with QSignalBlocker(self.auto_cape_island_investment):
+            self.auto_cape_island_investment.setChecked(bool(values.get("auto_cape_island_investment", True)))
+        for key, check in self.cape_island_checks.items():
+            with QSignalBlocker(check):
+                check.setChecked(key in selected)
+        self._sync_cape_island_controls()
+
+    def _save_cape_island_options(self) -> None:
+        if self.preview_mode or self._restoring or not self._form_ready:
+            return
+        saved = self._settings.load_trade_inputs()
+        try:
+            self._settings.save_trade_inputs({
+                **saved,
+                "auto_cape_island_investment": self.auto_cape_island_investment.isChecked(),
+                "cape_island_actions": self._selected_cape_island_actions(),
+            })
+        except (ValueError, OSError) as exc:
+            self._restore_cape_island_options(saved)
+            QMessageBox.warning(self, "海岛操作设置保存失败", str(exc))
 
     def _sync_goods_investment_controls(self) -> None:
         active = self.auto_trade_goods_investment.isChecked()
@@ -2615,6 +2659,7 @@ class TradePage(QWidget):
                 widget.setEnabled(not busy)
         self._sync_end_city_options()
         self._sync_mode_controls()
+        self._sync_cape_island_controls()
         self._sync_goods_investment_controls()
         self._sync_black_moon_controls()
         self._sync_pickup_controls()
@@ -2877,6 +2922,8 @@ class TradePage(QWidget):
         )
         self._render_overview(summary, route=summary.get("route") or [])
         messages = []
+        if island_collections := cape_island_collection_text(summary):
+            messages.append(island_collections)
         if summary.get("reason") and summary.get("planning_status") != RUBBISH_RECYCLING_UNREACHABLE:
             messages.append(str(summary["reason"]))
         error = summary.get("error")

@@ -88,7 +88,9 @@ internal sealed partial class FreightProgress(JsonObject inputs)
         ["city_trade"] = "城市交易", ["books"] = "使用进货书", ["leg"] = "执行路线", ["sell"] = "售出货物",
         ["buy"] = "购买货物", ["negotiation"] = "协商", ["travel"] = "前往下一城市", ["arrival"] = "到达城市",
         ["black_moon_local_purchase"] = "黑月本地采购", ["carriage"] = "车厢编组",
-        ["investment"] = "蜃息岛投资", ["trade_goods_investment"] = "交易品投资", ["rubbish_recycling"] = "倒垃圾",
+        ["investment"] = "蜃息岛投资", ["cape_island_income"] = "蜃息岛领取收益",
+        ["cape_island_garbage"] = "收取海岛垃圾", ["cape_island_visit"] = "蜃息岛到站操作",
+        ["trade_goods_investment"] = "交易品投资", ["rubbish_recycling"] = "倒垃圾",
         ["sparkling_water"] = "喝气泡水", ["bento"] = "吃便当", ["fatigue_medicine"] = "使用疲劳药",
         ["final_sale"] = "终点清仓", ["route"] = "执行路线", ["task"] = "任务"
     };
@@ -605,7 +607,8 @@ internal sealed partial class FreightProgress(JsonObject inputs)
     }
 
     private static bool InCityPhase(string phase) => phase is "city_trade" or "carriage" or "sell" or "books" or "buy" or "final_sale" or
-        "passenger_recruit" or "passenger_settlement" or "investment" or "trade_goods_investment" or
+        "passenger_recruit" or "passenger_settlement" or "investment" or "cape_island_income" or
+        "cape_island_garbage" or "cape_island_visit" or "trade_goods_investment" or
         "rubbish_recycling" or "sparkling_water" or "bento" or "fatigue_medicine" or "black_moon_local_purchase";
 
     private void RememberRuntimeActivity(JsonObject payload, string stage, string state, City? city,
@@ -878,7 +881,8 @@ internal sealed partial class FreightProgress(JsonObject inputs)
         if (Integer(payload["leg_index"]) is not { } leg)
             return stage is "final_sale" or "bento" ? Cities[^1].Index : null;
         if (leg < 0 || leg >= int.MaxValue) return null;
-        if (stage is "arrival" or "investment" or "trade_goods_investment" or "rubbish_recycling" && !Failure(state)) leg++;
+        bool islandStop = stage is "investment" or "cape_island_income" or "cape_island_garbage" or "cape_island_visit";
+        if (islandStop || !Failure(state) && stage is ("arrival" or "trade_goods_investment" or "rubbish_recycling")) leg++;
         return (int)Math.Min(leg, Cities[^1].Index);
     }
 
@@ -919,6 +923,7 @@ internal sealed partial class FreightProgress(JsonObject inputs)
         var cities = new List<City>();
         if (legs.Length == 0) return cities;
         bool recycle = Flag(inputs["auto_rubbish_recycling"], true) || Flag(inputs["require_rubbish_recycling"]);
+        var islandActions = CapeIslandAction.Read(inputs["cape_island_actions"], inputs["cape_island_action"]);
         bool recycled = false;
         for (int index = 0; index <= legs.Length; index++)
         {
@@ -929,8 +934,9 @@ internal sealed partial class FreightProgress(JsonObject inputs)
             var key = Text(incoming["to_city_key"]);
             var phases = new List<Phase>();
             if (index > 0) phases.Add(new("arrival"));
-            if (index > 0 && Flag(inputs["auto_cape_island_investment"]) && (id == "11" || key == "cape_city" || name == "海角城"))
-                phases.Add(new("investment"));
+            if (index > 0 && islandActions.Length > 0 && Flag(inputs["auto_cape_island_investment"], true)
+                && (id == "11" || key == "cape_city" || name == "海角城"))
+                phases.Add(new(islandActions.Length == 1 ? islandActions[0].Stage : "cape_island_visit"));
             if (index > 0 && recycle && !recycled &&
                 (id is "7" or "14" || key is "wilderness_station" or "farstar_bridge" || name is "荒原站" or "远星大桥"))
             {

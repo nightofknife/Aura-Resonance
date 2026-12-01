@@ -4,6 +4,12 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 FREIGHT_MODES = ("free", "fixed")
+DEFAULT_CAPE_ISLAND_ACTION = "invest"
+CAPE_ISLAND_ACTION_PHASES = {
+    "collect_garbage": "cape_island_garbage",
+    "collect_income": "cape_island_income",
+    "invest": "investment",
+}
 DEFAULT_NEGOTIATION_MAX_ATTEMPTS = 5
 MAX_NEGOTIATION_MAX_ATTEMPTS = 6
 RUBBISH_RECYCLING_UNREACHABLE = "rubbish_recycling_unreachable"
@@ -27,6 +33,29 @@ FREIGHT_RECOVERY_THRESHOLD_KEYS = (
     "bento_start_threshold", "bento_stop_threshold",
     "fatigue_medicine_start_threshold", "fatigue_medicine_stop_threshold",
 )
+
+
+def validate_cape_island_action(value: Any) -> str:
+    if value not in ("invest", "collect_income"):
+        raise ValueError("海岛操作必须为投资（invest）或领取收益（collect_income）。")
+    return value
+
+
+def normalize_cape_island_actions(actions: Any, legacy_action: Any = DEFAULT_CAPE_ISLAND_ACTION) -> list[str]:
+    if actions is None:
+        return [validate_cape_island_action(legacy_action)]
+    if not isinstance(actions, list) or any(
+        not isinstance(action, str) or action not in CAPE_ISLAND_ACTION_PHASES for action in actions
+    ):
+        raise ValueError("海岛操作必须为由 collect_garbage、collect_income、invest 组成的列表。")
+    return [key for key in CAPE_ISLAND_ACTION_PHASES if key in actions]
+
+
+def cape_island_phase(actions: list[str] | None) -> str | None:
+    selected = normalize_cape_island_actions(actions)
+    if not selected:
+        return None
+    return CAPE_ISLAND_ACTION_PHASES[selected[0]] if len(selected) == 1 else "cape_island_visit"
 
 
 def validate_freight_recovery_thresholds(source: Mapping[str, Any]) -> None:
@@ -82,6 +111,10 @@ def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
     if mode not in FREIGHT_MODES:
         raise ValueError("trade_mode must be free or fixed")
     result["trade_mode"] = mode
+    if {"auto_cape_island_investment", "cape_island_actions", "cape_island_action"} & result.keys():
+        result["cape_island_actions"] = normalize_cape_island_actions(
+            result.get("cape_island_actions"), result.pop("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
+        )
     if type(result.get("plan_sparkling_water", False)) is not bool:
         raise ValueError("至少喝一次气泡水开关必须为布尔值。")
     if not result.get("plan_sparkling_water"):

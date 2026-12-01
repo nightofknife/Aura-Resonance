@@ -159,6 +159,7 @@ internal sealed partial class FreightProgress
 
     private static bool ConditionalPhase(string phase) => phase is "sparkling_water" or "bento" or "fatigue_medicine" or
         "passenger_recruit" or "passenger_settlement" or "books" or "investment" or "trade_goods_investment" or
+        "cape_island_income" or "cape_island_garbage" or "cape_island_visit" or
         "black_moon_local_purchase" or "rubbish_recycling" or "carriage";
 
     private static string? PhaseBranch(string phase, string state, string key, JsonObject data)
