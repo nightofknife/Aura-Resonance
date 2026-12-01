@@ -8,7 +8,7 @@ from decimal import Decimal
 from copy import deepcopy
 
 from PySide6.QtCore import QSize, QTimer, Qt, Signal, QSignalBlocker, QRegularExpression
-from PySide6.QtGui import QBrush, QColor, QRegularExpressionValidator
+from PySide6.QtGui import QBrush, QColor, QIcon, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QButtonGroup,
     QAbstractItemView,
@@ -59,6 +59,8 @@ from ..logic import (
     validate_city_tax_rates_bps,
     FREIGHT_NET_PROFIT_NOTE,
     freight_book_stop_note,
+    freight_leg_scope,
+    freight_formation_text,
     freight_currency_error,
     freight_settlement_lines,
     freight_passenger_summary_text,
@@ -89,6 +91,7 @@ from packages.resonance_shared.freight_parameters import (
     freight_control_state, normalize_fatigue_medicine_limits, validate_freight_recovery_thresholds,
 )
 from packages.resonance_shared.market_proxy import normalize_market_proxy
+from packages.resonance_shared.carriage_parameters import CARRIAGE_TYPES, normalize_carriage_pool
 from ..run_failure import present_run_failure
 from ..trade_catalog import (
     PC_TRADE_CITY_NAMES, PC_TRADE_CITY_OPTIONS, TradeProductGroup, load_trade_product_groups, trade_product_ids,
@@ -495,7 +498,7 @@ class TradePage(QWidget):
     def _set_parameter_help(self) -> None:
         descriptions = {
             "fatigue_budget": "本次货运的规划疲劳上限；固定线路的起点导航消耗也计入预算。",
-            "cargo_capacity": "规划时使用的货舱总容量，请填写游戏中实际可用的容量。",
+            "cargo_capacity": "填写开局编组的完整货舱容量。运行时按换入和卸下的车型调整。",
             "book_usage": "不用书、有限书数或不限书数；不用书仍购买基础库存中的盈利商品，有限书数是整趟任务的总额度。",
             "book_budget": "本次完整货运最多使用的进货书总数。",
             "book_limit_per_stop": "0 表示单站不限。正数限制每次停靠进货使用的总本数，收益优先和优先满仓均受限。起始站也计入，重访同一城市按新的停靠计算。",
@@ -692,7 +695,7 @@ class TradePage(QWidget):
         self.mode_buttons: dict[str, QCheckBox] = {}
         modes = QButtonGroup(content)
         for mode, caption, tooltip in (
-            ("free", "不定线路", "在所选城市中自动规划完整路线；可设置预计收益目标。"),
+            ("free", "不定线路", "在所选城市中选择本段并预估后续路线，可设置预计收益目标。"),
             ("fixed", "固定线路", "按指定顺序规划，在疲劳上限内尽量接近上限，允许最后部分圈。"),
         ):
             button = QCheckBox(caption, content)
@@ -722,6 +725,11 @@ class TradePage(QWidget):
         else:
             self.start_city.hide()
         self.budget_parameters = parameter_fields(layout, *budget_fields)
+        self._carriage_pool: dict[str, Any] = {}
+        self.carriage_pool_button = parameter_button("设置车厢", content)
+        self.carriage_pool_button.clicked.connect(self._edit_carriage_pool)
+        self.carriage_pool_note = QLabel(content)
+        parameter_row(layout, "可调度车厢", self.carriage_pool_button, self.carriage_pool_note)
         self.nonfixed_panel = self._build_free_route_selector(content)
         self.fixed_panel = self._build_fixed_route_selector(content)
         layout.addWidget(self.nonfixed_panel)
@@ -1088,7 +1096,8 @@ class TradePage(QWidget):
             target_enabled=self.target_profit_enabled.isChecked(),
             negotiation=str(self.negotiation_policy.currentData()), water=self.auto_sparkling_water.isChecked(),
             bento=self.auto_bento.isChecked(), medicine=self.use_fatigue_medicine.isChecked())
-        self.mode_note.setText("在所选城市中规划完整路线，可设置预计收益目标。" if state["free"] else "按线路顺序访问；闭环可循环，开放线路走完结束。")
+        self.mode_note.setText("每段结束后，根据剩余疲劳和传单重新选路。"
+                               if state["free"] else "按指定站序逐段规划。闭环可循环，开放线路走完结束。")
         self.nonfixed_panel.setVisible(state["free"])
         self.fixed_panel.setVisible(state["fixed"])
         self.arrivals_button.setEnabled(state["free"] and not self._busy)
@@ -1223,7 +1232,7 @@ class TradePage(QWidget):
 
     def _planning_key(self, inputs: Mapping[str, Any] | None = None) -> dict[str, Any]:
         source = inputs if inputs is not None else self.collect_ui_state()
-        planning_keys = (*FREIGHT_PLANNING_KEYS, "start_city_id", "auto_passenger", "passenger_options")
+        planning_keys = (*FREIGHT_PLANNING_KEYS, "start_city_id", "auto_passenger", "passenger_options", "carriage_pool")
         data = normalize_trade_task_inputs({key: source[key] for key in planning_keys if key in source})
         return deepcopy({key: data[key] for key in planning_keys if key in data})
 
@@ -1501,7 +1510,7 @@ class TradePage(QWidget):
             self.preview_button.clicked.connect(self._request_preview)
             layout.addWidget(self.preview_button)
         else:
-            self.start_button = QPushButton("开始跑商", band)
+            self.start_button = QPushButton("开始任务", band)
             self.start_button.setObjectName("primaryButton")
             self.start_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
             self.start_button.clicked.connect(self._request_start)
@@ -1684,6 +1693,64 @@ class TradePage(QWidget):
         self._on_planning_inputs_changed()
         self.save_ui_state()
 
+    def _set_carriage_pool(self, pool: Mapping[str, Any]) -> None:
+        self._carriage_pool = normalize_carriage_pool(pool)
+        summary = "、".join(
+            f"{name} × {stock['mounted'] + stock['reserve'] if isinstance(stock, dict) else stock}"
+            for name, stock in self._carriage_pool.items()
+        )
+        self.carriage_pool_note.setText(summary or "保持当前编组")
+
+    def _edit_carriage_pool(self) -> None:
+        dialog = QDialog(self.parameter_panel)
+        dialog.setWindowTitle("可调度车厢")
+        layout = QVBoxLayout(dialog)
+        hint = QLabel("填写本趟可调度的总节数，包含车上允许卸下的车厢和车库备用。固定保留的车厢不计入。", dialog)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        split = QCheckBox("指定同型车厢的车上可卸节数", dialog)
+        split.setChecked(any(isinstance(stock, dict) for stock in self._carriage_pool.values()))
+        layout.addWidget(split)
+        form = QGridLayout()
+        layout.addLayout(form)
+        form.addWidget(QLabel("车型", dialog), 0, 0)
+        form.addWidget(QLabel("可调度总数", dialog), 0, 1)
+        mounted_label = QLabel("车上可卸", dialog)
+        form.addWidget(mounted_label, 0, 2)
+        mounted_label.setVisible(split.isChecked())
+        split.toggled.connect(mounted_label.setVisible)
+        fields = {}
+        for row, name in enumerate(CARRIAGE_TYPES, start=1):
+            stock = self._carriage_pool.get(name, 0)
+            count = self._spin(0, 2_147_483_647)
+            count.setSuffix(" 节")
+            count.setValue(stock["mounted"] + stock["reserve"] if isinstance(stock, dict) else stock)
+            mounted = self._spin(-1, count.value())
+            mounted.setSpecialValueText("自动")
+            mounted.setValue(stock["mounted"] if isinstance(stock, dict) else -1)
+            mounted.setToolTip("自动时优先计入车上同型可卸车厢。指定后，余数为车库备用。")
+            count.valueChanged.connect(mounted.setMaximum)
+            mounted.setVisible(split.isChecked())
+            split.toggled.connect(mounted.setVisible)
+            form.addWidget(QLabel(name, dialog), row, 0)
+            form.addWidget(count, row, 1)
+            form.addWidget(mounted, row, 2)
+            fields[name] = (count, mounted)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted and not self._busy:
+            pool = {}
+            for name, (count, mounted) in fields.items():
+                if count.value():
+                    pool[name] = ({"mounted": mounted.value(), "reserve": count.value() - mounted.value()}
+                                  if split.isChecked() and mounted.value() >= 0 else count.value())
+            self._set_carriage_pool(pool)
+            self._on_planning_inputs_changed()
+            self.save_ui_state()
+        dialog.deleteLater()
+
     def _edit_city_prestige(self) -> None:
         dialog = CityPrestigeDialog(
             default_level=self._city_prestige_default,
@@ -1826,6 +1893,7 @@ class TradePage(QWidget):
             raise ValueError("货运模式必须为 free 或 fixed。")
         self.fatigue_budget.setValue(self._input_integer(values, "fatigue_budget", 700))
         self.cargo_capacity.setValue(self._input_integer(values, "cargo_capacity", 750, minimum=1))
+        self._set_carriage_pool(values.get("carriage_pool", {}))
         budget = values.get("book_budget", 0)
         if budget is not None and (type(budget) is not int or budget < 0):
             raise ValueError("进货书必须为非负整数或无限。")
@@ -1985,6 +2053,7 @@ class TradePage(QWidget):
             "passenger_options": passenger_options,
             "fatigue_budget": self.fatigue_budget.value(),
             "cargo_capacity": self.cargo_capacity.value(),
+            "carriage_pool": dict(self._carriage_pool),
             "trade_mode": mode,
             "book_budget": None if self.book_usage.currentData() == "unlimited" else self.book_budget.value() if self.book_usage.currentData() == "finite" else 0,
             "book_limit_per_stop": self.book_limit_per_stop.value(),
@@ -2343,14 +2412,13 @@ class TradePage(QWidget):
             self.city_value.setText(self._progress.current_city)
         if self._progress.snapshot_id:
             self.snapshot_value.setText(self._progress.snapshot_id)
-        if self._progress.route:
+        if isinstance(self._progress.last_data.get("route"), list):
             if self._progress.stage == "planning":
                 self._route_statuses = {
-                    index: "pending" for index in range(len(self._progress.route))
+                    index: "completed" if freight_leg_scope(index, self._progress.summary) == "已完成" else "pending"
+                    for index in range(len(self._progress.route))
                 }
-            self._render_route(
-                self._progress.route, book_limit_per_stop=self._progress.summary.get("book_limit_per_stop"),
-            )
+            self._render_route(self._progress.route, summary=self._progress.summary)
         if self._progress.leg_index is not None:
             status = self._progress.state
             if self._progress.stage not in {"leg", "arrival"} and status == "completed":
@@ -2405,7 +2473,7 @@ class TradePage(QWidget):
         if summary.get("final_city"):
             self.city_value.setText(str(summary["final_city"]))
         if summary.get("route") or recycling_blocked:
-            self._render_route(summary["route"], book_limit_per_stop=summary.get("book_limit_per_stop"))
+            self._render_route(summary["route"], summary=summary)
         if business_status in {"success", "completed", "ok"}:
             for index in range(len(summary.get("route") or [])):
                 self._route_statuses[index] = "completed"
@@ -2463,11 +2531,13 @@ class TradePage(QWidget):
                           if summary.get("planning_status") == RUBBISH_RECYCLING_UNREACHABLE
                           else str(summary.get("reason") or "当前规划参数下无可执行路线"))
         self.stage_detail.setText(no_plan_detail if no_plan else market_price_status_text(summary.get("market_source")))
+        if self._carriage_pool and not no_plan:
+            self.stage_detail.setText(self.stage_detail.text() + "。试算采用填写的开局货舱容量，正式运行时读取编组并安排换厢。")
         if summary.get("snapshot_id"):
             self.snapshot_value.setText(str(summary["snapshot_id"]))
         if summary.get("initial_city"):
             self.city_value.setText(str(summary["initial_city"]))
-        self._render_route(summary.get("route") or [], book_limit_per_stop=summary.get("book_limit_per_stop"))
+        self._render_route(summary.get("route") or [], summary=summary)
         self._route_statuses = {
             index: "pending" for index in range(len(summary.get("route") or []))
         }
@@ -2493,7 +2563,7 @@ class TradePage(QWidget):
         self.city_value.setText(str(summary.get("final_city") or summary.get("initial_city") or "--"))
         self.stage_title.setText("历史方案")
         self.stage_detail.setText("历史结果，只读")
-        self._render_route(summary.get("route") or [], book_limit_per_stop=summary.get("book_limit_per_stop"))
+        self._render_route(summary.get("route") or [], summary=summary)
         self._route_statuses = {index: "completed" for index in range(len(summary.get("route") or []))}
         self._apply_route_statuses()
         self._render_result(summary)
@@ -2528,6 +2598,7 @@ class TradePage(QWidget):
             self.auto_sparkling_water,
             self.auto_bento,
             self.passenger_panel,
+            self.carriage_pool_button,
             self.prison_products_button,
             self.bento_priority_panel,
             *(getattr(self, key) for key in FREIGHT_RECOVERY_THRESHOLD_KEYS),
@@ -2651,9 +2722,14 @@ class TradePage(QWidget):
                 self._busy and (not self.preview_mode or self._active_mode == "preview")
             )
 
-    def _render_route(self, route: list[dict[str, Any]], *, book_limit_per_stop: int | None = None) -> None:
+    def _render_route(self, route: list[dict[str, Any]], *, book_limit_per_stop: int | None = None,
+                      summary: Mapping[str, Any] | None = None) -> None:
+        summary = summary or {}
+        book_limit_per_stop = summary.get("book_limit_per_stop", book_limit_per_stop)
         self.route_tree.clear()
         for index, leg in enumerate(route):
+            scope = freight_leg_scope(index, summary)
+            prefix = f"{scope} · " if scope else ""
             products = ", ".join(route_product_lines(leg)) or (
                 "无盈利商品导航" if leg.get("selection_reason") == "no_profitable_products_transition"
                 else "仅迁移"
@@ -2669,7 +2745,7 @@ class TradePage(QWidget):
                 negotiations.append("到站抬价")
             item = QTreeWidgetItem(
                 [
-                    f"{index + 1}. {leg.get('from_city', '--')}  ->  {leg.get('to_city', '--')}",
+                    f"{prefix}{index + 1}. {leg.get('from_city', '--')}  ->  {leg.get('to_city', '--')}",
                     products,
                     resources,
                     " / ".join(negotiations) or "--",
@@ -2678,6 +2754,7 @@ class TradePage(QWidget):
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, index)
+            item.setData(5, Qt.ItemDataRole.UserRole, scope)
             notes = self._route_planning_notes(leg)
             stop_note = freight_book_stop_note(leg, book_limit_per_stop)
             if stop_note:
@@ -2747,6 +2824,12 @@ class TradePage(QWidget):
         for row in range(self.route_tree.topLevelItemCount()):
             item = self.route_tree.topLevelItem(row)
             status = self._route_statuses.get(row, "pending")
+            scope = item.data(5, Qt.ItemDataRole.UserRole)
+            if scope == "后续预览":
+                item.setText(5, "预览")
+                item.setToolTip(5, "本段结束后重算")
+                item.setIcon(5, QIcon())
+                continue
             item.setText(5, "")
             item.setIcon(5, self.style().standardIcon(pixmaps.get(status, pixmaps["pending"])))
             item.setToolTip(5, labels.get(status, "待执行"))
@@ -2762,7 +2845,9 @@ class TradePage(QWidget):
 
     def _render_planning_summary(self, summary: Mapping[str, Any]) -> None:
         self._update_market_notice(summary)
-        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger"), summary))
+        self.passenger_summary_label.setText("\n".join(filter(None, (
+            freight_formation_text(summary), freight_passenger_summary_text(summary.get("passenger"), summary),
+        ))))
         self.passenger_summary_label.setVisible(bool(self.passenger_summary_label.text()))
         self._render_rubbish_recycling(summary)
         self._render_overview(summary, route=self._progress.route)
@@ -2791,7 +2876,9 @@ class TradePage(QWidget):
 
     def _render_result(self, summary: Mapping[str, Any]) -> None:
         self._update_market_notice(summary)
-        self.passenger_summary_label.setText(freight_passenger_summary_text(summary.get("passenger"), summary))
+        self.passenger_summary_label.setText("\n".join(filter(None, (
+            freight_formation_text(summary), freight_passenger_summary_text(summary.get("passenger"), summary),
+        ))))
         self.passenger_summary_label.setVisible(bool(self.passenger_summary_label.text()))
         self._render_rubbish_recycling(summary)
         status = str(summary.get("status") or "")
@@ -2858,7 +2945,7 @@ class TradePage(QWidget):
             f"{ratio:,.2f} / 疲劳" if ratio is not None else "--"
         )
         city_count = len(route) + 1 if route else 0
-        self.result_values["route"].setText(f"{len(route)} 段 / {city_count} 城" if route else "--")
+        self.result_values["route"].setText(f"{len(route)} 航段 / {city_count} 站次" if route else "--")
         books = self._display(summary.get("books_used"))
         self.result_values["books"].setText(
             f"计划共 {books} 本" if summary.get("auto_book") else books

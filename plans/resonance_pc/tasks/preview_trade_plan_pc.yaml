@@ -83,6 +83,12 @@ preview_trade_plan_pc:
         required: false
         default: 750
         min: 1
+      - name: carriage_pool
+        type: dict
+        additionalProperties: true
+        required: false
+        default: {}
+        description: 各车型可填本趟可调度总数，或用 mounted 与 reserve 分别填写车上可卸和车库备用节数。空表保持当前编组。
       - name: book_budget
         type: number
         strict_integer: true
@@ -375,6 +381,7 @@ preview_trade_plan_pc:
         start_city_id: "{{ inputs.start_city_id }}"
         fatigue_budget: "{{ inputs.fatigue_budget | default(700) }}"
         cargo_capacity: "{{ inputs.cargo_capacity | default(750) }}"
+        carriage_pool: "{{ inputs.carriage_pool | default({}) }}"
         book_budget: "{{ inputs.book_budget | default(0) }}"
         book_limit_per_stop: "{{ inputs.book_limit_per_stop | default(none) }}"
         book_profit_threshold: "{{ inputs.book_profit_threshold | default(500000) }}"
@@ -452,6 +459,11 @@ preview_trade_plan_pc:
     selected_end_city_id: "{{ nodes.run.output.selected_end_city_id }}"
     selected_end_city_name: "{{ nodes.run.output.selected_end_city_name }}"
     route: "{{ nodes.run.output.route }}"
+    committed_segment: "{{ nodes.run.output.committed_segment | default(none) }}"
+    provisional_route: "{{ nodes.run.output.provisional_route | default([]) }}"
+    visit_offset: "{{ nodes.run.output.visit_offset | default(0) }}"
+    formation_source: "{{ nodes.run.output.formation_source | default(none) }}"
+    carriage_pool: "{{ nodes.run.output.carriage_pool | default({}) }}"
     expected_profit: "{{ nodes.run.output.expected_profit }}"
     expected_profit_exact: "{{ nodes.run.output.expected_profit_exact }}"
     fatigue_budget: "{{ nodes.run.output.fatigue_budget }}"

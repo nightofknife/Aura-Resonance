@@ -183,12 +183,25 @@
             "$ref": "#/$defs/InputParameter"
           }
         },
+        "additionalProperties": {
+          "description": "Allow undeclared keys in a dict input.",
+          "type": "boolean"
+        },
         "ui": {
           "type": "object",
           "additionalProperties": true
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "required": ["additionalProperties"]
+      },
+      "then": {
+        "required": ["type"],
+        "properties": {
+          "type": {"const": "dict"}
+        }
+      }
     },
     "StepsMap": {
       "type": "object",

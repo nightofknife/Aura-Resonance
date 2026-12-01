@@ -875,7 +875,6 @@ class ResonanceMainWindow(QMainWindow):
             player = self._workflow_recovery_snapshot.get("player_data")
             if player is not None and self._workflow_recovery_snapshot.get("recovery_requested") is True:
                 inputs["recovery_snapshot"] = deepcopy(player)
-        if dispatch == "trade":
             self.requestRunPcTrade.emit(normalize_trade_task_inputs(inputs), timeout)
         elif dispatch == "battle":
             # The backend owns per-battle/transition budgets. A daily plan may

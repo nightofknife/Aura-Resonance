@@ -103,7 +103,7 @@ def _read_number(ocr, frame, scope, name, region):
         match = re.fullmatch(r"([0-9]{1,6})/([0-9]{1,6})", value)
         if match:
             current, total = map(int, match.groups())
-            if total > 0 and current <= total:
+            if current <= total and (total > 0 or name == "seat_capacity"):
                 return (current, total), evidence
         return None, evidence
     if name == "cleanliness_bps":

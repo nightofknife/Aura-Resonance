@@ -75,6 +75,7 @@
       "plans/resonance_pc/assets/input_bridge/licenses/nlohmann-json.txt",
       "plans/resonance_pc/assets/deep_dive_solver/aura_deep_dive_solver.dll",
       "plans/resonance_pc/assets/deep_dive_solver/vcomp140.dll",
+      "plans/resonance_pc/assets/freight_solver/aura_freight_solver.dll",
       "plans/resonance_pc/templates/commerce/investment/cape_island/controls/income_entry.png",
       "plans/resonance_pc/templates/commerce/investment/cape_island/masks/income_entry.png",
       "run.ps1",

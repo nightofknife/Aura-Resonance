@@ -93,25 +93,39 @@ def _demand_value(score: int, rows: list[dict], tag_rows: list[dict], model: dic
     return pay * multiplier
 
 
-def _expected_extra(spot: dict, options: dict, model: dict) -> float:
+def _expected_extra(spot: dict, options: dict, model: dict, *, consumption_cache: dict | None = None) -> float:
     price_id = model["seat_ids"][options["seat_level"] - 1]
-    pool = [(model["passengers"][str(pid)], weight) for pid, weight in spot["pool"]
-            if str(pid) in model["passengers"] and weight > 0]
-    pool = [(person, weight) for person, weight in pool
-            if not person["seat_required"] or price_id in person["seat_demand"]]
-    total_weight = sum(weight for _, weight in pool)
+    passengers = model["passengers"]
+    pool = []
+    for pid, weight in spot["pool"]:
+        if weight > 0:
+            person_id = str(pid)
+            person = passengers.get(person_id)
+            if person is not None and (not person["seat_required"] or price_id in person["seat_demand"]):
+                pool.append((person_id, person, weight))
+    total_weight = sum(weight for _, _, weight in pool)
     if not total_weight:
         return 0.0
+    if consumption_cache is None:
+        consumption_cache = {}
+    scores = options["scores"]
     spot_tags = dict(spot.get("tags", []))
     extra = 0.0
-    for person, weight in pool:
-        tags = [(model["tags"].get(str(tid), {}), tw * spot_tags.get(tid, 1))
+    for person_id, person, weight in pool:
+        tags = [(str(tid), tw * spot_tags.get(tid, 1))
                 for tid, tw in person.get("tags", []) if tw > 0]
         total_tag_weight = sum(tw for _, tw in tags)
         value = 0.0
-        for tag, tw in tags if total_tag_weight else [({}, 1)]:
-            consumption = sum(_demand_value(options["scores"][name], person["demand"].get(name, []), tag.get(name, []), model)
-                              for name in SCORE_NAMES)
+        for tag_id, tw in tags if total_tag_weight else [(None, 1)]:
+            key = (person_id, tag_id)
+            consumption = consumption_cache.get(key)
+            if consumption is None:
+                tag = {} if tag_id is None else model["tags"].get(tag_id, {})
+                consumption = sum(
+                    _demand_value(scores[name], person["demand"].get(name, []), tag.get(name, []), model)
+                    for name in SCORE_NAMES
+                )
+                consumption_cache[key] = consumption
             value += consumption * tw / (total_tag_weight or 1)
         # First version deliberately excludes crowding and empty-seat bonuses.
         extra += value * weight / total_weight
@@ -136,7 +150,9 @@ def can_recruit_from(city_id: str, options: dict, prestige: Any) -> bool:
 
 
 def _market_pairs(cities, options, prestige, model):
-    """Quote each eligible pair once, independent of its route visit indices."""
+    """Build eligible pairs for a market or a capacity-independent pricing profile."""
+    if options.get("seat_capacity") == 0:
+        return {}
     cities = tuple(dict.fromkeys(cities))
     destinations = [city_id for city_id in cities
                     if model["cities"].get(city_id, {}).get("leaflet_enabled")
@@ -191,27 +207,52 @@ def _trip_candidates(visits, options, prestige, start, model):
     return _route_intervals(visits, start, pairs)
 
 
-def _full_trip(candidate: dict, inventory: int, options: dict, model: dict, *, extra_cache: dict | None = None) -> dict:
-    mean = candidate["passengers_per_batch"]
-    batches = min(inventory // model["flyer_batch"], math.ceil(options["seat_capacity"] / mean))
-    count = min(options["seat_capacity"], batches * mean)
+@lru_cache(maxsize=512)
+def _batches_to_fill(capacity, mean):
+    return math.ceil(capacity / mean)
+
+
+def _passenger_load(capacity, mean, available_batches):
+    batches = min(available_batches, _batches_to_fill(capacity, mean))
+    return batches, min(capacity, batches * mean)
+
+
+def _fare_modifiers(options, model):
+    bonus = 1 + _grade_bonus(options["scores"], model) + options["furniture_bonus_bps"] / 10000
+    clean = 1.0 if options["cleanliness_bps"] >= model["clean_good_bps"] else options["cleanliness_bps"] / 10000
+    return bonus, clean
+
+
+def _unit_fares(candidate, options, model, bonus, *, extra_cache=None, consumption_cache=None):
     ticket = model["seat_prices"][options["seat_level"] - 1] * max(1.0, candidate["raw_distance"] / model["ticket_distance"])
-    cache_key = candidate["_spot"]["id"]
+    spot = candidate["_spot"]
+    cache_key = spot["id"]
     if extra_cache is not None and cache_key in extra_cache:
         per_person_extra = extra_cache[cache_key]
     else:
-        per_person_extra = _expected_extra(candidate["_spot"], options, model)
+        per_person_extra = _expected_extra(spot, options, model, consumption_cache=consumption_cache)
         if extra_cache is not None:
             extra_cache[cache_key] = per_person_extra
     extra = per_person_extra * candidate["earning_multiplier"]
-    extra *= 1 + _grade_bonus(options["scores"], model) + options["furniture_bonus_bps"] / 10000
-    clean = 1.0 if options["cleanliness_bps"] >= model["clean_good_bps"] else options["cleanliness_bps"] / 10000
+    extra *= bonus
+    return ticket, extra
+
+
+def _trip_details(candidate, batch_size, batches, count, ticket, extra, clean, revenue):
     result = {key: value for key, value in candidate.items() if not key.startswith("_")}
-    result.update(flyer_batches=batches, expected_flyers_used=batches * model["flyer_batch"],
+    result.update(flyer_batches=batches, expected_flyers_used=batches * batch_size,
                   expected_passengers=round(count, 6), expected_ticket_revenue=round(count * ticket * clean, 6),
-                  expected_extra_revenue=round(count * extra * clean, 6),
-                  expected_revenue=round(count * (ticket + extra) * clean, 6))
+                  expected_extra_revenue=round(count * extra * clean, 6), expected_revenue=revenue)
     return result
+
+
+def _full_trip(candidate: dict, inventory: int, options: dict, model: dict, *, extra_cache: dict | None = None) -> dict:
+    batch_size = model["flyer_batch"]
+    batches, count = _passenger_load(options["seat_capacity"], candidate["passengers_per_batch"], inventory // batch_size)
+    bonus, clean = _fare_modifiers(options, model)
+    ticket, extra = _unit_fares(candidate, options, model, bonus, extra_cache=extra_cache)
+    revenue = round(count * (ticket + extra) * clean, 6)
+    return _trip_details(candidate, batch_size, batches, count, ticket, extra, clean, revenue)
 
 
 def price_passenger_quote(trip: dict, options: dict, quoted_flyers: int) -> dict:
@@ -223,65 +264,129 @@ def price_passenger_quote(trip: dict, options: dict, quoted_flyers: int) -> dict
     return _full_trip({**trip, "_spot": spot, "maximum_flyers": gross}, gross, options, model)
 
 
+def _market_pricing(options, prestige, cities, model):
+    pairs = (_market_pairs(cities, options, prestige, model)
+             if options["cleanliness_bps"] >= model["clean_block_bps"] else {})
+    batch_size = model["flyer_batch"]
+    bonus, clean = _fare_modifiers(options, model) if pairs else (0.0, 1.0)
+    # Both dictionaries are bounded by the catalog's spots and passenger/tag pairs.
+    extra_cache = {}
+    consumption_cache = {}
+    means_by_source = {
+        source: {pair["passengers_per_batch"] for pair in destinations.values()}
+        for source, destinations in pairs.items()
+    }
+
+    @lru_cache(maxsize=4096)
+    def pair_fares(source, destination):
+        pair = pairs[source][destination]
+        ticket, extra = _unit_fares(pair, options, model, bonus, extra_cache=extra_cache,
+                                    consumption_cache=consumption_cache)
+        return pair["passengers_per_batch"], ticket, extra, ticket + extra
+
+    @lru_cache(maxsize=4096)
+    def fare(count, unit_total):
+        revenue = round(count * unit_total * clean, 6)
+        return revenue, int(Decimal(str(revenue)) * 1_000_000)
+
+    @lru_cache(maxsize=256)
+    def source_fill_batches(source, capacity):
+        return max(_batches_to_fill(capacity, mean) for mean in means_by_source[source])
+
+    @lru_cache(maxsize=256)
+    def source_quotes(source, capacity, available_batches):
+        quotes = []
+        for destination in pairs[source]:
+            mean, _, _, unit_total = pair_fares(source, destination)
+            batches, count = _passenger_load(capacity, mean, available_batches)
+            revenue, micros = fare(count, unit_total)
+            quotes.append((destination, batches * batch_size, revenue, micros))
+        return tuple(quotes)
+
+    def offers(source, capacity, available_batches):
+        if source not in pairs:
+            return ()
+        # Every pair at this source is saturated beyond the largest fill cost.
+        return source_quotes(source, capacity, min(available_batches, source_fill_batches(source, capacity)))
+
+    @lru_cache(maxsize=4096)
+    def price(source, destination, capacity, available_batches):
+        mean, ticket, extra, unit_total = pair_fares(source, destination)
+        batches, count = _passenger_load(capacity, mean, available_batches)
+        revenue, micros = fare(count, unit_total)
+        trip = _trip_details(pairs[source][destination], batch_size, batches, count, ticket, extra, clean, revenue)
+        return trip, micros
+
+    return pairs, offers, price
+
+
+@lru_cache(maxsize=12)
+def _shared_market_pricing(options_json, city_levels, model_identity):
+    # Model revision, rating, cleanliness, and city prestige identify the fare
+    # profile. Capacity and available batches enter when a quote is evaluated.
+    levels = dict(city_levels)
+    return _market_pricing(json.loads(options_json), levels, levels.keys(), _load_model())
+
+
 class PassengerMarket:
     """Reusable, six-decimal passenger offers for a single freight request."""
 
-    def __init__(self, options, prestige, cities, inventory, target, model, max_flyers, min_trip_revenue):
+    def __init__(self, options, prestige, cities, inventory, target, model, max_flyers, min_trip_revenue,
+                 *, reuse_pricing=False):
         self.options = options
         self.model = model
         self.inventory = inventory
         self.max_flyers = max_flyers
         self.min_trip_revenue = min_trip_revenue
         self.target = target
-        self.pairs = {}
-        if options["cleanliness_bps"] >= model["clean_block_bps"]:
-            self.pairs = _market_pairs(cities, options, prestige, model)
-        self._trips = {}
-        self._offers = {}
-        self._extra = {}
+        if reuse_pricing:
+            price_options = {key: value for key, value in options.items() if key != "flyer_target"}
+            if price_options["seat_capacity"]:
+                del price_options["seat_capacity"]
+            city_levels = tuple((city, _prestige(city, prestige)) for city in dict.fromkeys(cities))
+            self.pairs, self._source_quotes, self._price = _shared_market_pricing(
+                json.dumps(price_options, sort_keys=True), city_levels, id(model),
+            )
+        else:
+            self.pairs, self._source_quotes, self._price = _market_pricing(options, prestige, cities, model)
 
     def quote(self, candidate, inventory_remaining):
         source, destination = candidate["from_city_id"], candidate["to_city_id"]
+        capacity = self.options["seat_capacity"]
         batches = min(inventory_remaining // self.model["flyer_batch"],
-                      math.ceil(self.options["seat_capacity"] / candidate["passengers_per_batch"]))
-        key = (source, destination, batches)
-        if key not in self._trips:
-            trip = _full_trip(self.pairs[source][destination], inventory_remaining,
-                              self.options, self.model, extra_cache=self._extra)
-            micros = int(Decimal(str(trip["expected_revenue"])) * 1_000_000)
-            self._trips[key] = trip, micros
-        return self._trips[key]
+                      _batches_to_fill(capacity, candidate["passengers_per_batch"]))
+        return self._price(source, destination, capacity, batches)
 
-    def rejection_reason(self, trip, spent):
-        if self.max_flyers is not None and spent + trip["expected_flyers_used"] > self.max_flyers:
+    def _rejection_reason(self, used, revenue, spent):
+        if self.max_flyers is not None and spent + used > self.max_flyers:
             return "passenger_max_flyers_exceeded"
-        if trip["expected_revenue"] < self.min_trip_revenue:
+        if revenue < self.min_trip_revenue:
             return "passenger_revenue_below_minimum"
         return None
 
+    def rejection_reason(self, trip, spent):
+        return self._rejection_reason(trip["expected_flyers_used"], trip["expected_revenue"], spent)
+
     def offers(self, source: str, inventory_remaining: int) -> tuple[tuple[str, int, int], ...]:
-        if (inventory_remaining < self.model["flyer_batch"] or
-                self.inventory - inventory_remaining >= self.target):
+        batch_size = self.model["flyer_batch"]
+        spent = self.inventory - inventory_remaining
+        if inventory_remaining < batch_size or spent >= self.target:
             return ()
-        key = (source, inventory_remaining // self.model["flyer_batch"])
-        if key not in self._offers:
-            offers = []
-            for destination, pair in self.pairs.get(source, {}).items():
-                trip, micros = self.quote(pair, inventory_remaining)
-                if self.rejection_reason(trip, self.inventory - inventory_remaining) is None:
-                    offers.append((destination, trip["expected_flyers_used"], micros))
-            self._offers[key] = tuple(offers)
-        return self._offers[key]
+        quotes = self._source_quotes(source, self.options["seat_capacity"], inventory_remaining // batch_size)
+        return tuple((destination, used, micros) for destination, used, revenue, micros in quotes
+                     if self._rejection_reason(used, revenue, spent) is None)
 
 
-def create_passenger_market(options, city_prestige, cities, inventory=None, target=None, *, max_flyers=None, min_trip_revenue=0):
+def create_passenger_market(options, city_prestige, cities, inventory=None, target=None, *,
+                            max_flyers=None, min_trip_revenue=0, reuse_pricing=False):
     values = normalize_passenger_options(options)
     target = resolve_flyer_target(values) if target is None else _nonnegative_int(target, "target")
     available = target if inventory is None else _nonnegative_int(inventory, "inventory")
     if max_flyers is not None:
         target = _nonnegative_int(max_flyers, "max_flyers")
     minimum = _nonnegative_int(min_trip_revenue, "min_trip_revenue")
-    return PassengerMarket(values, city_prestige, cities, available, target, _load_model(), max_flyers, minimum)
+    return PassengerMarket(values, city_prestige, cities, available, target, _load_model(),
+                           max_flyers, minimum, reuse_pricing=reuse_pricing)
 
 
 def can_plan_passenger_trip(options, city_prestige, city_ids=None):

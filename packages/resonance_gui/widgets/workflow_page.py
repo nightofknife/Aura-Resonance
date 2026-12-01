@@ -74,6 +74,8 @@ from ..logic import (
     route_product_lines,
     FREIGHT_NET_PROFIT_NOTE,
     freight_book_stop_note,
+    freight_leg_scope,
+    freight_formation_text,
     freight_settlement_lines,
     freight_passenger_summary_text,
     freight_passenger_attention,
@@ -1544,6 +1546,41 @@ class WorkflowPage(QWidget):
     def update_freight_market_result(self, result: Mapping[str, Any]) -> None:
         """Update the runtime plan with terminal freight information."""
         summary = self._freight_progress.summary
+        offset = result.get("visit_offset")
+        segmented = (
+            isinstance(result.get("committed_segment"), Mapping)
+            or (type(offset) is int and offset >= 0)
+            or result.get("consumed_fatigue_budget") is not None
+        )
+        if segmented:
+            for key in ("committed_segment", "provisional_route", "visit_offset", "status", "success"):
+                if key in result:
+                    summary[key] = result[key]
+            if isinstance(result.get("route"), list):
+                self._freight_progress.route = list(result["route"])
+        aggregate_keys = (
+            "city_path_ids", "city_path", "selected_end_city_id", "selected_end_city_name",
+            "fatigue_budget", "book_budget", "books_budget", "negotiation_budget",
+            "books_used", "remaining_books", "full_negotiation_used", "full_bargain_count", "full_raise_count",
+            "actual_fatigue", "actual_fatigue_used", "fatigue_medicine_used", "fatigue_medicine_use_count",
+            "expected_profit_estimate_status", "expected_profit_estimate_assumption", "unpriced_freight_sale_count",
+            "target_reached", "completed_circuits", "partial_circuit_legs", "partial_circuit_city_path_ids",
+            "termination_route_position", "termination_city_id",
+        )
+        aggregates = {key: result[key] for key in aggregate_keys if key in result}
+        for key in (
+            "expected_profit", "expected_passenger_revenue", "expected_combined_profit", "actual_profit",
+            "expected_fatigue_used", "remaining_expected_fatigue", "route_expected_fatigue", "total_expected_fatigue",
+            "reposition_expected_fatigue", "consumed_fatigue_budget", "remaining_fatigue_budget",
+            "book_incremental_profit", "average_book_profit", "target_gap",
+        ):
+            exact_key = key + "_exact"
+            if key in result:
+                aggregates[key] = result[key]
+                summary.pop(exact_key, None)
+            if exact_key in result:
+                aggregates[exact_key] = result[exact_key]
+        summary.update(aggregates)
         recycling = freight_rubbish_recycling_result(result, summary)
         summary.update(recycling)
         recycling_blocked = result.get("planning_status") == RUBBISH_RECYCLING_UNREACHABLE
@@ -1552,9 +1589,6 @@ class WorkflowPage(QWidget):
         has_passenger = isinstance(result.get("passenger"), Mapping)
         if has_passenger:
             summary["passenger"] = dict(result["passenger"])
-            summary.update({key: result[key] for key in
-                            ("expected_profit", "expected_passenger_revenue", "expected_combined_profit")
-                            if result.get(key) is not None})
         if result.get("market_source"):
             for key in ("market_source", "market_fetched_at", "market_stale_reason"):
                 setattr(self._freight_progress, key, str(result.get(key) or ""))
@@ -1562,7 +1596,8 @@ class WorkflowPage(QWidget):
             warning = market_fallback_notice(vars(self._freight_progress))
             self.market_warning_label.setText(warning)
             self.market_warning_label.setVisible(bool(warning))
-        if recycling or recycling_blocked or has_passenger or (result.get("market_source") and self._freight_progress.route):
+        if (segmented or aggregates or recycling or recycling_blocked or has_passenger
+                or (result.get("market_source") and self._freight_progress.route)):
             self._render_runtime_trade_plan()
         if recycling or recycling_blocked:
             self.runtime_plan_button.setEnabled(True)
@@ -1636,7 +1671,11 @@ class WorkflowPage(QWidget):
             return
         parent.takeChildren()
         for history in getattr(self._freight_progress, "route_history", []):
-            historical = QTreeWidgetItem([f"历史路线 {history['route_revision'] + 1}", "已调整"])
+            if history.get("completed_segment") and history.get("route"):
+                legs = history["route"]
+                historical = QTreeWidgetItem([f"{legs[0].get('from_city', '')} → {legs[-1].get('to_city', '')}", "已执行"])
+            else:
+                historical = QTreeWidgetItem([f"历史路线 {history['route_revision'] + 1}", "已调整"])
             for city in history.get("cities", []):
                 visit = QTreeWidgetItem([f"第 {city.index + 1} 站 · {city.name}", self._tree_state_text(city.state)])
                 historical.addChild(visit)
@@ -1707,6 +1746,7 @@ class WorkflowPage(QWidget):
         book_limit_per_stop = summary.get("book_limit_per_stop")
         mode = {"free": "不定线路", "fixed": "固定线路"}.get(str(summary.get("trade_mode")), "货运")
         passenger_text = freight_passenger_summary_text(summary.get("passenger"), summary)
+        passenger_text = "\n".join(filter(None, (freight_formation_text(summary), passenger_text)))
         self.runtime_plan_profit_caption.setText(
             "预计货运净收益" if summary.get("expected_combined_profit") is not None else "预计净收益")
         self.runtime_passenger_summary.setText(passenger_text)
@@ -1724,6 +1764,12 @@ class WorkflowPage(QWidget):
             notes.append(failure.text)
         if summary.get("planning_status") == "target_unreachable":
             notes.append(f"目标不可达，收益缺口 {self._display_plan_value(summary.get('target_gap'))}")
+        unpriced_sales = self._plan_int(summary.get("unpriced_freight_sale_count"))
+        if summary.get("expected_profit_estimate_status") == "incomplete" or unpriced_sales > 0:
+            note = "预计收益不完整，当前金额为已计价小计"
+            if unpriced_sales > 0:
+                note += f"，另有 {unpriced_sales} 笔货运销售未计价"
+            notes.append(note)
         if summary.get("trade_mode") == "fixed":
             notes.append(f"预计完整 {self._plan_int(summary.get('completed_circuits'))} 圈，尾圈 {self._plan_int(summary.get('partial_circuit_legs'))} 段；预算内最后到达城市清仓")
         self.runtime_plan_contract_note.setText(" · ".join(notes))
@@ -1745,11 +1791,11 @@ class WorkflowPage(QWidget):
         }
         market_source = self._freight_progress.market_source
         fallback_market = market_source == "fallback_cache"
-        adopted_text = {
-            "fallback_cache": "方案已采用 · 缓存行情",
-            "fresh_cache": "方案已采用 · 间隔内行情",
-        }.get(market_source, "方案已采用")
-        self.runtime_plan_badge.setText(adopted_text if plan_ready else "无可执行方案")
+        badge = "本段已确定" if isinstance(summary.get("committed_segment"), Mapping) else "方案已采用"
+        if route and summary.get("visit_offset") == len(route) and summary.get("success") is True:
+            badge = "行程已完成"
+        suffix = {"fallback_cache": " · 缓存行情", "fresh_cache": " · 间隔内行情"}.get(market_source, "")
+        self.runtime_plan_badge.setText(badge + suffix if plan_ready else "无可执行方案")
         badge_state = (
             "running" if plan_ready and fallback_market else "completed" if plan_ready else "failed"
         )
@@ -1774,7 +1820,7 @@ class WorkflowPage(QWidget):
         )
         city_count = len(route) + 1 if route else 0
         self.runtime_plan_values["route"].setText(
-            f"{len(route)} 段 / {city_count} 城" if route else "--"
+            f"{len(route)} 航段 / {city_count} 站次" if route else "--"
         )
 
         city_path: list[str] = []
@@ -1813,8 +1859,10 @@ class WorkflowPage(QWidget):
             card_layout.setSpacing(6)
 
             leg_header = QHBoxLayout()
+            scope = freight_leg_scope(index, summary)
+            prefix = f"{scope} · " if scope else ""
             route_label = QLabel(
-                f"{index + 1}. {leg.get('from_city', '--')}  →  {leg.get('to_city', '--')}",
+                f"{prefix}{index + 1}. {leg.get('from_city', '--')}  →  {leg.get('to_city', '--')}",
                 card,
             )
             route_label.setObjectName("runtimePlanLegRoute")
