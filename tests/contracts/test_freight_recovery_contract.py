@@ -13,6 +13,7 @@ from plans.resonance_pc.src.actions.city_trade_flow_pc_actions import (
     resonance_pc_finish_auto_cycle_trade,
 )
 from plans.resonance_pc.src.actions._sparkling_water_policy import validate_recovery_snapshot
+from tests.freight_task_templates import render_run_params
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,12 +32,6 @@ def task(name):
     return yaml.safe_load(path.read_text(encoding="utf-8"))[name]
 
 
-def render_params(spec, inputs):
-    env = NativeEnvironment()
-    return {key: env.from_string(value).render(inputs=inputs)
-            for key, value in spec["steps"]["run"]["params"].items()}
-
-
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("priority", [["work_meals"], ["love_bentos"],
                                       ["work_meals", "love_bentos"], ["love_bentos", "work_meals"]])
@@ -48,7 +43,7 @@ def test_freight_inputs_forward_thresholds_without_budget_adjustment(enabled, pr
          "bento_priority": priority, "fatigue_budget": 900, **THRESHOLDS},
     )
     assert ok
-    rendered = render_params(spec, inputs)
+    rendered = render_run_params(spec, inputs)
     assert rendered["auto_sparkling_water"] is enabled
     assert rendered["auto_bento"] is enabled
     assert rendered["bento_priority"] == priority
@@ -79,7 +74,8 @@ def test_defaults_and_schema_extend_freight():
     assert "recovery_priority" not in inputs and "recovery_priority" not in parameters
     ok, values = InputValidator(None).validate_inputs_against_meta(spec["meta"]["inputs"], {})
     assert ok is True
-    assert {key: render_params(spec, values)[key] for key in THRESHOLDS} == DEFAULT_THRESHOLDS
+    rendered = render_run_params(spec, values)
+    assert {key: rendered[key] for key in THRESHOLDS} == DEFAULT_THRESHOLDS
 
 
 @pytest.mark.parametrize("key", THRESHOLDS)

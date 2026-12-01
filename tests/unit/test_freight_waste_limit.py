@@ -5,12 +5,12 @@ import inspect
 import random
 
 import pytest
-from jinja2.nativetypes import NativeEnvironment
 
 from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions._freight_contract import normalize_planning_inputs
 from plans.resonance_pc.src.actions import trade_planner_pc_actions as actions
 from tests.contracts.test_resonance_pc_book_budget_contract import task
+from tests.freight_task_templates import render_run_params
 from tests.unit.test_resonance_pc_freight_mode_solver import assert_oracle, enumerate_oracle, product, solve, solver
 from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full
 from tests.unit.test_resonance_pc_freight_planner_service import service, plan
@@ -167,8 +167,7 @@ def test_task_schema_forwards_waste_limit_to_action(name):
         supplied["start_city_id"] = "1"
     ok, inputs = InputValidator(None).validate_inputs_against_meta(spec["meta"]["inputs"], supplied)
     assert ok, inputs
-    rendered = {key: NativeEnvironment().from_string(value).render(inputs=inputs)
-                for key, value in spec["steps"]["run"]["params"].items()}
+    rendered = render_run_params(spec, inputs)
     action = trade.resonance_pc_auto_cycle_trade_flow if name == "auto_cycle_trade_pc" else trade.resonance_pc_preview_trade_plan_flow
     inspect.signature(action).bind(**rendered)
     assert rendered["book_waste_limit"] == 200

@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from jinja2.nativetypes import NativeEnvironment
 from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions._freight_contract import normalize_planning_inputs
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
@@ -15,6 +14,7 @@ from plans.resonance_pc.src.services.resonance_pc_trade_planner_service import (
     ResonancePcTradePlannerError, ResonancePcTradePlannerService,
 )
 from tests.unit.test_resonance_pc_freight_planner_service import service, plan
+from tests.freight_task_templates import render_run_params
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,8 +29,7 @@ def test_schema_and_action_keep_exact_tax_rates(task_name, callback, taxes):
         payload['start_city_id'] = '19'
     ok, values = InputValidator(None).validate_inputs_against_meta(spec['meta']['inputs'], payload)
     assert ok, values
-    rendered = {key: NativeEnvironment().from_string(value).render(inputs=values)
-                for key, value in spec['steps']['run']['params'].items()}
+    rendered = render_run_params(spec, values)
     inspect.signature(callback).bind(**rendered)
     assert rendered['city_tax_rates_bps'] == taxes
     assert rendered['negotiation_max_attempts'] == 2

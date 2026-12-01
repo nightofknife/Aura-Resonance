@@ -4,7 +4,6 @@ from copy import deepcopy
 import inspect
 from pathlib import Path
 
-from jinja2.nativetypes import NativeEnvironment
 import pytest
 import yaml
 
@@ -12,6 +11,7 @@ from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions import _freight_trailer_policy as policy
 from tests.unit.test_resonance_pc_sparkling_water_trade import harness, run_full
+from tests.freight_task_templates import render_run_params
 from tests.unit.test_trailer_freight_policy import skip
 
 
@@ -144,8 +144,7 @@ def test_task_schemas_and_rendered_action_share_contract():
     task = yaml.safe_load((tasks / "auto_cycle_trade_pc.yaml").read_text("utf-8"))["auto_cycle_trade_pc"]
     ok, inputs = InputValidator(None).validate_inputs_against_meta(task["meta"]["inputs"], OPTIONS)
     assert ok
-    rendered = {key: NativeEnvironment().from_string(value).render(inputs=inputs)
-                for key, value in task["steps"]["run"]["params"].items()}
+    rendered = render_run_params(task, inputs)
     inspect.signature(trade.resonance_pc_auto_cycle_trade_flow).bind(**rendered)
     assert {key: rendered[key] for key in OPTIONS} == OPTIONS
     for bad in (True, 0, -1, "3", 1.5):
