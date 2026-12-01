@@ -1,7 +1,6 @@
 """Select and verify batches of fatigue medicine from the profile."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from numbers import Real
 from pathlib import Path
 import re
@@ -23,20 +22,10 @@ _CARDS = {"lollipop": (574, 155, 170, 169), "gum": (814, 155, 170, 169),
           "cactus": (574, 412, 170, 169)}
 _RECOVERY = {"lollipop": 60, "gum": 100, "cactus": 900}
 _NAME_ROI = (499, 220, 190, 47)
-_INVENTORY_ROI = (735, 228, 169, 32)
 _CURRENT_ROI = (450, 372, 92, 34)
 _PREVIEW_ROI = (730, 372, 112, 34)
-_SELECTION_ROI = (608, 448, 66, 30)
+_MINIMUM_POINT = (388, 479)
 _TIMEOUT = 5.0
-
-
-@dataclass(frozen=True)
-class MedicineDialog:
-    stock: int
-    current: int
-    preview: int
-    selected: int
-    maximum: int
 
 
 def _safe_quantity(current: int, stop: int, recovery: int) -> int:
@@ -46,10 +35,6 @@ def _safe_quantity(current: int, stop: int, recovery: int) -> int:
     return (current - stop if stop else current + recovery - 1) // recovery
 
 
-def _batch_quantity(dialog: MedicineDialog, *, key: str, stop: int, remaining: int) -> int:
-    return min(dialog.stock, dialog.maximum, remaining, _safe_quantity(dialog.current, stop, _RECOVERY[key]))
-
-
 def _make_reader(app, ocr, vision):
     layout = load_recovery_layout(vision)
     targets = {f"card_{key}": (roi, .90, False) for key, roi in _CARDS.items()}
@@ -57,7 +42,6 @@ def _make_reader(app, ocr, vision):
     targets.update({
         "quantity_title": ((535, 134, 215, 44), .90, True),
         "quantity_plus_one": ((795, 447, 65, 66), .90, False),
-        "quantity_minus_one": ((421, 447, 66, 66), .90, False),
         "confirm_button": ((620, 520, 660, 120), .93, True),
         "cancel_replenish": ((240, 546, 191, 77), .92, False),
     })
@@ -80,7 +64,7 @@ def _click(reader, target, frame) -> bool:
     return True
 
 
-def _read_digits(reader, frame, roi, pattern):
+def _read_fatigue_value(reader, frame, roi):
     _check_intercity_cancelled()
     image = cv2.resize(reader.capture(roi, frame=frame), None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
     result = reader.ocr.recognize_all(source_image=image, recognition_only=True)
@@ -90,9 +74,8 @@ def _read_digits(reader, frame, roi, pattern):
     if not rows or any(isinstance(row.confidence, bool) or not isinstance(row.confidence, Real)
                        or not .85 <= row.confidence <= 1 for row in rows):
         return None
-    text = re.sub(r"\s+", "", "".join(row.text for row in rows)).replace("／", "/")
-    match = re.fullmatch(pattern, text)
-    return tuple(map(int, match.groups())) if match else None
+    text = re.sub(r"\s+", "", "".join(row.text for row in rows))
+    return int(text) if re.fullmatch(r"[0-9]{1,5}", text) else None
 
 
 def _stable(reader, probe):
@@ -122,65 +105,52 @@ def _require_dialog(reader, frame, key):
     return True
 
 
-def _selection(reader, frame):
-    pair = _read_digits(reader, frame, _SELECTION_ROI, r"([0-9]{1,5})/([0-9]{1,5})")
-    return pair if pair is not None and pair[0] <= pair[1] else None
-
-
-def _read_dialog(reader, key):
+def _read_batch_fatigue(reader, key):
     def probe(frame):
         if not _require_dialog(reader, frame, key):
             return None
-        selection = _selection(reader, frame)
-        stock = _read_digits(reader, frame, _INVENTORY_ROI, r"持有数量[:：]?([0-9]{1,5})")
-        current = _read_digits(reader, frame, _CURRENT_ROI, r"([0-9]{1,5})")
-        preview = _read_digits(reader, frame, _PREVIEW_ROI, r"([0-9]{1,5})")
-        if None not in (stock, current, preview, selection):
-            dialog = MedicineDialog(stock[0], current[0], preview[0], *selection)
-            if dialog.selected <= dialog.stock and dialog.preview == max(0, dialog.current - dialog.selected * _RECOVERY[key]):
-                return dialog
+        current = _read_fatigue_value(reader, frame, _CURRENT_ROI)
+        preview = _read_fatigue_value(reader, frame, _PREVIEW_ROI)
+        if current is not None and preview is not None and preview <= current:
+            return current, preview
         return None
 
-    dialog, frame = _stable(reader, probe)
-    if dialog is None:
-        raise RuntimeError("Could not verify medicine quantity, stock and fatigue preview")
-    return dialog, frame
+    fatigue, frame = _stable(reader, probe)
+    if fatigue is None:
+        raise RuntimeError("Could not read the current and projected fatigue on the medicine screen")
+    return fatigue, frame
 
 
-def _change_quantity(reader, key, current, target, frame):
-    step = 1 if target > current else -1
-    control = "quantity_plus_one" if step == 1 else "quantity_minus_one"
-    for expected in range(current + step, target + step, step):
-        if not _click(reader, control, frame):
-            raise RuntimeError("The medicine quantity control is unavailable")
+def _prepare_batch(reader, *, key, stop, target, frame):
+    recovery = _RECOVERY[key]
+    while True:
+        if not _require_dialog(reader, frame, key):
+            raise RuntimeError("The medicine quantity screen is no longer visible")
+        # The minimum button resets the selection to one when medicine is available.
+        _check_intercity_cancelled()
+        reader.app.click(x=_MINIMUM_POINT[0], y=_MINIMUM_POINT[1])
+        _sleep_with_cancel(0.18)
+        for _ in range(target - 1):
+            if not _click(reader, "quantity_plus_one", reader.snapshot()):
+                break
+            _sleep_with_cancel(0.18)
 
-        def probe(frame):
-            if _require_dialog(reader, frame, key):
-                selection = _selection(reader, frame)
-                if selection is not None and selection[0] == expected:
-                    return selection
-            return None
+        (before, preview), frame = _read_batch_fatigue(reader, key)
+        safe_count = _safe_quantity(before, stop, recovery)
+        if not safe_count or preview == before:
+            return before, preview, 0, frame
+        if preview >= stop or safe_count >= target:
+            break
+        # Replan if fatigue changed during selection and the preview crosses the floor.
+        target = safe_count
 
-        observed, frame = _stable(reader, probe)
-        if observed is None:
-            raise RuntimeError(f"Medicine quantity did not reach {expected}")
-
-
-def _prepare_batch(reader, key, stop, remaining):
-    dialog, frame = _read_dialog(reader, key)
-    target = _batch_quantity(dialog, key=key, stop=stop, remaining=remaining)
-    # Refresh the complete dialog again after adjusting the quantity. The game can
-    # lower its maximum or the safe count while fatigue recovers naturally.
-    while target and dialog.selected != target:
-        _change_quantity(reader, key, dialog.selected, target, frame)
-        updated, frame = _read_dialog(reader, key)
-        if updated.selected != target:
-            raise RuntimeError("Selected medicine quantity changed after adjustment")
-        dialog = updated
-        target = _batch_quantity(dialog, key=key, stop=stop, remaining=remaining)
-    if target and not stop <= dialog.preview < dialog.current:
-        raise RuntimeError("Medicine preview does not respect the stop threshold")
-    return dialog, frame, target
+    # The game may cap the selection below the target. Its fatigue preview gives
+    # the selected count, with the final dose clamped at zero if necessary.
+    count = (before - preview + recovery - 1) // recovery
+    expected_after = max(0, before - count * recovery)
+    if not 0 < count <= min(target, safe_count) or preview != expected_after:
+        raise RuntimeError(f"Medicine fatigue preview {before} -> {preview} does not match the planned batch")
+    return before, expected_after, count, frame
 
 
 def _read_after_use(app, ocr, reader):
@@ -198,19 +168,17 @@ def _select_card(reader, candidates, unavailable):
         frame = reader.snapshot()
         if not reader.is_page("fatigue_recovery", frame=frame):
             raise RuntimeError("The medicine recovery page could not be confirmed before selecting a card")
-        x, y, _, _ = _CARDS[key]
-        stock = _read_digits(reader, frame, (x + 117, y + 130, 47, 29), r"(0|[1-9][0-9]{0,4})")
-        if stock == (0,) or not _click(reader, f"card_{key}", frame):
+        if not _click(reader, f"card_{key}", frame):
             unavailable.add(key)
             continue
-        opened, _ = _stable(reader, lambda frame: True if _require_dialog(reader, frame, key) else None)
+        opened, frame = _stable(reader, lambda frame: True if _require_dialog(reader, frame, key) else None)
         if opened:
-            return key
+            return key, frame
         unchanged, _ = _stable(reader, lambda frame: True if reader.is_page("fatigue_recovery", frame=frame) else None)
         if not unchanged:
             raise RuntimeError("The selected medicine did not open a confirmed quantity screen")
         unavailable.add(key)
-    return None
+    return None, None
 
 
 def consume_fatigue_medicine(*, current, start, stop, limits, app, ocr, vision):
@@ -240,15 +208,15 @@ def consume_fatigue_medicine(*, current, start, stop, limits, app, ocr, vision):
 
             stage = "select_card"
             reader.move("profile", "fatigue_recovery", "fatigue_plus")
-            key = _select_card(reader, candidates, unavailable)
+            key, frame = _select_card(reader, candidates, unavailable)
             if key is None:
                 result["reason"] = "fatigue_medicine_unavailable"
                 reader.restore_profile()
                 break
 
             stage = "prepare_batch"
-            dialog, frame, count = _prepare_batch(reader, key, stop, remaining[key])
-            current = dialog.current
+            target = min(remaining[key], _safe_quantity(current, stop, _RECOVERY[key]))
+            current, expected_after, count, frame = _prepare_batch(reader, key=key, stop=stop, target=target, frame=frame)
             if not count:
                 if not _click(reader, "cancel_replenish", frame):
                     raise RuntimeError("Could not cancel the unsubmitted medicine batch")
@@ -259,12 +227,12 @@ def consume_fatigue_medicine(*, current, start, stop, limits, app, ocr, vision):
                     reader.restore_profile()
                 elif page != "profile":
                     raise RuntimeError("Could not return to the profile after cancelling medicine")
-                if not dialog.stock or not dialog.maximum:
+                if _safe_quantity(current, stop, _RECOVERY[key]):
                     unavailable.add(key)
                 continue
 
             entry = {"medicine_id": key, "name": FATIGUE_MEDICINES[key], "count": count,
-                     "before": current, "preview": dialog.preview, "after": None, "confirmed": False}
+                     "before": current, "preview": expected_after, "after": None, "confirmed": False}
             stage = "submit_batch"
             result["items"].append(entry)
             if not _click(reader, "confirm_button", frame):
@@ -273,8 +241,10 @@ def consume_fatigue_medicine(*, current, start, stop, limits, app, ocr, vision):
             stage = "verify_batch"
             after = _read_after_use(app, ocr, reader)
             entry["after"] = after
-            if after != dialog.preview:
-                raise RuntimeError("The fatigue after replenishing does not match the verified preview")
+            recovered = current - after
+            expected_recovery = current - expected_after
+            if recovered != expected_recovery:
+                raise RuntimeError(f"Medicine recovered {recovered} fatigue, expected {expected_recovery}")
             entry["confirmed"] = True
             remaining[key] -= count
             current = after
