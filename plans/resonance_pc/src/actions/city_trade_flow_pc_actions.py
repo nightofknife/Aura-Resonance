@@ -66,7 +66,7 @@ from .rubbish_recycling_pc_actions import (
 from ._sparkling_water_policy import validate_recovery_snapshot
 from ._freight_recovery_policy import (
     select_last_water_arrival, estimate_remaining_consumption,
-    plan_water_use, validate_bento_priority, validate_recovery_thresholds,
+    plan_water_use, select_planned_water_stop, validate_bento_priority, validate_recovery_thresholds,
 )
 from ._freight_threshold_recovery import FreightRecoverySession
 from ._freight_segment_ledger import SegmentLedger
@@ -75,7 +75,7 @@ from ._freight_carriage import CarriageStock, validate_carriage_snapshot
 from ._freight_fatigue_medicine import consume_fatigue_medicine
 from packages.resonance_shared.freight_parameters import normalize_fatigue_medicine_limits
 from ._fatigue_observation import fatigue_window_key
-from ._player_data_persistence import load_pc_user_info
+from ._player_data_persistence import PlayerDataPersistenceError, load_pc_user_info
 from ._trade_buy_selection import (
     TradeBuySelectionError, load_product_templates, select_buy_products,
 )
@@ -1861,6 +1861,27 @@ def _has_recovery_rest_point(city_name: str, city_shop_data) -> bool:
     return True
 
 
+def _plan_freight_water_stop(plan: dict, player: dict, city_shop_data: ResonancePcCityShopDataService) -> dict:
+    """Schedule against the freight solver's chosen route and the available player data."""
+    status = player.get("status")
+    fatigue = status.get("fatigue") if isinstance(status, dict) else None
+    current = fatigue.get("current") if isinstance(fatigue, dict) else None
+    free_uses = None
+    if isinstance(player.get("recovery"), dict):
+        try:
+            free_uses, _ = _water_counts(player)
+        except ValueError:
+            pass  # An incomplete preview cache has no reliable quota.
+    return {
+        "enabled": True,
+        **select_planned_water_stop(
+            plan.get("route") or [], lambda city: _has_recovery_rest_point(city, city_shop_data),
+            current_fatigue=current if type(current) is int and current >= 0 else None, free_uses=free_uses,
+            reposition_fatigue=plan.get("reposition_expected_fatigue", 0),
+        ),
+    }
+
+
 async def _call_recovery_action(action_name: str, params: dict, *, context, engine) -> dict:
     """Call one typed recovery action through the bound framework execution handle."""
     if context is None or engine is None:
@@ -2022,7 +2043,7 @@ def _make_freight_recovery_session(*, water_enabled, bento_enabled, water_start,
                                   bento_start, bento_stop, priority, context, engine,
                                   app, ocr, vision, city_shop_data, persistent_data, market_data,
                                   medicine_enabled=False, medicine_start=600, medicine_stop=100,
-                                  medicine_limits=None):
+                                  medicine_limits=None, planned_water=None, route=None):
     async def refresh(page_state):
         current = await _refresh_recovery_fatigue(page_state=page_state, context=context, engine=engine)
         reporter = _ACTIVE_PROGRESS_REPORTER.get()
@@ -2080,8 +2101,16 @@ def _make_freight_recovery_session(*, water_enabled, bento_enabled, water_start,
         else:
             await reporter.emit(stage, state, **fields)
 
+    def replan_water(city_index, current_fatigue, include_current):
+        planned_water.update(select_planned_water_stop(
+            route, lambda city: _has_recovery_rest_point(city, city_shop_data),
+            current_fatigue=current_fatigue, free_uses=planned_water["free_uses"],
+            city_index=city_index, after_trade=True, include_current=include_current,
+        ))
+
     return FreightRecoverySession(
         water_enabled=water_enabled, bento_enabled=bento_enabled,
+        planned_water=planned_water, replan_water=replan_water if planned_water is not None else None,
         water_start=water_start, water_stop=water_stop, bento_start=bento_start, bento_stop=bento_stop,
         priority=priority, refresh_fatigue=refresh,
         water_counts=lambda: _water_counts(load_pc_user_info(persistent_data)),
@@ -3362,6 +3391,9 @@ async def _preview_trade_plan_from_start_city(
     require_rubbish_recycling: bool = False,
     negotiation_max_attempts: int = DEFAULT_NEGOTIATION_MAX_ATTEMPTS,
     carriage_pool: Optional[Dict[str, Any]] = None,
+    plan_sparkling_water: bool = False,
+    resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
+    persistent_data: PersistentDataService | None = None,
 ) -> Dict[str, Any]:
     carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
@@ -3371,6 +3403,10 @@ async def _preview_trade_plan_from_start_city(
         raise ValueError("start_city_id is required")
     if start_mismatch(request, normalized_start_city_id):
         result = plan_view(fixed_start_stop(request), request, kind="preview")
+        if plan_sparkling_water:
+            result["input_snapshot"]["plan_sparkling_water"] = True
+            result["sparkling_water_plan"] = {"mode": "route_plan", "enabled": True, "planned": False,
+                "reason": "no_route", "route_plan": _plan_freight_water_stop(result, {}, resonance_pc_city_shop_data)}
         result.update(success=False, status="stopped", preview=True, page_state="not_applicable")
         result.update(initial_city={"city_id": normalized_start_city_id, "source": "user_input"},
                       market_refreshed=False, market_source=None, market_stale_reason=None,
@@ -3437,7 +3473,22 @@ async def _preview_trade_plan_from_start_city(
             snapshot_id=market.get("snapshot_id"),
             resonance_pc_trade_planner=resonance_pc_trade_planner,
         )
-    plan = plan_view(plan, request, kind="preview")
+    water_plan = None
+    if plan_sparkling_water:
+        player = {}
+        if persistent_data is not None:
+            try:
+                player = await tracked_to_thread(load_pc_user_info, persistent_data)
+            except PlayerDataPersistenceError as exc:
+                logger.info("[FreightRecovery] preview player data unavailable: %s", exc)
+        route_plan = _plan_freight_water_stop(plan, player, resonance_pc_city_shop_data)
+        water_plan = {"mode": "route_plan", "enabled": True, "route_plan": route_plan,
+                      "source": "cached_player_data", "planned": route_plan["planned"],
+                      "reason": route_plan["reason"]}
+        plan["sparkling_water_plan"] = water_plan
+    plan = plan_view(plan, request, kind="preview", water_plan=water_plan)
+    if plan_sparkling_water:
+        plan["input_snapshot"]["plan_sparkling_water"] = True
     _log_freight_plan(plan, request, kind="preview")
     route = plan["route"]
     if passenger_settings is not None:
@@ -3490,6 +3541,8 @@ async def _preview_trade_plan_from_start_city(
 @requires_services(
     resonance_pc_market_data="resonance_pc_market_data",
     resonance_pc_trade_planner="resonance_pc_trade_planner",
+    resonance_pc_city_shop_data="resonance_pc_city_shop_data",
+    persistent_data="core/persistent_data",
     event_bus="core/event_bus",
 )
 @_with_trade_progress
@@ -3530,6 +3583,9 @@ async def resonance_pc_preview_trade_plan_flow(
     require_rubbish_recycling: bool = False,
     negotiation_max_attempts: int = 5,
     carriage_pool: Optional[Dict[str, Any]] = None,
+    plan_sparkling_water: bool = False,
+    resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
+    persistent_data: PersistentDataService | None = None,
 ) -> Dict[str, Any]:
     del event_bus, context
     market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
@@ -3565,6 +3621,8 @@ async def resonance_pc_preview_trade_plan_flow(
         reporter=_ACTIVE_PROGRESS_REPORTER.get(),
         auto_passenger=auto_passenger, passenger_options=passenger_options,
         market_options=market_options, carriage_pool=carriage_pool,
+        plan_sparkling_water=plan_sparkling_water, resonance_pc_city_shop_data=resonance_pc_city_shop_data,
+        persistent_data=persistent_data,
     )
 
 
@@ -3700,6 +3758,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     interaction: Any = None,
     carriage_pool: Optional[Dict[str, Any]] = None,
     preflight_carriage_snapshot: Mapping[str, Any] | None = None,
+    plan_sparkling_water: bool = False,
 ) -> Dict[str, Any]:
     del event_bus
     market_options = _market_request_options(market_proxy_mode, market_proxy_port, market_source_mode)
@@ -3754,9 +3813,9 @@ async def resonance_pc_auto_cycle_trade_flow(
     if use_fatigue_medicine:
         validate_recovery_thresholds(fatigue_medicine_start_threshold, fatigue_medicine_stop_threshold,
                                      resource="fatigue_medicine")
-    if (auto_sparkling_water or auto_bento) and (context is None or engine is None):
+    if (auto_sparkling_water or plan_sparkling_water or auto_bento) and (context is None or engine is None):
         raise RuntimeError("Automatic recovery requires the current execution context and engine")
-    if auto_sparkling_water:
+    if auto_sparkling_water or plan_sparkling_water:
         recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
         if persistent_data is None:
             raise RuntimeError("Automatic sparkling water requires persistent_data")
@@ -3997,6 +4056,15 @@ async def resonance_pc_auto_cycle_trade_flow(
         "stop_threshold": sparkling_water_stop_threshold,
         "visits": [],
     }
+    route_water = None
+    if plan_sparkling_water:
+        route_water = _plan_freight_water_stop(plan, recovery_snapshot, resonance_pc_city_shop_data)
+        water_plan.update(route_plan=route_water, enabled=True,
+                          mode="thresholds" if auto_sparkling_water else "route_plan",
+                          planned=auto_sparkling_water or route_water["planned"],
+                          reason="threshold_driven" if auto_sparkling_water else route_water["reason"])
+    # A later segment may visit a rest stop that the initial route did not include.
+    water_route = list(route) if route_water is not None else []
     recovery_session = (_make_freight_recovery_session(
         water_enabled=auto_sparkling_water, bento_enabled=auto_bento,
         water_start=sparkling_water_start_threshold, water_stop=sparkling_water_stop_threshold,
@@ -4006,8 +4074,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         market_data=resonance_pc_market_data,
         medicine_enabled=use_fatigue_medicine, medicine_start=fatigue_medicine_start_threshold,
         medicine_stop=fatigue_medicine_stop_threshold,
-        medicine_limits=medicine_limits,
-    ) if auto_sparkling_water or auto_bento or use_fatigue_medicine else None)
+        medicine_limits=medicine_limits, planned_water=route_water, route=water_route,
+    ) if auto_sparkling_water or plan_sparkling_water or auto_bento or use_fatigue_medicine else None)
     if recovery_session is not None and plan.get("status") == "ok" and route:
         start_fatigue = _read_start_fatigue_snapshot(recovery_snapshot, app)
         if start_fatigue is not None:
@@ -4065,6 +4133,8 @@ async def resonance_pc_auto_cycle_trade_flow(
     plan["auto_passenger"] = auto_passenger
     plan.update(market_metadata)
     plan["input_snapshot"]["allow_stale_market"] = allow_stale_market
+    if plan_sparkling_water:
+        plan["input_snapshot"]["plan_sparkling_water"] = True
     if stale:
         plan["warnings"] = [*list(plan.get("warnings") or []), market_message]
     plan.update(carriage_pool=carriage_pool, initial_formation_id=stock.current_id if stock else None,
@@ -4151,9 +4221,26 @@ async def resonance_pc_auto_cycle_trade_flow(
         ledger = SegmentLedger(request, plan)
         ledger.record_reposition(plan, reposition_execution)
 
-        async def replan(city_id, state, formations):
+        def update_water_route(state, remaining_route, sale):
+            if route_water is None or recovery_session.completed_water_cups:
+                return
+            # Recovery callbacks use absolute visit indices, even if the suffix changes.
+            water_route[:] = [*state.route, *remaining_route]
+            arrival = recovery_session.ledger.current_fatigue
+            negotiation = (sale.get("sell") or {}).get("negotiation") or {}
+            sell_cost = negotiation.get("actual_fatigue_used", 0 if not negotiation.get("requested_to_cap") else None)
+            current = arrival + sell_cost if arrival is not None and type(sell_cost) is int else None
+            route_water.update(select_planned_water_stop(
+                water_route, recovery_session.has_rest, current_fatigue=current, free_uses=route_water["free_uses"],
+                city_index=state.visit_offset, current_sale_completed=True,
+            ))
+            if not auto_sparkling_water:
+                water_plan.update(planned=route_water["planned"], reason=route_water["reason"])
+
+        async def replan(city_id, state, formations, sale):
             remaining = state.next_request(city_id)
             if remaining is None:
+                update_water_route(state, [], sale)
                 return {"status": "segment_goal_reached", "route": []}
             if passenger_session is not None:
                 allowance = max(0, passenger_session.target - passenger_session.flyers_used)
@@ -4171,6 +4258,7 @@ async def resonance_pc_auto_cycle_trade_flow(
                     resonance_pc_trade_plan_optimal_route, **remaining, segmented=True,
                     snapshot_id=refresh.get("snapshot_id"), resonance_pc_trade_planner=resonance_pc_trade_planner,
                 )
+            update_water_route(state, next_plan.get("route") or [], sale)
             if reporter is not None and next_plan.get("route"):
                 projection = plan_view(
                     state.project_replan(next_plan, reposition_route=plan.get("reposition_route")),
@@ -4178,6 +4266,9 @@ async def resonance_pc_auto_cycle_trade_flow(
                     auto_medicine=use_fatigue_medicine, investment=auto_cape_island_investment,
                     rubbish=auto_rubbish_recycling, auto_passenger=passenger_active,
                 )
+                projection["sparkling_water_plan"] = water_plan
+                if route_water is not None:
+                    projection["sparkling_water"] = {"completed_count": recovery_session.completed_water_cups}
                 decorate_visits(projection["city_visits"])
                 data = {**planning_event_data(projection), "visit_offset": state.visit_offset,
                         "completed_route": list(state.route), "committed_segment": next_plan["committed_segment"],
@@ -4254,7 +4345,7 @@ async def resonance_pc_auto_cycle_trade_flow(
         status, reason, success = "cancelled", execution.get("reason"), False
     elif execution_status == "failed" and execution.get("error"):
         status, reason, success = "failed", execution.get("reason"), False
-    elif final_sale is not None and (final_sale.get("success") is not True or page_state != "city_main"):
+    elif final_sale is not None and (final_sale.get("success") is not True or final_sale.get("page_state") != "city_main"):
         status = "cancelled" if "cancel" in str(final_sale.get("reason")) else "failed"
         reason = final_sale.get("reason") or "final_sale_not_confirmed"
         success = False
@@ -4365,6 +4456,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         result.update(recovery_summary)
         execution.update(recovery_summary)
         water_plan["visits"] = list(recovery_session.water_plans)
+        if route_water is not None and not auto_sparkling_water:
+            water_plan.update(planned=route_water["planned"], reason=route_water["reason"])
         result["resources"].update(
             actual_fatigue=recovery_summary["final_fatigue"],
             estimated_fatigue=recovery_summary["estimated_fatigue"],
@@ -4376,6 +4469,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         result.update(recovery_events=[], final_fatigue=None,
                       bento_consumption={"success": True, "triggered": False, "status": "skipped",
                                          "reason": "disabled", "final_fatigue": None})
+        if route_water is not None:
+            result["sparkling_water"].update(status="skipped", reason=route_water["reason"], completed_count=0)
     if reporter is not None:
         await reporter.emit(
             "route", status if status in {"blocked", "cancelled"} else "failed" if not success else "completed",

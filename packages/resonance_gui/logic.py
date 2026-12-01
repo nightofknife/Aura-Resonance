@@ -625,6 +625,7 @@ def reduce_workflow_freight_progress(
     if isinstance(data.get("passenger"), Mapping):
         state.summary["passenger"] = copy.deepcopy(dict(data["passenger"]))
     _record_rubbish_recycling_progress(state.summary, stage, event_state, data)
+    state.summary.update(freight_planned_water_fields(data))
     if stage == "passenger_planning":
         if event_state in {"blocked", "failed", "error", "timeout", "cancelled", "stopping", "stopped",
                            "waiting_confirmation", "awaiting_confirmation"}:
@@ -1065,6 +1066,7 @@ def reduce_trade_progress(
     if isinstance(data.get("passenger"), Mapping):
         next_state.summary["passenger"] = copy.deepcopy(dict(data["passenger"]))
     _record_rubbish_recycling_progress(next_state.summary, next_state.stage, next_state.state, data)
+    next_state.summary.update(freight_planned_water_fields(data))
     return next_state
 
 
@@ -1394,6 +1396,46 @@ def freight_rubbish_recycling_text(summary: Mapping[str, Any]) -> str:
         return f"计划回收站 · {city}"
     label = {"sold": "已回收", "empty": "站内无垃圾"}.get(status, "未完成")
     return f"垃圾回收 · {label}（{city}）"
+
+
+def freight_planned_water_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    plan = data.get("sparkling_water_plan")
+    if not isinstance(plan, Mapping) or not isinstance(plan.get("route_plan"), Mapping):
+        return {}
+    return {key: copy.deepcopy(data[key]) for key in ("sparkling_water_plan", "sparkling_water")
+            if isinstance(data.get(key), Mapping)}
+
+
+def freight_planned_water_text(summary: Mapping[str, Any]) -> str:
+    water_plan = summary.get("sparkling_water_plan")
+    plan = water_plan.get("route_plan") if isinstance(water_plan, Mapping) else None
+    if not isinstance(plan, Mapping) or not plan or plan.get("enabled") is False:
+        return ""
+    city, cups = plan.get("city_name"), plan.get("drink_count")
+    if plan.get("planned") and city and type(cups) is int and cups > 0:
+        index = plan.get("city_index")
+        station = f"第 {index + 1} 站（{city}）" if type(index) is int and index >= 0 else city
+        text = f"预计在{station}喝 {cups} 杯"
+    else:
+        text = {
+            "no_route": "没有可执行的货运路线",
+            "no_remaining_free_uses": "免费次数已用尽",
+            "no_eligible_rest_stop": "路线内没有可喝水的休息区",
+            "insufficient_fatigue": "休息站的预计疲劳均不足 51",
+            "fatigue_unavailable": "缺少疲劳读数，暂无法选站",
+            "free_uses_unavailable": "缺少剩余免费次数，暂无法选站",
+            "route_fatigue_unavailable": "缺少路段疲劳数据，暂无法选站",
+        }.get(plan.get("reason"), "本趟未安排喝水")
+    actual = summary.get("sparkling_water")
+    count = actual.get("completed_count") if isinstance(actual, Mapping) else None
+    if type(count) is int and count >= 0:
+        text += f"，实际已喝 {count} 杯"
+        cities = dict.fromkeys(visit["city_name"] for visit in (actual.get("visits") or [])
+                               if isinstance(visit, Mapping) and isinstance(visit.get("city_name"), str)
+                               and type(visit.get("completed_count")) is int and visit["completed_count"] > 0)
+        if cities and list(cities) != [city]:
+            text += f"（{'、'.join(cities)}）"
+    return text
 
 
 def market_fallback_notice(values: Mapping[str, Any]) -> str:

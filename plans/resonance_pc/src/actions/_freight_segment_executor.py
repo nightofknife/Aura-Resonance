@@ -151,7 +151,7 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                     if key in rejected:
                         stock.exclude_target(target)
                     rejected.add(key)
-                    plan = await replan(legs[0]["from_city_id"], ledger, stock)
+                    plan = await replan(legs[0]["from_city_id"], ledger, stock, trade.previous_sale)
                     continue
             if session is not None:
                 session.commit_segment([*ledger.route, *plan["route"]], segment, visit_offset=trade.offset,
@@ -196,7 +196,7 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
             page = final_sale["page_state"]
             trade.previous_sale = final_sale
             rejected.clear()
-            plan = await replan(last["to_city_id"], ledger, stock)
+            plan = await replan(last["to_city_id"], ledger, stock, final_sale)
             flow._check_trade_cancelled()
         else:
             city = ledger.route[-1]["to_city_id"] if ledger.route else None
@@ -213,6 +213,14 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                 if recovery and negotiation.get("actual_fatigue_used"):
                     recovery.invalidate_fatigue()
                 final_sale = {**final_sale, "page_state": page}
+                if (route_status == "completed" and not terminal and recovery
+                        and recovery.planned_water_due(ledger.visit_offset)):
+                    city = ledger.route[-1]["to_city"]
+                    terminal_water = await recovery.check(
+                        city_name=city, city_index=ledger.visit_offset, page_state=page,
+                        phase="after_final_sale", confirm_after_trade=True, water_only=True,
+                    )
+                    page = terminal_water["page_state"]
     except (Exception, asyncio.CancelledError) as exc:
         code = str(getattr(exc, "code", type(exc).__name__))
         status = "cancelled" if isinstance(exc, asyncio.CancelledError) or "cancel" in code.lower() else "failed"

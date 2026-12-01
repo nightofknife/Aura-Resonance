@@ -82,6 +82,10 @@ def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
     if mode not in FREIGHT_MODES:
         raise ValueError("trade_mode must be free or fixed")
     result["trade_mode"] = mode
+    if type(result.get("plan_sparkling_water", False)) is not bool:
+        raise ValueError("至少喝一次气泡水开关必须为布尔值。")
+    if not result.get("plan_sparkling_water"):
+        result.pop("plan_sparkling_water", None)
     if mode == "fixed":
         for key in ("available_city_ids", "required_end_city_ids", "target_profit",
                     "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling"):

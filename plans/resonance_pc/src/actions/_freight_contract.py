@@ -173,7 +173,8 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
     original = plan.get("city_visits") or []
     rubbish_plan = plan.get("rubbish_recycling_plan")
     rubbish_selected = False
-    threshold_recovery = bool(water_plan and water_plan.get("mode") == "thresholds")
+    session_recovery = bool(water_plan and water_plan.get("mode") in {"thresholds", "route_plan"})
+    route_water = (water_plan or {}).get("route_plan") or {}
     for index in range(len(route) + 1 if route else 0):
         incoming = route[index - 1] if index else None
         following = route[index] if index < len(route) else None
@@ -193,7 +194,7 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
                                 rubbish and city_id in {"7", "14"} and not rubbish_selected)
             phase("rubbish_recycling", eligible_rubbish)
             rubbish_selected = rubbish_selected or eligible_rubbish
-            if not threshold_recovery:
+            if not session_recovery:
                 phase("sparkling_water", bool(water_plan and water_plan.get("planned")
                                              and water_plan.get("city_index") == index))
         phase("sell" if following else "final_sale", True)
@@ -206,14 +207,18 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
             phase("books", bool(following.get("books_used")), books_reason)
             phase("buy", bool(following.get("buy_products")),
                   following.get("selection_reason") or "no_goods_planned")
-            if threshold_recovery:
-                phase("sparkling_water", bool(water_plan.get("enabled")), "disabled")
+            if session_recovery:
+                water_enabled = (water_plan.get("mode") == "thresholds" and water_plan.get("enabled"))
+                phase("sparkling_water", water_enabled or route_water.get("city_index") == index,
+                      "not_planned_here" if route_water else "disabled")
                 phase("bento", auto_bento, "disabled")
                 phase("fatigue_medicine", auto_medicine, "disabled")
             if auto_passenger:
                 phase("passenger_recruit", True)
             phase("travel", True)
-        elif not threshold_recovery:
+        elif route_water.get("fallback_city_index") == index:
+            phase("sparkling_water", route_water.get("city_index") == index, "not_planned_here")
+        elif not session_recovery:
             phase("bento", auto_bento, "disabled")
         visit.update(city_index=index, city_count=len(route) + 1, city_id=city_id,
                      city_name=city_name, role="initial" if index == 0 else

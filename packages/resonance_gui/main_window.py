@@ -588,11 +588,11 @@ class ResonanceMainWindow(QMainWindow):
 
     @staticmethod
     def _recovery_refresh_step(trade: Mapping[str, Any]) -> dict[str, Any] | None:
-        recovery_enabled = bool(trade.get("auto_sparkling_water", False) or trade.get("auto_bento", False))
-        if not recovery_enabled:
+        water_enabled = trade.get("auto_sparkling_water", False) or trade.get("plan_sparkling_water", False)
+        if not (water_enabled or trade.get("auto_bento", False)):
             return None
         profile_sections = ["fatigue"]
-        if bool(trade.get("auto_sparkling_water", False)):
+        if water_enabled:
             profile_sections.append("sparkling_water")
         if bool(trade.get("auto_bento", False)):
             profile_sections.append("bento_count")

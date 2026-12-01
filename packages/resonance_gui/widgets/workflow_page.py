@@ -81,6 +81,8 @@ from ..logic import (
     freight_passenger_attention,
     freight_rubbish_recycling_result,
     freight_rubbish_recycling_text,
+    freight_planned_water_fields,
+    freight_planned_water_text,
     market_fallback_notice,
     REWARD_COMPONENT_LABELS,
 )
@@ -1494,6 +1496,7 @@ class WorkflowPage(QWidget):
             return
         previous_sequence = self._freight_progress.sequence
         previous_recycling_status = self._freight_progress.summary.get("rubbish_recycling_status")
+        previous_water = freight_planned_water_text(self._freight_progress.summary)
         self._freight_progress = reduce_workflow_freight_progress(
             self._freight_progress,
             event,
@@ -1517,9 +1520,9 @@ class WorkflowPage(QWidget):
         if stage == "planning" and str(payload.get("state") or "").lower() == "completed":
             self._render_runtime_trade_plan()
             self.runtime_plan_button.setEnabled(True)
-        elif stage.startswith("passenger_") or (
-            previous_recycling_status != self._freight_progress.summary.get("rubbish_recycling_status")
-        ):
+        elif (stage.startswith("passenger_")
+              or previous_water != freight_planned_water_text(self._freight_progress.summary)
+              or previous_recycling_status != self._freight_progress.summary.get("rubbish_recycling_status")):
             self._render_runtime_trade_plan()
         percent = self._freight_progress.percent
         self._set_internal_progress(
@@ -1583,6 +1586,8 @@ class WorkflowPage(QWidget):
         summary.update(aggregates)
         recycling = freight_rubbish_recycling_result(result, summary)
         summary.update(recycling)
+        water = freight_planned_water_fields(result)
+        summary.update(water)
         recycling_blocked = result.get("planning_status") == RUBBISH_RECYCLING_UNREACHABLE
         if recycling_blocked:
             summary.update({key: result.get(key) for key in ("planning_status", "reason", "status", "success")})
@@ -1596,10 +1601,10 @@ class WorkflowPage(QWidget):
             warning = market_fallback_notice(vars(self._freight_progress))
             self.market_warning_label.setText(warning)
             self.market_warning_label.setVisible(bool(warning))
-        if (segmented or aggregates or recycling or recycling_blocked or has_passenger
+        if (water or segmented or aggregates or recycling or recycling_blocked or has_passenger
                 or (result.get("market_source") and self._freight_progress.route)):
             self._render_runtime_trade_plan()
-        if recycling or recycling_blocked:
+        if water or recycling or recycling_blocked:
             self.runtime_plan_button.setEnabled(True)
 
     def finish_workflow(self, *, success: bool, message: str) -> None:
@@ -1754,6 +1759,8 @@ class WorkflowPage(QWidget):
         notes = [mode, FREIGHT_NET_PROFIT_NOTE, "预计疲劳来自规划，不代表实测。"]
         if recycling := freight_rubbish_recycling_text(summary):
             notes.append(recycling)
+        if water := freight_planned_water_text(summary):
+            notes.append(f"气泡水 · {water}")
         warning = market_fallback_notice(vars(self._freight_progress))
         if warning:
             notes.append(warning)
