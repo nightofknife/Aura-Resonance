@@ -1349,8 +1349,7 @@ exports:
     public: true
     read_only: false
     timeout: null
-    description: Plan and execute one exact full-budget ResonancePc trade route from
-      city-main UI.
+    description: 按剩余行程选择下一段客货路线和编组，在段末按实际回执重算。
     parameters:
     - name: fatigue_budget
       type: Any
@@ -3518,6 +3517,23 @@ exports:
       type: Any
       required: false
       default: null
+  - name: resonance_pc.use_trailer_service_from_map
+    module: plans.resonance_pc.src.actions.trailer_service_pc_actions
+    function: resonance_pc_use_trailer_service_from_map
+    public: true
+    read_only: false
+    timeout: null
+    description: Submit one towing service from the selected destination map; never
+      drive normally or retry payment.
+    parameters:
+    - name: daily_first_n
+      type: Any
+      required: false
+      default: 1
+    - name: payment
+      type: Any
+      required: false
+      default: gold
   - name: resonance_pc.read_train_carriage_counts
     module: plans.resonance_pc.src.actions.train_carriage_counts_pc_actions
     function: read_train_carriage_counts
@@ -3550,23 +3566,6 @@ exports:
       type: Any
       required: true
       default: null
-  - name: resonance_pc.use_trailer_service_from_map
-    module: plans.resonance_pc.src.actions.trailer_service_pc_actions
-    function: resonance_pc_use_trailer_service_from_map
-    public: true
-    read_only: false
-    timeout: null
-    description: Submit one towing service from the selected destination map; never
-      drive normally or retry payment.
-    parameters:
-    - name: daily_first_n
-      type: Any
-      required: false
-      default: 1
-    - name: payment
-      type: Any
-      required: false
-      default: gold
   tasks:
   - id: admit_prisoners_pc/admit_prisoners_pc
     title: Admit Prisoners (PC)
@@ -3685,8 +3684,8 @@ exports:
   - id: auto_cycle_trade_pc/auto_cycle_trade_pc
     title: Exact Auto Trade (PC)
     source: tasks/auto_cycle_trade_pc.yaml
-    description: Plan one exact full-budget route from a frozen market snapshot and
-      execute it once.
+    description: Plan freight segments from a frozen market snapshot and replan after
+      each settled segment.
     role: user_task
     domain: 商贸运输
   - id: bento_consumption_pc/bento_consumption_pc
@@ -3936,7 +3935,8 @@ exports:
   - id: replace_train_carriage_pc/replace_train_carriage_pc
     title: 更换车厢
     source: tasks/replace_train_carriage_pc.yaml
-    description: 按指定车型和数量装卸，保存后核对全列并返回站场主界面。
+    description: 同车型先抵消重叠数量。无需装卸时直接返回，page_state 为 unchanged。有剩余装卸时从站场主界面、列车维护页或编组浏览页开始，保存后核对全列并返回站场主界面，page_state
+      为 city_main。
     role: internal
     domain: 商贸运输
   - id: rubbish_recycling_pc/rubbish_recycling_pc
@@ -3987,4 +3987,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-11-30T12:37:02Z'
+  generated_at: '2026-12-01T12:08:03Z'
