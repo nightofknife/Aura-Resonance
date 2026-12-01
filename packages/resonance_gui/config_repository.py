@@ -22,6 +22,7 @@ from .black_moon_catalog import normalize_black_moon_settings
 from .affix_catalog import normalize_affix_inputs
 from .battle_plan import default_battle_editor_inputs, normalize_battle_editor_inputs
 from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SETTINGS, normalize_passenger_settings
+from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     validate_book_limit_per_stop,
@@ -83,6 +84,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "start_city_id": "",
     "fatigue_budget": 700,
     "cargo_capacity": 750,
+    "carriage_pool": {},
     "book_budget": 0,
     "book_limit_per_stop": 0,
     "trade_mode": "free",
@@ -143,6 +145,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "start_city_id",
     "fatigue_budget",
     "cargo_capacity",
+    "carriage_pool",
     "book_budget",
     "book_limit_per_stop",
     "trade_mode",
@@ -527,6 +530,7 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     if type(merged["auto_passenger"]) is not bool:
         raise ValueError("附加客运开关必须为布尔值。")
     merged["passenger_options"] = normalize_passenger_settings(merged["passenger_options"], migrate_legacy=True)
+    merged["carriage_pool"] = normalize_carriage_pool(merged["carriage_pool"])
     merged["city_tax_rates_bps"] = validate_city_tax_rates_bps(merged["city_tax_rates_bps"])
     merged["allow_stale_market"] = validate_allow_stale_market(merged["allow_stale_market"])
     if merged["trade_mode"] not in ("free", "fixed"):

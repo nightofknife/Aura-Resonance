@@ -104,6 +104,7 @@ class ResonancePcTradePlannerService:
         "seacorner_city": "11",
         "gonglu_city": "19",
     }
+    _CURVE_CACHE_SIZE = 24
 
     def __init__(
         self,
@@ -125,6 +126,7 @@ class ResonancePcTradePlannerService:
             OrderedDict()
         )
         self._optimal_route_cache_lock = threading.RLock()
+        self._curve_cache = OrderedDict()
 
     def plan_optimal_route(
         self,
@@ -164,6 +166,12 @@ class ResonancePcTradePlannerService:
         passenger_target: Optional[int] = None,
         passenger_max_flyers: Optional[int] = None,
         passenger_min_trip_revenue: int = 0,
+        formation_candidates: Optional[List[dict]] = None,
+        current_formation_id: Optional[str] = None,
+        fixed_route_offset: int = 0,
+        remaining_target_profit_exact: Optional[str] = None,
+        continuation_fill: bool = False,
+        segmented: bool = True,
     ) -> Dict[str, Any]:
         """Return the exact best complete route for one frozen market snapshot."""
 
@@ -178,7 +186,8 @@ class ResonancePcTradePlannerService:
             raise ResonancePcTradePlannerError(code="invalid_optimal_route_input",
                 message="city_tax_rates_bps must map city IDs to integer basis points from 0 to 10000")
         if type(book_budget) is int and book_budget == 0:
-            book_policy, book_profit_threshold = "profit", DEFAULT_BOOK_PROFIT_THRESHOLD
+            if not continuation_fill:
+                book_policy, book_profit_threshold = "profit", DEFAULT_BOOK_PROFIT_THRESHOLD
             book_limit_per_stop = None
         if book_policy != "fill":
             book_waste_limit = 0
@@ -356,6 +365,8 @@ class ResonancePcTradePlannerService:
                 resolved_target = resolve_flyer_target(options) if passenger_target is None else passenger_target
                 if mode != "free" or type(resolved_target) is not int or resolved_target < 0:
                     raise ValueError("passenger planning requires free freight and a nonnegative flyer target")
+                if passenger_max_flyers is not None and passenger_inventory is None:
+                    raise ValueError("a flyer cap requires an observed passenger inventory")
                 if passenger_inventory is not None and (type(passenger_inventory) is not int or passenger_inventory < 0):
                     raise ValueError("passenger_inventory must be a nonnegative observed integer")
             except (TypeError, ValueError) as exc:
@@ -374,20 +385,45 @@ class ResonancePcTradePlannerService:
                     code="rubbish_city_config_invalid", message=str(exc), detail={"path": str(path)},
                 ) from exc
             planning_inputs["rubbish_recycling_city_ids"] = sorted(recycling_cities.keys() & set(allowed_city_ids))
-        cache_key = self._optimal_route_cache_key(
+        # Account, market and trade-policy changes invalidate cached load curves.
+        # A new current city, flyer balance or remaining fatigue does not.
+        pricing_keys = ("trade_mode", "book_limit_per_stop", "book_policy", "book_waste_limit",
+                        "book_profit_threshold", "negotiation_policy", "negotiation_max_attempts",
+                        "bargain_success_rates_bps", "bargain_step_bps", "raise_success_rates_bps",
+                        "raise_step_bps", "fixed_route_city_ids", "city_prestige", "city_tax_rates_bps",
+                        "product_unlocks")
+        economics_key = self._optimal_route_cache_key(
             snapshot=snapshot, fatigue_payload=fatigue_payload, buy_lot_payload=buy_lot_payload,
             product_unlocks_payload=product_unlocks_payload, trade_rules_payload=trade_rules_payload,
-            allowed_city_ids=allowed_city_ids, planning_inputs=planning_inputs,
+            allowed_city_ids=allowed_city_ids,
+            planning_inputs={key: planning_inputs.get(key) for key in pricing_keys},
         )
+        planning_inputs.update(segmented=segmented, fixed_route_offset=fixed_route_offset, continuation_fill=continuation_fill,
+                               remaining_target_profit_exact=remaining_target_profit_exact,
+                               current_formation_id=current_formation_id)
+        cache_key = economics_key + json.dumps(planning_inputs, sort_keys=True, default=str, ensure_ascii=False)
+        # Formation transitions can be lazy and depend on the last confirmed edit.
+        # Their economic curves are reusable, their physical reachability must stay local.
+        cache_route = formation_candidates is None
+        if formation_candidates is not None:
+            planning_inputs["formation_candidates"] = formation_candidates
         # Default scope reports excluded currencies; an explicit valid scope does not.
         cache_key += ":default_scope" if available_city_ids is None else ":explicit_scope"
         if counts and ignore_unmet_arrivals:
             cache_key += ":ignore_unmet_arrivals"
         with self._optimal_route_cache_lock:
-            cached = self._optimal_route_cache.get(cache_key)
+            cached = self._optimal_route_cache.get(cache_key) if cache_route else None
             if cached is not None:
                 self._optimal_route_cache.move_to_end(cache_key)
                 return copy.deepcopy(cached)
+
+        retained_curves = self._snapshot_formation_curves(economics_key, formation_candidates)
+
+        def cached_curves(capacity, build):
+            key = (economics_key, capacity)
+            if capacity in retained_curves:
+                return self._cached_curves(key, lambda: retained_curves[capacity])
+            return self._cached_curves(key, build)
 
         solver = ResonancePcExactTradeSolver(
             snapshot=snapshot,
@@ -396,6 +432,7 @@ class ResonancePcTradePlannerService:
             trade_rules=trade_rules_payload,
             allowed_city_ids=allowed_city_ids,
             unlockable_product_ids=product_unlocks_payload["product_ids"],
+            curve_cache=cached_curves,
         )
         try:
             result = solver.solve(**planning_inputs)
@@ -424,6 +461,8 @@ class ResonancePcTradePlannerService:
         if available_city_ids is None and unsupported_currency_ids:
             result["pricing_excluded_city_ids"] = sorted(unsupported_currency_ids)
             result.setdefault("warnings", []).append("默认规划已排除尚不支持统一计价的异币城市。")
+        if not cache_route:
+            return result
         with self._optimal_route_cache_lock:
             self._optimal_route_cache[cache_key] = copy.deepcopy(result)
             self._optimal_route_cache.move_to_end(cache_key)
@@ -433,6 +472,64 @@ class ResonancePcTradePlannerService:
             ):
                 self._optimal_route_cache.popitem(last=False)
         return result
+
+    def _snapshot_formation_curves(
+        self, economics_key: str, formation_candidates: Optional[List[dict]],
+    ) -> Dict[int, Any]:
+        if (
+            type(formation_candidates) is not list
+            or len(formation_candidates) <= self._CURVE_CACHE_SIZE
+        ):
+            return {}
+
+        # The solver validates formations. Stop counting once the catalog
+        # has enough distinct cargo capacities to overflow the cache.
+        candidate_capacities = (
+            candidate.get("cargo_capacity")
+            for candidate in formation_candidates
+            if type(candidate) is dict
+        )
+        capacities = set()
+        for capacity in candidate_capacities:
+            if type(capacity) is int:
+                capacities.add(capacity)
+                if len(capacities) > self._CURVE_CACHE_SIZE:
+                    break
+        else:
+            return {}
+
+        # Retain references before this request can evict an existing family.
+        with self._optimal_route_cache_lock:
+            snapshot = {
+                capacity: curves
+                for (cached_economics_key, capacity), curves in self._curve_cache.items()
+                if cached_economics_key == economics_key
+            }
+        if not snapshot:
+            return snapshot
+
+        # Keep requested capacities from both the scanned prefix and the rest.
+        capacities.intersection_update(snapshot)
+        capacities.update(
+            capacity for capacity in candidate_capacities
+            if type(capacity) is int and capacity in snapshot
+        )
+        return {capacity: snapshot[capacity] for capacity in capacities}
+
+    def _cached_curves(self, key, build):
+        with self._optimal_route_cache_lock:
+            if key in self._curve_cache:
+                self._curve_cache.move_to_end(key)
+                return self._curve_cache[key]
+        # Expensive candidate preparation stays outside the lock. Curves and
+        # their exact load memo entries are deterministic for the same key.
+        curves = build()
+        with self._optimal_route_cache_lock:
+            self._curve_cache[key] = curves
+            self._curve_cache.move_to_end(key)
+            while len(self._curve_cache) > self._CURVE_CACHE_SIZE:
+                self._curve_cache.popitem(last=False)
+        return curves
 
     @staticmethod
     def _arrival_failure_message(arrivals: dict, budget: int) -> str:

@@ -1,0 +1,47 @@
+replace_train_carriage_pc:
+  meta:
+    role: internal
+    domain: 商贸运输
+    title: 更换车厢
+    description: 同车型先抵消重叠数量。无需装卸时直接返回，page_state 为 unchanged。有剩余装卸时从站场主界面、列车维护页或编组浏览页开始，保存后核对全列并返回站场主界面，page_state 为 city_main。
+    entry_point: false
+    inputs:
+      - name: unload_type
+        type: string
+        required: true
+        description: 要卸下的车厢在游戏中的完整名称，如重型货厢。
+      - name: unload_count
+        type: number
+        strict_integer: true
+        required: true
+        min: 0
+        description: 要卸下的车厢数量，填 0 跳过卸下。
+      - name: install_type
+        type: string
+        required: true
+        description: 要装上的车厢在游戏中的完整名称，如标准客厢。
+      - name: install_count
+        type: number
+        strict_integer: true
+        required: true
+        min: 0
+        description: 要装上的车厢数量，填 0 跳过装上。
+  steps:
+    replace:
+      action: resonance_pc.replace_train_carriage
+      params:
+        unload_type: "{{ inputs.unload_type }}"
+        unload_count: "{{ inputs.unload_count }}"
+        install_type: "{{ inputs.install_type }}"
+        install_count: "{{ inputs.install_count }}"
+  returns:
+    success: "{{ nodes.replace.output.success }}"
+    changed: "{{ nodes.replace.output.changed }}"
+    unload_type: "{{ nodes.replace.output.unload_type }}"
+    unloaded_count: "{{ nodes.replace.output.unloaded_count }}"
+    install_type: "{{ nodes.replace.output.install_type }}"
+    installed_count: "{{ nodes.replace.output.installed_count }}"
+    page_state: "{{ nodes.replace.output.page_state }}"
+    completion_banner_seen: "{{ nodes.replace.output.completion_banner_seen }}"
+    train_capacity: "{{ nodes.replace.output.train_capacity }}"
+    garage_free_slots: "{{ nodes.replace.output.garage_free_slots }}"

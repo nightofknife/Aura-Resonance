@@ -8,7 +8,14 @@ from math import gcd, lcm
 from typing import Any, Optional, Tuple
 
 from .resonance_pc_trade_solver_common import check_solver_cancelled
-from .resonance_pc_trade_settlement import Settlement, TradeCandidate, linear_profit, optimal_load
+from .resonance_pc_trade_settlement import (
+    Settlement,
+    TradeCandidate,
+    certified_expected_profit,
+    linear_profit,
+    optimal_load,
+    prepare_load_candidates,
+)
 
 
 @dataclass(frozen=True)
@@ -44,7 +51,13 @@ class TradeEdgeOption:
 
     @property
     def expected_fatigue_cost(self) -> Fraction:
-        return Fraction(self.travel_fatigue) + self.expected_negotiation_fatigue
+        travel = self.travel_fatigue
+        if type(travel) is not int:
+            return Fraction(travel) + self.expected_negotiation_fatigue
+        negotiation = self.expected_negotiation_fatigue
+        if type(negotiation) is Fraction:
+            return travel + negotiation if negotiation else Fraction(travel)
+        return Fraction(travel) + negotiation
 
     @property
     def stable_signature(self) -> Tuple[Any, ...]:
@@ -68,15 +81,15 @@ class EdgeBookCurve:
     def create(cls, *, baseline: TradeEdgeOption, candidates: tuple,
                capacity: int, policy: str, threshold: Fraction, waste_limit: int = 0,
                book_limit_per_stop: Optional[int] = None) -> "EdgeBookCurve":
-        positive = tuple(row for row in candidates if row.unit_profit > 0)
-        # Fractional expected profit can be positive solely from batch-tax
-        # rounding. In profit mode retain uncertain marginal goods within
-        # the two rounded taxes' combined gain of strictly less than one.
-        can_gain_from_rounding = policy == "profit" and any(
-            row.outcomes and row.unit_profit > -1 for row in candidates)
-        if not positive and not can_gain_from_rounding:
-            return cls(baseline, (), capacity, policy, threshold, 0, 0,
-                       "no_suitable_products")
+        candidates = prepare_load_candidates(candidates)
+        positive = candidates.positive()
+        if not positive:
+            # Fractional expected profit can be positive solely from batch-tax
+            # rounding. Retain uncertain profit-mode goods within the two taxes'
+            # combined rounding gain of strictly less than one.
+            if policy != "profit" or not any(row.outcomes and row.unit_profit > -1 for row in candidates):
+                return cls(baseline, (), capacity, policy, threshold, 0, 0,
+                           "no_suitable_products")
         if policy == "fill":
             candidates = positive
             buys, settlement = optimal_load(candidates, capacity, 0, fill=True)
@@ -85,7 +98,7 @@ class EdgeBookCurve:
                                loaded_quantity=sum(row[2] for row in buys),
                                buy_product_ids=tuple(row[0] for row in buys),
                                buy_product_names=tuple(row[1] for row in buys))
-            limiting_lot = sum(row.lot for row in positive)
+            limiting_lot = positive.total_lot
         else:
             # A lower-slope item can win a rounding tie even after the top item
             # fills cargo. Saturate when EVERY economically distinct supply is
@@ -119,6 +132,14 @@ class EdgeBookCurve:
         return replace(curve, legal_limit=limit, limit_reason=reason)
 
     def profit_at(self, books: int) -> Fraction:
+        load = self._loads.get(books)
+        if load is not None:
+            return load[1].net_profit
+        if self.candidates and self.candidates[0].outcomes:
+            profit = certified_expected_profit(self.candidates, self.capacity, books,
+                                               fill=self.policy == "fill")
+            if profit is not None:
+                return profit
         return self._load(books)[1].net_profit
 
     def _load(self, books):
@@ -138,20 +159,43 @@ class EdgeBookCurve:
         """
         if not saturation:
             return 0
-        tax_free = all(not row.buy_tax_bps and not row.sell_tax_bps for row in self.candidates)
-        # When a scenario has a negative spread the linear relaxation can
-        # overestimate its profit by the entire hypothetical sell-tax rebate.
-        # In that case its marginal is not a lower bound on the true marginal.
-        has_loss_scenario = any(row.sell_tax_bps and any(sell < buy for _, buy, sell in row.outcomes)
-                                for row in self.candidates)
+        check_solver_cancelled()
+        candidates = prepare_load_candidates(self.candidates)
+        tax_free, has_loss_scenario = candidates.book_tax_flags
+        # A taxed loss scenario can invalidate the linear marginal bounds.
+        stock = candidates.linear_stock if not has_loss_scenario and self.capacity >= 0 else None
+        denominator, ranked = stock if stock is not None else (1, None)
+        threshold_numerator = self.threshold.numerator * denominator
+        threshold_denominator = self.threshold.denominator
+        slack = 0 if tax_free else 2 * denominator
+        first_delta = None
+        if ranked is not None and not tax_free and saturation > 0:
+            baseline_score = ranked.upper_score(0, self.capacity, 0, 1)
+            first_delta = ranked.upper_score(0, self.capacity, 0, 2) - baseline_score
+            upper = first_delta + slack
+            if upper <= 0 or upper * threshold_denominator <= threshold_numerator:
+                baseline_load = self._loads.get(0)
+                if baseline_load is not None and 1 not in self._loads:
+                    profit = baseline_load[1].net_profit
+                    # If P(0) >= U(0) - 1 and P(1) < U(1) + 1, the
+                    # actual marginal is strictly below this upper bound.
+                    if (profit.numerator * denominator >= (baseline_score - denominator) * profit.denominator
+                            and candidates.linear_bounds_settlement):
+                        return 0
         low, high, safe = 1, saturation, 0
         while not has_loss_scenario and low <= high:
             check_solver_cancelled()
             middle = (low + high) // 2
-            delta = linear_profit(self.candidates, self.capacity, middle) - linear_profit(
-                self.candidates, self.capacity, middle - 1)
-            lower = delta if tax_free else delta - 2
-            if lower > 0 and lower >= self.threshold:
+            if middle == 1 and first_delta is not None:
+                delta = first_delta
+            elif ranked is not None:
+                delta = (ranked.upper_score(0, self.capacity, 0, middle + 1)
+                         - ranked.upper_score(0, self.capacity, 0, middle))
+            else:
+                delta = linear_profit(candidates, self.capacity, middle) - linear_profit(
+                    candidates, self.capacity, middle - 1)
+            lower = delta - slack
+            if lower > 0 and lower * threshold_denominator >= threshold_numerator:
                 safe, low = middle, middle + 1
             else:
                 high = middle - 1
@@ -238,23 +282,49 @@ class EdgeBookCurve:
         if not 0 <= books <= self.legal_limit:
             raise ValueError("book count is outside the legal curve prefix")
         buys, settlement = self._load(books)
-        free = self.capacity - sum(row[2] for row in buys)
+        buys = tuple(buys)
+        product_ids, product_names, loaded_quantity = (), (), 0
+        if buys:
+            product_ids, product_names, quantities, _ = zip(*buys)
+            loaded_quantity = sum(quantities)
         reason = self.limit_reason
         if books < self.legal_limit:
             reason = "target_objective" if target else "global_book_allocation"
             if budget is not None and books == budget:
                 reason = "total_book_budget"
-        profit = Fraction(self.profit_at(books))
-        return replace(self.baseline, books_used=books, expected_profit=profit,
-                       buy_product_ids=tuple(row[0] for row in buys),
-                       buy_product_names=tuple(row[1] for row in buys), buys=tuple(buys),
-                       book_incremental_profit=profit - self.baseline.expected_profit,
-                       cargo_capacity=self.capacity, loaded_quantity=self.capacity - free,
-                       book_waste_quantity=(max(sum(row.lot for row in self.candidates if row.unit_profit > 0) * (books + 1)
-                                                - self.capacity, 0) if books else 0),
-                       book_stop_reason=reason, legal_book_limit=self.legal_limit,
-                       next_book_marginal_profit=Fraction(self.profit_at(books + 1) - profit),
-                       settlement=settlement)
+        waste = 0
+        if books:
+            positive_lot = sum(row.lot for row in self.candidates if row.unit_profit > 0)
+            waste = max(positive_lot * (books + 1) - self.capacity, 0)
+        baseline = self.baseline
+        profit = Fraction(settlement.net_profit)
+        changes = dict(
+            books_used=books,
+            expected_profit=profit,
+            buy_product_ids=product_ids,
+            buy_product_names=product_names,
+            buys=buys,
+            book_incremental_profit=profit - baseline.expected_profit,
+            cargo_capacity=self.capacity,
+            loaded_quantity=loaded_quantity,
+            book_waste_quantity=waste,
+            book_stop_reason=reason,
+            legal_book_limit=self.legal_limit,
+            next_book_marginal_profit=Fraction(self.profit_at(books + 1) - profit),
+            settlement=settlement,
+        )
+        if type(baseline) is not TradeEdgeOption:
+            return replace(baseline, **changes)
+        return TradeEdgeOption(
+            from_city_id=baseline.from_city_id,
+            to_city_id=baseline.to_city_id,
+            bargain_to_cap=baseline.bargain_to_cap,
+            raise_to_cap=baseline.raise_to_cap,
+            travel_fatigue=baseline.travel_fatigue,
+            expected_bargain_fatigue=baseline.expected_bargain_fatigue,
+            expected_raise_fatigue=baseline.expected_raise_fatigue,
+            **changes,
+        )
 
 
 __all__ = ["TradeEdgeOption", "EdgeBookCurve"]

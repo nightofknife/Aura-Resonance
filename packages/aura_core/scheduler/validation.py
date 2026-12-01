@@ -6,6 +6,7 @@
 
 import re
 import json
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, List, Union
 from packages.aura_core.types import TaskRefResolver
 
@@ -312,9 +313,9 @@ class InputValidator:
                 return False, None, f"Input '{path}' must be an object."
             properties = s.get("properties") or {}
             extra = set(value.keys()) - set(properties.keys())
-            if extra:
+            if extra and s.get("additionalProperties") is not True:
                 return False, None, f"Input '{path}' has unexpected fields: {', '.join(sorted(extra))}."
-            validated = {}
+            validated = {key: deepcopy(value[key]) for key in value if key in extra}
             for key, subschema in properties.items():
                 ok, v, err = self.validate_input_value(subschema, value.get(key, _MISSING), f"{path}.{key}")
                 if not ok:

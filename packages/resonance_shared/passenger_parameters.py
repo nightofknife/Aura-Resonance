@@ -97,7 +97,7 @@ def normalize_passenger_options(options: Any, *, enabled: bool = True) -> dict[s
         if enabled:
             raise ValueError("passenger seat_capacity is required when auto_passenger is enabled")
     else:
-        _integer(capacity, "seat_capacity", 1)
+        _integer(capacity, "seat_capacity", 0)
     _integer(result["flyer_target"], "flyer_target", 0)
     result["recruitment_city_ids"] = _recruitment_cities(result["recruitment_city_ids"])
     _integer(result["transport_level"], "transport_level", 1, 100)

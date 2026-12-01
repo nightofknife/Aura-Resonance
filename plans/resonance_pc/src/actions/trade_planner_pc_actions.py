@@ -63,14 +63,28 @@ def resonance_pc_trade_plan_optimal_route(
     passenger_target: Optional[int] = None,
     passenger_max_flyers: Optional[int] = None,
     passenger_min_trip_revenue: int = 0,
+    formation_candidates: Optional[List[Dict[str, Any]]] = None,
+    current_formation_id: Optional[str] = None,
+    fixed_route_offset: int = 0,
+    remaining_target_profit_exact: Optional[str] = None,
+    continuation_fill: bool = False,
+    segmented: bool = True,
 ) -> Dict[str, Any]:
     request = normalize_planning_inputs(locals())
+    if continuation_fill and book_budget == 0:
+        request.update(book_policy="fill", book_waste_limit=book_waste_limit, book_profit_threshold=0)
     if passenger_options is not None:
         request.update(passenger_options=passenger_options, passenger_inventory=passenger_inventory,
                        passenger_target=passenger_target, passenger_max_flyers=passenger_max_flyers,
                        passenger_min_trip_revenue=passenger_min_trip_revenue)
     return _require_service(resonance_pc_trade_planner).plan_optimal_route(
         **request,
+        formation_candidates=formation_candidates,
+        current_formation_id=current_formation_id,
+        fixed_route_offset=fixed_route_offset,
+        remaining_target_profit_exact=remaining_target_profit_exact,
+        continuation_fill=continuation_fill,
+        segmented=segmented,
         negotiation_budget=None,
         current_city_key=current_city_key,
         current_city_id=current_city_id,

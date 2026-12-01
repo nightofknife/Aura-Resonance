@@ -13,6 +13,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 from packages.resonance_shared.freight_parameters import effective_freight_inputs
+from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.market_proxy import normalize_market_proxy, validate_market_source
 from packages.resonance_shared.passenger_parameters import normalize_passenger_settings
 
@@ -404,14 +405,21 @@ def _update_progress_display(state: Any, payload: Mapping[str, Any], data: Mappi
         state.operation_started_at = None
 
 
-def _archive_progress_route(state: Any) -> None:
+def _archive_progress_route(state: Any, *, completed_through: int | None = None) -> None:
     if not state.route and not getattr(state, "cities", []):
         return
-    snapshot = {"route_revision": state.route_revision, "route": copy.deepcopy(state.route),
+    start = _int_or(state.summary.get("visit_offset"), 0) if completed_through is not None else 0
+    if completed_through is not None and completed_through <= start:
+        return
+    snapshot = {"route_revision": state.route_revision, "route": copy.deepcopy(state.route[start:completed_through]),
                 "timestamp": state.timestamp, "state": state.state}
+    if completed_through is not None:
+        snapshot["completed_segment"] = True
     if hasattr(state, "cities"):
-        snapshot["cities"] = copy.deepcopy(state.cities)
-        snapshot["summary"] = copy.deepcopy(state.summary)
+        end = completed_through + 1 if completed_through is not None else None
+        snapshot["cities"] = copy.deepcopy(state.cities[start:end])
+        if completed_through is None:
+            snapshot["summary"] = copy.deepcopy(state.summary)
     state.route_history.append(snapshot)
 
 
@@ -598,9 +606,14 @@ def reduce_workflow_freight_progress(
     incoming_revision = data.get("route_revision", state.route_revision)
     new_route = [dict(item) for item in data.get("route", []) if isinstance(item, Mapping)] if isinstance(data.get("route"), list) else []
     replace_route = (stage == "planning" and event_state == "completed"
-                     and (incoming_revision != state.route_revision or new_route != state.route or not state.cities))
+                     and (incoming_revision != state.route_revision or new_route != state.route or not state.cities
+                          or ("visit_offset" in data and data["visit_offset"] != state.summary.get("visit_offset"))
+                          or ("committed_segment" in data and data["committed_segment"] != state.summary.get("committed_segment"))))
     if replace_route:
-        _archive_progress_route(state)
+        completed_through = data.get("visit_offset")
+        _archive_progress_route(state, completed_through=completed_through
+                                if type(completed_through) is int and isinstance(data.get("committed_segment"), Mapping)
+                                else None)
     _update_progress_display(state, payload, data)
     state.route_revision = incoming_revision
     _reduce_market_metadata(state, data, stage, event_state)
@@ -667,6 +680,7 @@ def reduce_workflow_freight_progress(
         if stage == "market" and data.get("source"):
             state.market_source = str(data["source"])
         if stage == "planning" and event_state == "completed" and replace_route:
+            previous_cities = state.cities
             state.route = new_route
             state.active_city_index = None
             state.active_phase = ""
@@ -678,7 +692,12 @@ def reduce_workflow_freight_progress(
                     state.backend_completed_units, state.backend_total_units = completed, total
             if isinstance(data.get("summary"), Mapping):
                 state.summary.update(copy.deepcopy(dict(data["summary"])))
+            state.summary.update({key: copy.deepcopy(data[key]) for key in SEGMENT_PLAN_KEYS if key in data})
             visits = data.get("city_visits", state.summary.get("city_visits"))
+            if isinstance(state.summary.get("committed_segment"), Mapping) and (
+                not isinstance(visits, list) or len(visits) != len(new_route) + 1
+            ):
+                visits = None
             state.explicit_phase_plan = isinstance(visits, list)
             if state.explicit_phase_plan:
                 state.cities = _freight_city_stages_from_visits(visits)
@@ -686,6 +705,16 @@ def reduce_workflow_freight_progress(
                 state.cities = _build_freight_city_stages(new_route, state.investment_enabled,
                                                        state.rubbish_recycling_enabled, state.bento_enabled,
                                                        goods_investment_enabled=state.goods_investment_enabled)
+            offset = _int_or(data.get("visit_offset"), 0)
+            if offset > 0:
+                for previous, city in zip(previous_cities[:offset + 1], state.cities):
+                    if previous.index != city.index or previous.name != city.name:
+                        break
+                    if city.index < offset:
+                        city.phases = previous.phases
+                    else:
+                        confirmed = {phase.key: phase for phase in previous.phases if phase.state == "completed"}
+                        city.phases = [confirmed.get(phase.key, phase) for phase in city.phases]
             reposition = data.get("reposition", state.summary.get("reposition"))
             if isinstance(reposition, Mapping):
                 state.reposition = copy.deepcopy(dict(reposition))
@@ -1032,6 +1061,7 @@ def reduce_trade_progress(
         next_state.route = [dict(item) for item in data["route"] if isinstance(item, Mapping)]
     if isinstance(data.get("summary"), Mapping):
         next_state.summary = dict(data["summary"])
+    next_state.summary.update({key: copy.deepcopy(data[key]) for key in SEGMENT_PLAN_KEYS if key in data})
     if isinstance(data.get("passenger"), Mapping):
         next_state.summary["passenger"] = copy.deepcopy(dict(data["passenger"]))
     _record_rubbish_recycling_progress(next_state.summary, next_state.stage, next_state.state, data)
@@ -1226,6 +1256,31 @@ def extract_trade_route(payload: Mapping[str, Any] | None) -> list[dict[str, Any
     return [dict(item) for item in (result.get("route") or []) if isinstance(item, Mapping)]
 
 
+SEGMENT_PLAN_KEYS = ("committed_segment", "provisional_route", "visit_offset")
+
+
+def freight_leg_scope(index: int, summary: Mapping[str, Any]) -> str:
+    """Describe an occurrence within the latest rolling route revision."""
+    offset = _int_or(summary.get("visit_offset"), 0)
+    if index < offset:
+        return "已完成"
+    segment = summary.get("committed_segment")
+    if not isinstance(segment, Mapping):
+        return ""
+    if index < offset + _int_or(segment.get("leg_count"), 0):
+        return "首段试算" if summary.get("preview") or summary.get("request_kind") == "preview" else "本段"
+    return "后续预览"
+
+
+def freight_formation_text(summary: Mapping[str, Any]) -> str:
+    segment = summary.get("committed_segment")
+    mounted = segment.get("mounted") if isinstance(segment, Mapping) else None
+    if not isinstance(mounted, Mapping):
+        return ""
+    cars = "、".join(f"{name} × {count}" for name, count in mounted.items() if count)
+    return f"本段编组 · {cars}" if cars else ""
+
+
 def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     result = extract_final_result(payload)
     route = extract_trade_route(result)
@@ -1280,6 +1335,7 @@ def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
         "market_fallback_blocked": bool(result.get("market_fallback_blocked")),
         "market_fetched_at": str(result.get("market_fetched_at") or ""),
         **{key: copy.deepcopy(result.get(key)) for key in (
+            *SEGMENT_PLAN_KEYS,
             "trade_mode", "request_kind", "input_snapshot", "planning_status", "success", "error", "passenger",
             "expected_passenger_revenue", "expected_combined_profit", "expected_combined_profit_exact",
             "book_budget", "book_limit_per_stop", "book_policy", "negotiation_policy", "expected_profit_exact",
@@ -1292,6 +1348,15 @@ def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
             "partial_circuit_city_path_ids", "termination_route_position", "termination_city_id", "stop_reason",
             "execution", "final_sale", "blocked_leg", "sparkling_water_plan", "sparkling_water", "bento_consumption",
         )},
+        **{key: copy.deepcopy(result[key]) for key in (
+            "city_path_ids", "city_path", "selected_end_city_id", "selected_end_city_name", "visit_offset",
+            "negotiation_budget", "full_negotiation_used",
+            "expected_profit_estimate_status", "expected_profit_estimate_assumption", "unpriced_freight_sale_count",
+            "expected_passenger_revenue_exact", "target_gap_exact",
+            "total_expected_fatigue", "total_expected_fatigue_exact",
+            "consumed_fatigue_budget", "consumed_fatigue_budget_exact",
+            "remaining_fatigue_budget", "remaining_fatigue_budget_exact",
+        ) if key in result},
     }
 
 
@@ -1400,6 +1465,10 @@ def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, A
     """Project UI state onto the two-mode freight task contract."""
     normalized = copy.deepcopy(dict(inputs or {}))
     normalized.pop("prison_product_goods", None)
+    # A legacy input must still go through the fresh-run preflight.
+    normalized.pop("freight_resume_run_id", None)
+    if "carriage_pool" in normalized:
+        normalized["carriage_pool"] = normalize_carriage_pool(normalized["carriage_pool"])
     if "auto_passenger" in normalized or "passenger_options" in normalized:
         enabled = normalized.get("auto_passenger", False)
         if type(enabled) is not bool:
