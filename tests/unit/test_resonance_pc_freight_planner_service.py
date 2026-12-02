@@ -7,7 +7,7 @@ import inspect
 import pytest
 
 from plans.resonance_pc.src.services import resonance_pc_trade_planner_service as module
-from tests.unit.test_resonance_pc_freight_mode_solver import solver, product
+from tests.unit.test_resonance_pc_freight_mode_solver import solve, solver, product
 
 
 @pytest.fixture
@@ -52,6 +52,32 @@ def test_public_contract_removes_auto_book_and_repeat_count():
     assert signature["reposition_to_route"].default is False
     assert signature["book_profit_threshold"].default == 500000
     assert not {"auto_book", "all_plan", "fixed_route_repeat_count"} & signature.keys()
+
+
+@pytest.mark.parametrize(("points", "level"), [
+    (0, 0), (499, 0), (500, 1), (2499, 4), (2500, 5), (3500, 6), (7500, 10),
+    (9000, 11), (15000, 15), (17000, 16), (24999, 19), (25000, 20), (80439, 20),
+])
+def test_observed_prestige_uses_inclusive_cumulative_client_thresholds(points, level):
+    api = module.ResonancePcTradePlannerService(object())
+    configured = {"default": 8, "overrides": {"3": 20, "6": 19, "10": 12}}
+    result = api.resolve_city_prestige_from_points(configured, {"七号自由港": points})
+    assert result == {"default": 8, "overrides": {"3": level, "6": level, "10": 12}}
+    assert configured["overrides"] == {"3": 20, "6": 19, "10": 12}
+
+
+def test_freight_solver_uses_observed_zero_level_for_tax_and_buy_quantity():
+    api = module.ResonancePcTradePlannerService(object())
+    model = solver(cities=("10", "11"), costs={"10": {"11": 1}, "11": {}},
+                   products={"p": product("p", {"10": 100}, {"11": 200})},
+                   lots={"10": {"p": 2}})
+    model.rules = api._load_trade_rules_payload()
+    observed = api.resolve_city_prestige_from_points({"default": 20}, {"阿妮塔发射中心": 85})
+
+    result = solve(model, start_city_id="10", cargo_capacity=20, city_prestige=observed)
+    assert result["request"]["city_prestige"]["10"] == 0
+    assert result["route"][0]["loaded_quantity"] == 2
+    assert result["route"][0]["settlement"]["buy_tax"] == 20
 
 
 def test_finite_and_infinite_cache_keys_are_distinct_and_results_are_deep_copied(service):

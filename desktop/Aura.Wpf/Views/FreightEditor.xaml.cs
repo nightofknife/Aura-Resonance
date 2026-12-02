@@ -25,6 +25,8 @@ public partial class FreightEditor : UserControl
     private readonly Dictionary<string, FieldBinding> bindings = new();
     private readonly Dictionary<string, Grid> rows = new();
     private readonly Dictionary<string, CheckBox> switches = new();
+    private readonly Dictionary<string, CheckBox> startupRefreshChecks = new();
+    private readonly HashSet<string> startupRefresh = new();
     private readonly Dictionary<string, ComboBox> combos = new();
     private readonly Dictionary<string, CheckBox> islandChecks = new();
     private readonly Dictionary<string, TextBox> entries = new();
@@ -69,6 +71,16 @@ public partial class FreightEditor : UserControl
     private readonly DispatcherTimer marketTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly System.Threading.SemaphoreSlim saveGate = new(1, 1);
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+
+    private static readonly Choice[] StartupProfileFields =
+    [
+        new("cargo", "货舱容量"), new("fatigue", "疲劳"),
+        new("trade_level", "贸易等级"), new("passenger_level", "客运等级"), new("manufacturing_level", "制造等级"),
+        new("city_reputation", "城市声望"), new("environmental_reputation", "环保声望"),
+        new("sparkling_water", "气泡水剩余次数"), new("bento_count", "便当总数")
+    ];
+    private static readonly Choice[] StartupFields =
+        [.. StartupProfileFields, new("carriages", "已挂车厢"), new("passenger", "客运信息")];
 
     private static readonly string[] MarketKeys =
     [
@@ -116,7 +128,11 @@ public partial class FreightEditor : UserControl
         var extras = ParameterSection(preview ? "附加客运" : "附加任务");
         if (!preview) BuildJourney(extras);
         BuildPassenger(extras);
-        if (!preview) BuildRecovery(ParameterSection("疲劳恢复"));
+        if (!preview)
+        {
+            BuildRecovery(ParameterSection("疲劳恢复"));
+            BuildStartupRefresh(ParameterSection("开局识别"));
+        }
         marketTimer.Tick += async (_, _) =>
         {
             marketTimer.Stop();
@@ -193,6 +209,8 @@ public partial class FreightEditor : UserControl
             var proxy = Config(session, "market_proxy");
             await Task.WhenAll(config, proxy);
             draft = Clone(await config);
+            startupRefresh.Clear();
+            startupRefresh.UnionWith(Keys(draft["startup_refresh"]));
             market = Clone(await proxy);
             passenger = Object(draft["passenger_options"]);
             medicines = Object(draft["fatigue_medicine_limits"]);
@@ -355,6 +373,7 @@ public partial class FreightEditor : UserControl
         if (Int(values["target_profit"]) == 0) values["target_profit"] = null;
         if (!preview)
         {
+            values["startup_refresh"] = StartupSelection();
             var currentMedicines = Clone(medicines);
             foreach (var (key, binding) in bindings.Where(x => x.Key.StartsWith("medicine.")))
                 currentMedicines[key[9..]] = binding.Collect();
@@ -485,7 +504,9 @@ public partial class FreightEditor : UserControl
         panel.Children.Add(Label("货运预算", true));
         Number(panel, "fatigue_budget", "疲劳预算", 0, 100000, 700);
         Number(panel, "cargo_capacity", "货舱容量", 1, 100000, 750);
-        entries["cargo_capacity"].ToolTip = "填写开局编组的完整货舱容量。运行时按实际换厢结果调整。";
+        entries["cargo_capacity"].ToolTip = preview
+            ? "试算采用填写的货舱容量。"
+            : "货运采用填写的容量。勾选开局识别的「货舱容量」后，每趟使用现场读取的上限。";
         Row(panel, "可调度车厢", PopupButton("设置车厢", EditCarriagePool));
         panel.Children.Add(carriageHint);
         Toggle(panel, "plan_sparkling_water", "至少喝一次气泡水");
@@ -668,6 +689,66 @@ public partial class FreightEditor : UserControl
         Number(passengerPanel, "passenger.furniture_bonus_bps", "家具收益加成（%）", 0, 10000, 0, 2, 100);
     }
 
+    private JsonArray StartupSelection() =>
+        Array(StartupFields.Select(field => field.Key).Where(startupRefresh.Contains));
+
+    private void BuildStartupRefresh(StackPanel panel)
+    {
+        panel.Children.Add(Label("每次正式货运都会读取已勾选的项目。当前功能必需的项目会自动勾选并锁定。"));
+        foreach (var title in new[] { "当前城市", "市场行情" })
+        {
+            var check = Check(title);
+            check.IsChecked = true;
+            check.IsEnabled = false;
+            check.ToolTip = "货运规划所需。";
+            panel.Children.Add(check);
+        }
+        foreach (var field in StartupFields)
+        {
+            var check = Check(field.Label);
+            startupRefreshChecks.Add(field.Key, check);
+            panel.Children.Add(check);
+            check.Click += async (_, _) =>
+            {
+                if (!ready) return;
+                if (check.IsChecked == true) startupRefresh.Add(field.Key);
+                else startupRefresh.Remove(field.Key);
+                try { await CommitPatch(new JsonObject { ["startup_refresh"] = StartupSelection() }); }
+                catch (Exception ex) { Error(this, "开局识别设置未保存", ex); }
+            };
+        }
+    }
+
+    private void SyncStartupRefresh(bool fixedMode, bool hasCarriagePool)
+    {
+        if (preview) return;
+        bool water = Checked("auto_sparkling_water") || Checked("plan_sparkling_water");
+        bool bento = Checked("auto_bento");
+        bool passengerEnabled = !fixedMode && Checked("auto_passenger");
+        bool skipsRecruitment = (int.TryParse(entries["passenger.max_flyers"].Text, out var flyers) && flyers == 0) ||
+            passenger["recruitment_city_ids"] is JsonArray { Count: 0 };
+        var required = new Dictionary<string, bool>
+        {
+            ["fatigue"] = water || bento || Checked("use_fatigue_medicine"),
+            ["sparkling_water"] = water,
+            ["bento_count"] = bento,
+            ["carriages"] = hasCarriagePool || passengerEnabled,
+            ["passenger"] = passengerEnabled && !skipsRecruitment,
+        };
+        foreach (var (key, check) in startupRefreshChecks)
+        {
+            bool locked = required.GetValueOrDefault(key);
+            check.IsChecked = startupRefresh.Contains(key) || locked;
+            check.IsEnabled = !locked;
+            check.ToolTip = locked ? "当前功能需要读取此信息。" : "勾选后，每次正式货运都会读取此信息。";
+        }
+    }
+
+    internal static bool HasStartupProfileRefresh(JsonObject? inputs) =>
+        Flag(inputs?["auto_sparkling_water"]) || Flag(inputs?["plan_sparkling_water"]) ||
+        Flag(inputs?["auto_bento"]) || Flag(inputs?["use_fatigue_medicine"]) ||
+        Keys(inputs?["startup_refresh"]).Any(key => StartupProfileFields.Any(field => field.Key == key));
+
     private void BuildRecovery(StackPanel panel)
     {
         panel.Children.Add(Label("交易后恢复", true));
@@ -825,6 +906,7 @@ public partial class FreightEditor : UserControl
         switches["auto_passenger"].IsEnabled = !fixedMode;
         Visible(fixedPassengerHint, fixedMode);
         Visible(passengerPanel, !fixedMode && Checked("auto_passenger"));
+        SyncStartupRefresh(fixedMode, pool.Count > 0);
         if (recruitButton != null)
             recruitButton.Content = passenger["recruitment_city_ids"] == null ? "全部站点" : $"已选 {Keys(passenger["recruitment_city_ids"]).Count()} 站";
         if (unlockButton != null)

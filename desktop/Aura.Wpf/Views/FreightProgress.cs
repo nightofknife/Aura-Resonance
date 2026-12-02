@@ -84,6 +84,7 @@ internal sealed partial class FreightProgress(JsonObject inputs)
     {
         ["preparation"] = "准备与路线规划", ["target"] = "准备目标", ["city"] = "读取城市", ["market"] = "刷新市场",
         ["planning"] = "规划路线", ["reposition"] = "前往线路起点", ["passenger_startup"] = "识别客运信息",
+        ["startup_profile"] = "刷新开局个人数据", ["carriages"] = "盘点已挂车厢",
         ["passenger_planning"] = "安排附加客运", ["passenger_recruit"] = "传单揽客", ["passenger_settlement"] = "客运结算",
         ["city_trade"] = "城市交易", ["books"] = "使用进货书", ["leg"] = "执行路线", ["sell"] = "售出货物",
         ["buy"] = "购买货物", ["negotiation"] = "协商", ["travel"] = "前往下一城市", ["arrival"] = "到达城市",
@@ -309,6 +310,8 @@ internal sealed partial class FreightProgress(JsonObject inputs)
                 return true;
             case "target":
             case "city":
+            case "startup_profile":
+            case "carriages":
             case "passenger_startup":
             case "market":
             case "planning":

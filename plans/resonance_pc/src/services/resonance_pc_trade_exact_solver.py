@@ -1288,7 +1288,7 @@ class ResonancePcExactTradeSolver:
         overrides = dict(raw.get("overrides") or {})
         levels = dict(self.rules.get("prestige_levels") or {})
         if str(default_level) not in levels:
-            raise ValueError("city_prestige.default must be between 1 and 20")
+            raise ValueError("city_prestige.default must be between 0 and 20")
         result: Dict[str, int] = {}
         for city_id in set(self.allowed_city_ids) | set(self.fatigue_costs):
             city_rule = ((self.rules.get("tax") or {}).get("city_rules") or {}).get(str(city_id)) or {}
@@ -1298,7 +1298,7 @@ class ResonancePcExactTradeSolver:
                 overrides.get(prestige_city, default_level),
             )
             if str(value) not in levels:
-                raise ValueError(f"city prestige for '{city_id}' must be between 1 and 20")
+                raise ValueError(f"city prestige for '{city_id}' must be between 0 and 20")
             result[str(city_id)] = value
         unknown = sorted(set(str(key) for key in overrides) - set(result), key=self._sort_key)
         if unknown:

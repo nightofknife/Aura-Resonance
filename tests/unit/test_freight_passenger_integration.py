@@ -116,6 +116,18 @@ def assert_route_preserved(actual, planned):
         assert {key: executed[key] for key in expected} == expected
 
 
+def test_manual_passenger_refresh_does_not_enable_passenger_service(attached):
+    operations, state = attached
+    result = run_attached(auto_passenger=False, startup_refresh=["passenger"])
+
+    assert operations.count("passenger_startup") == 1
+    assert operations.index("passenger_startup") < operations.index("open_panel")
+    assert result["startup_information"]["passenger"]["flyers_remaining"] == state["passenger_stock"]
+    assert result["auto_passenger"] is False
+    assert not state["passenger_quotes"] and "passenger_settle" not in operations
+    assert_route_preserved(result["route"], routes())
+
+
 def test_joint_plan_uses_live_settings_and_can_choose_a_passenger_only_leg(attached, monkeypatch):
     operations, state = attached
     requests = []

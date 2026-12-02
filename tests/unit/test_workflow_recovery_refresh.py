@@ -56,6 +56,45 @@ def test_desktop_host_drops_legacy_prison_inputs_for_freight_and_preview(tmp_pat
         assert not {"prison_product_goods", "prison_products", "recovery_snapshot"}.intersection(request)
 
 
+@pytest.mark.parametrize(("manual", "feature", "expected"), [
+    (["sparkling_water"], {}, ["sparkling_water"]),
+    (["bento_count"], {}, ["bento_count"]),
+    (["cargo", "city_reputation"], {}, ["cargo", "city_reputation"]),
+    ([], {"auto_sparkling_water": True}, ["fatigue", "sparkling_water"]),
+    ([], {"plan_sparkling_water": True}, ["fatigue", "sparkling_water"]),
+    ([], {"auto_bento": True}, ["fatigue", "bento_count"]),
+    ([], {"use_fatigue_medicine": True}, ["fatigue"]),
+])
+def test_desktop_host_schedules_exact_startup_profile_sections(tmp_path, manual, feature, expected):
+    from packages.resonance_desktop_host.settings import Settings
+    from packages.resonance_desktop_host.tasks import prepare_workflow
+
+    settings = Settings(tmp_path)
+    supplied = {"startup_refresh": manual, **feature}
+    requests, _ = prepare_workflow(settings, [{"id": "trade", "inputs": supplied}], {})
+    refresh, freight = requests
+    assert refresh.inputs == {"stages": ["profile"], "profile_sections": expected}
+    assert freight.inputs.get("startup_refresh", []) == manual
+
+
+def test_manual_water_refresh_projects_a_snapshot_without_fatigue():
+    from packages.resonance_desktop.logic import recovery_snapshot_task_input, validate_recovery_refresh
+
+    result = payload(remaining=4)["user_data"]
+    player = result["player_data"]
+    del player["status"]
+    player["metadata"]["executed_profile_sections"] = ["sparkling_water"]
+
+    verified = validate_recovery_refresh(result, ["sparkling_water"])
+    projected = recovery_snapshot_task_input(verified)
+    assert projected == {
+        "metadata": {"persisted": True},
+        "recovery": {"sparkling_water": {
+            "remaining_free_uses": 4, "daily_free_limit": 6, "requires_refresh": False,
+        }},
+    }
+
+
 def freight_event(sequence, stage, state, **fields):
     from packages.resonance_desktop.logic import TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA
 

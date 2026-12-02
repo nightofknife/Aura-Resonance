@@ -19,6 +19,7 @@ from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.scheduler.operation_scope import OperationTimeout
 from packages.aura_core.utils.exceptions import StopTaskException, TaskControlException
 from packages.aura_core.utils.task_errors import recognition_failure
+from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS
 from ....aura_base.src.services.observation_service import CaptureError, ObservationService
 
 from ._fatigue_observation import FatigueConfirmation, fatigue_window_key, read_fatigue_pair
@@ -39,6 +40,7 @@ from ._player_data_persistence import (
     USER_INFO_FILE,
     load_pc_user_info,
 )
+from ._player_profile_details import ProfileDetailsReader
 from .player_recovery_pc_actions import RecoveryReader, check_cancelled, load_recovery_layout
 from ._navigation_templates import PROFILE_MENU
 from .passenger_pc_actions import (
@@ -55,8 +57,9 @@ _DEFAULT_DATA_STAGES = ("location", "profile", "inventory", "characters")
 _DATA_STAGES = (*_DEFAULT_DATA_STAGES, "prison_products")
 _STAGE_ORDER = _DATA_STAGES
 _PROFILE_PANEL_STAGES = frozenset({"profile", "inventory", "characters", "prison_products"})
-_PROFILE_SECTION_ORDER = ("cargo", "clarity", "fatigue", "sparkling_water", "bento_count", "work_meals", "love_bentos")
 _DEFAULT_PROFILE_SECTIONS = ("cargo", "clarity", "fatigue")
+_STATUS_PROFILE_SECTIONS = (*_DEFAULT_PROFILE_SECTIONS, *PROFILE_DETAIL_LABELS)
+_PROFILE_SECTION_ORDER = (*_STATUS_PROFILE_SECTIONS, "sparkling_water", "bento_count", "work_meals", "love_bentos")
 
 _INVENTORY_CATEGORY_ORDER = ("items", "materials", "equipment")
 _CURRENCY_ITEM_IDS = {
@@ -757,7 +760,7 @@ def _merge_latest(
                 profile.pop(key, None)
             if not profile:
                 merged.pop("profile", None)
-        for group, keys in (("status", _DEFAULT_PROFILE_SECTIONS), ("recovery", ("sparkling_water", "bento_count", "work_meals", "love_bentos"))):
+        for group, keys in (("status", _STATUS_PROFILE_SECTIONS), ("recovery", ("sparkling_water", "bento_count", "work_meals", "love_bentos"))):
             updates = fresh.get(group)
             if not isinstance(updates, Mapping) or not updates:
                 continue
@@ -991,6 +994,11 @@ def resonance_pc_player_data_refresh(
                 profile_data = _read_profile_stage(app, ocr, selected_profile_sections,
                                                   on_updated=mark_profile_updated,
                                                   on_fatigue_window=record_fatigue_window)
+                details = [section for section in selected_profile_sections if section in PROFILE_DETAIL_LABELS]
+                if details:
+                    profile_data.update(ProfileDetailsReader(app, ocr, vision).read(details))
+                    for section in details:
+                        mark_profile_updated(section)
                 if profile_data:
                     result["status"] = profile_data
                 if recovery_layout is not None:

@@ -25,6 +25,8 @@ public partial class ToolsView
     private static readonly (string Key, string Label)[] ProfileSections =
     [
         ("cargo", "货舱"), ("clarity", "澄明度"), ("fatigue", "疲劳"),
+        ("trade_level", "贸易等级"), ("passenger_level", "客运等级"), ("manufacturing_level", "制造等级"),
+        ("city_reputation", "城市声望"), ("environmental_reputation", "环保声望"),
         ("sparkling_water", "气泡水次数"), ("bento_count", "便当总数")
     ];
 
@@ -33,6 +35,7 @@ public partial class ToolsView
 
     private JsonObject _playerSnapshot = new();
     private StackPanel _snapshotFacts = null!;
+    private StackPanel _cityReputationResults = null!;
     private StackPanel _inventoryResults = null!;
     private StackPanel _characterResults = null!;
     private ComboBox _inventoryCategory = null!;
@@ -219,6 +222,10 @@ public partial class ToolsView
         var dataTabs = new TabControl();
         snapshotTab.Children.Add(dataTabs);
 
+        _cityReputationResults = Stack();
+        _cityReputationResults.Margin = new Thickness(8);
+        dataTabs.Items.Add(new TabItem { Header = "城市声望", Content = _cityReputationResults });
+
         var inventory = Stack();
         inventory.Margin = new Thickness(8);
         var filters = Buttons();
@@ -388,6 +395,10 @@ public partial class ToolsView
             var val = Get(_playerSnapshot["status"], section.Key) ?? Get(_playerSnapshot["recovery"], section.Key);
             var display = section.Key switch
             {
+                "trade_level" or "passenger_level" or "manufacturing_level" when val is JsonValue
+                    => $"LV {NumericText(val)}",
+                "environmental_reputation" when val is JsonValue => NumericText(val),
+                "city_reputation" when val is JsonObject cities => $"{cities.Count} 座城市",
                 "sparkling_water" when Get(val, "remaining_free_uses") is { } remaining && Get(val, "daily_free_limit") is { } limit
                     => $"剩余免费次数 {Str(remaining)} / {Str(limit)}",
                 "bento_count" when Int(Get(val, "count")) is { } amount => $"{amount} / 12 份",
@@ -397,6 +408,12 @@ public partial class ToolsView
             return new[] { section.Label, display, Timestamp(Get(profileTimes, section.Key) ?? Get(val, "updated_at")) };
         });
         _snapshotFacts.Children.Add(Table(["用户信息", "读数", "更新时间"], profile, 240));
+        _cityReputationResults.Children.Clear();
+        if (Get(_playerSnapshot["status"], "city_reputation") is JsonObject reputation && reputation.Count > 0)
+            _cityReputationResults.Children.Add(Table(["城市", "声望"],
+                reputation.Select(row => new[] { row.Key, NumericText(row.Value) }), 300));
+        else
+            _cityReputationResults.Children.Add(Caption("尚未读取城市声望。"));
         RenderInventory();
         RenderCharacters();
     }

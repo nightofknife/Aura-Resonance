@@ -97,6 +97,17 @@ def test_all_profile_combinations_read_only_selected_fields(tmp_path, monkeypatc
 
     monkeypatch.setattr(data, "_read_profile_fatigue", read_fatigue)
 
+    detail_fields = [section for section in sections if section in data.PROFILE_DETAIL_LABELS]
+    detail_calls = []
+
+    def read_details(selected):
+        assert list(selected) == detail_fields
+        detail_calls.append(list(selected))
+        return {section: ({"岚心城": 123} if section == "city_reputation" else 12)
+                for section in selected}
+
+    monkeypatch.setattr(data, "ProfileDetailsReader", lambda *_args: NS(read=read_details))
+
     class Reader:
         def __init__(self, *args, **kwargs):
             pass
@@ -122,6 +133,7 @@ def test_all_profile_combinations_read_only_selected_fields(tmp_path, monkeypatc
         app=NS(click=lambda **kwargs: None), ocr=object(), vision=vision, persistent_data=service,
     )
     assert catalog_calls == ([vision] if "love_bentos" in sections else [])
+    assert detail_calls == ([detail_fields] if detail_fields else [])
     assert captured == [key for key in data._DEFAULT_PROFILE_SECTIONS if key in sections]
     assert set(result.get("status", {})) | set(result.get("recovery", {})) == set(sections)
     assert set(result["metadata"]["profile_section_updated_at"]) == set(sections)

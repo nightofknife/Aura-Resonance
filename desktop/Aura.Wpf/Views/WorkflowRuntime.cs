@@ -137,7 +137,7 @@ public partial class WorkflowView
             var title = $"{index}  {Titles[id]}";
             CreateStep(id, title, "");
             MarkRail(id, "waiting");
-            if (id == "trade" && (Flag(trade?["auto_sparkling_water"]) || Flag(trade?["auto_bento"])))
+            if (id == "trade" && FreightEditor.HasStartupProfileRefresh(trade))
                 CreateStep("refresh_recovery", "准备：货运前数据刷新", "trade");
         }
         RunStatus.Text = "正在提交流程。";
