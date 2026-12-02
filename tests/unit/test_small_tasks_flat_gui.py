@@ -7,6 +7,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from tests.qt_widget_lifetime import qt_application
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication, QFrame, QLabel
 
@@ -26,15 +27,14 @@ def open_developer(page):
 
 
 @pytest.fixture
-def page(tmp_path):
-    app = QApplication.instance() or QApplication(["small-tasks-flat-test"])
+def page(tmp_path, qt_application):
     repository = ResonanceConfigRepository(
         QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     )
     widget = SmallTasksPage(repository)
     yield widget
     widget.close()
-    app.processEvents()
+    qt_application.processEvents()
 
 
 def test_flat_navigation_reserves_detail_workspace(page):
@@ -129,8 +129,7 @@ def test_run_cancel_scan_and_data_snapshot_contracts(page):
     assert hasattr(page.deep_dive_developer_panel, "plan_report_button")
 
 
-def test_team_status_and_controls_stay_below_result_workspace():
-    app = QApplication.instance() or QApplication(["team-status-test"])
+def test_team_status_and_controls_stay_below_result_workspace(qt_application):
     panel = TeamRecommendationPanel()
     layout = panel.layout()
     assert layout.itemAt(layout.count() - 2).widget() is panel.status_label
@@ -144,4 +143,4 @@ def test_team_status_and_controls_stay_below_result_workspace():
     assert panel.status_label.text() == "先更新数据"
     assert panel.run_button.isEnabled()
     panel.close()
-    app.processEvents()
+    qt_application.processEvents()

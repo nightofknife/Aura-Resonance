@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+import subprocess
+import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 from PySide6.QtWidgets import QApplication, QLabel
+from tests.qt_widget_lifetime import qt_application
 
 from packages.resonance_gui.config_repository import ResonanceConfigRepository
 from packages.resonance_gui.main_window import ResonanceMainWindow
@@ -17,12 +21,7 @@ from packages.resonance_gui.widgets import SmallTasksPage
 from packages.resonance_gui.widgets.workflow_page import WorkflowPage
 
 
-def _application() -> QApplication:
-    return QApplication.instance() or QApplication(["aura-small-task-smoke"])
-
-
-def test_small_tasks_page_exposes_player_data_refresh(tmp_path) -> None:
-    _application()
+def test_small_tasks_page_exposes_player_data_refresh(tmp_path, qt_application) -> None:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     page = SmallTasksPage(ResonanceConfigRepository(settings))
 
@@ -53,8 +52,7 @@ def test_small_tasks_page_exposes_player_data_refresh(tmp_path) -> None:
     assert not panel._inventory_category_checks["equipment"].isChecked()
 
 
-def test_player_data_equipment_config_migration_and_snapshot(tmp_path) -> None:
-    _application()
+def test_player_data_equipment_config_migration_and_snapshot(tmp_path, qt_application) -> None:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     settings.setValue(
         "player_data/inputs_json",
@@ -125,8 +123,7 @@ def test_player_data_equipment_config_migration_and_snapshot(tmp_path) -> None:
     assert "4 页" in panel.inventory_summary.text()
 
 
-def test_small_tasks_page_runs_and_renders_team_recommendations(tmp_path) -> None:
-    _application()
+def test_small_tasks_page_runs_and_renders_team_recommendations(tmp_path, qt_application) -> None:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     page = SmallTasksPage(ResonanceConfigRepository(settings))
     page.show_task("team_recommendation")
@@ -197,7 +194,18 @@ def test_small_tasks_page_runs_and_renders_team_recommendations(tmp_path) -> Non
 
 
 def test_main_window_opens_small_tasks_without_losing_global_controls(tmp_path) -> None:
-    _application()
+    # The full window owns a worker QThread. A fresh application prevents queued
+    # native events left by other suites from reaching its construction or teardown.
+    marker = "AURA_TEST_SMALL_TASKS_ISOLATED"
+    if os.environ.get(marker) != "1":
+        test_id = f"{Path(__file__).resolve()}::test_main_window_opens_small_tasks_without_losing_global_controls"
+        subprocess.run(
+            [sys.executable, "-X", "faulthandler", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             "--basetemp", str(tmp_path / "worker"), test_id],
+            cwd=Path(__file__).resolve().parents[2], env={**os.environ, marker: "1"}, check=True, timeout=90,
+        )
+        return
+    app = QApplication.instance() or QApplication(["aura-small-task-window"])
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     window = ResonanceMainWindow(
         settings=ResonanceConfigRepository(settings),
@@ -310,16 +318,17 @@ def test_main_window_opens_small_tasks_without_losing_global_controls(tmp_path) 
         window.close()
         from PySide6.QtTest import QTest
         for _ in range(200):
-            QApplication.processEvents()
+            app.processEvents()
             if not window._bridge_thread.isRunning():
                 break
             QTest.qWait(25)
-        QApplication.processEvents()
+        app.processEvents()
         assert not window._bridge_thread.isRunning()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
 
 
-def test_workflow_migrates_removed_player_data_configuration(tmp_path) -> None:
-    _application()
+def test_workflow_migrates_removed_player_data_configuration(tmp_path, qt_application) -> None:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     settings.setValue(
         "workflow/task_order",
