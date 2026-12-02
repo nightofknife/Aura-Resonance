@@ -9,7 +9,7 @@ import yaml
 
 from packages.aura_core.config.template import TemplateRenderer
 from packages.resonance_shared.battle_control import request_stop
-from packages.resonance_gui.logic import battle_continuation_detail
+from packages.resonance_desktop.logic import battle_continuation_detail
 from plans.resonance_pc.src.actions import _battle_dispatch_runtime as runtime, battle_dispatch_pc_actions as selectors
 
 

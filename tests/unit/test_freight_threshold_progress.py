@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from packages.resonance_gui.logic import (
+from packages.resonance_desktop.logic import (
     TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA, reduce_workflow_freight_progress,
 )
 from plans.resonance_pc.src.actions._freight_contract import (

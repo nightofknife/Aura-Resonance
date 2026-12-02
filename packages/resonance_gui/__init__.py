@@ -1,7 +1,5 @@
-"""Desktop GUI for the Resonance Aura plan."""
+"""Legacy Qt console for the Resonance Aura plan."""
 
-from __future__ import annotations
+from packages.resonance_desktop import __version__
 
 __all__ = ["__version__"]
-
-__version__ = "v1.12.2"

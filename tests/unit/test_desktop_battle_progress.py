@@ -3,8 +3,8 @@ from copy import deepcopy
 
 from packages.resonance_desktop_host.host import DesktopHost
 from packages.resonance_desktop_host.tasks import RunRequest
-from packages.resonance_gui.battle_progress import BattleExecutionProgress
-from packages.resonance_gui.logic import PC_BATTLE_TASK_REF
+from packages.resonance_desktop.battle_progress import BattleExecutionProgress
+from packages.resonance_desktop.logic import PC_BATTLE_TASK_REF
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_EVENT, BATTLE_PROGRESS_SCHEMA
 
 

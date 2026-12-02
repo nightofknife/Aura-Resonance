@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from packages.resonance_gui.logic import battle_continuation_detail
+from packages.resonance_desktop.logic import battle_continuation_detail
 
 
 def result(*, planned=3, started=1, won=1, lost=0, swept=2, not_started=0):

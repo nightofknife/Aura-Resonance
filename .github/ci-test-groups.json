@@ -101,6 +101,7 @@
     },
     "black-moon": {
       "paths": [
+        "packages/resonance_desktop/black_moon_catalog.py",
         "packages/resonance_gui/black_moon_catalog.py",
         "packages/resonance_gui/widgets/black_moon_purchase_dialog.py",
         "plans/resonance_pc/src/actions/_black_moon_local_*.py",

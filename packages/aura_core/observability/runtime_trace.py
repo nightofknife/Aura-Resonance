@@ -240,7 +240,7 @@ def update_runtime(fields: dict, cid=None):
                 _runtime.popitem(last=False)
     if changed:
         try:
-            from packages.resonance_gui import __version__
+            from packages.resonance_desktop import __version__
         except ImportError:
             __version__ = "unknown"
         log_event("runtime.config", cid=cid, version=__version__, runtime=merged)

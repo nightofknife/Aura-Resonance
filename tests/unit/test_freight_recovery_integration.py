@@ -17,7 +17,7 @@ from packages.aura_core.scheduler.cancellation import (
     clear_task_cancel, has_pending_sync_actions,
 )
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
-from packages.resonance_gui.logic import TradeProgressState, reduce_trade_progress
+from packages.resonance_desktop.logic import TradeProgressState, reduce_trade_progress
 from tests.unit.test_resonance_pc_sparkling_water_trade import (
     harness as trade_harness, routes, run_full, scripted_planner, segmented_plan, snapshot,
 )

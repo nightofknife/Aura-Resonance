@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 from pathlib import Path
 from typing import Any
 
 from packages.aura_game.executable_locator import validate_executable_path
-from packages.resonance_gui import config_repository as config
-from packages.resonance_gui.hotkeys import validate_hotkeys
-from packages.resonance_gui.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS, selected_reward_components
+from packages.resonance_desktop import config_repository as config
+from packages.resonance_desktop.hotkeys import validate_hotkeys
+from packages.resonance_desktop.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS, selected_reward_components
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
@@ -110,26 +109,11 @@ class _ReadOnlyMigrations:
 
 class Settings:
     def __init__(self, root: Path) -> None:
-        self.repository = config.ResonanceConfigRepository(base_path=root)
-        self.storage = self.repository.settings
+        self.storage = config.create_portable_settings(root)
+        self.repository = config.ResonanceConfigRepository(settings=self.storage)
 
     def _read_only(self) -> config.ResonanceConfigRepository:
         return config.ResonanceConfigRepository(settings=_ReadOnlyMigrations(self.storage))
-
-    @contextmanager
-    def _transaction(self, keys):
-        before = {key: self.storage.value(key) for key in keys}
-        try:
-            yield
-            self.repository.sync_checked()
-        except (ValueError, OSError):
-            for key, previous in before.items():
-                if previous is None:
-                    self.storage.remove(key)
-                else:
-                    self.storage.setValue(key, previous)
-            self.storage.sync()
-            raise
 
     def _read_int(self, key: str, default: int, low: int, high: int) -> int:
         try:
@@ -259,8 +243,7 @@ class Settings:
                        "trade_preview": self.repository.save_trade_preview_inputs,
                        "battle": self.repository.save_battle_inputs,
                        "market_proxy": self.repository.save_market_proxy}
-            keys = ("battle/inputs_json",) if section == "battle" else ()
-            with self._transaction(keys):
+            with self.storage.transaction():
                 methods[section]({**current, **patch})
         return self.get(section, task_id)
 
@@ -281,7 +264,7 @@ class Settings:
             if key in patch:
                 updates[key] = patch[key]
         names = {f"workflow/{key}": value for key, value in updates.items()}
-        with self._transaction(names):
+        with self.storage.transaction():
             for key, value in names.items():
                 self.storage.setValue(key, value)
 
@@ -330,12 +313,7 @@ class Settings:
                 updates["runner/timeout_sec"] = float(value)
             if "history_limit" in patch:
                 updates["history/limit"] = integer(patch["history_limit"], 1, 2_147_483_647, "历史条数")
-        keys = list(updates)
-        if trade is not None:
-            keys.extend((config.TRADE_INPUTS_KEY, "trade/city_defaults_version"))
-        if hotkeys is not None:
-            keys.append("execution/hotkeys_json")
-        with self._transaction(keys):
+        with self.storage.transaction():
             for key, value in updates.items():
                 self.storage.setValue(key, value)
             if trade is not None:
@@ -348,10 +326,7 @@ class Settings:
         for key, value in patch.items():
             canonical = TOOL_ALIASES.get(key, key)
             changes[canonical] = {**self._tool(canonical), **object_value(value, key)}
-        keys = [key for task_id in changes for key in TOOL_KEYS[task_id]]
-        if "deep_dive" in changes:
-            keys.extend(f"deep_dive/{key}_json" for key in DEEP_DIVE_POLICIES)
-        with self._transaction(keys):
+        with self.storage.transaction():
             for task_id, value in changes.items():
                 self._save_tool(task_id, value)
 

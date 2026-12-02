@@ -9,7 +9,7 @@ import pytest
 from packages.aura_core.context.execution import ExecutionContext
 from packages.resonance_desktop_host.host import DesktopHost
 from packages.resonance_desktop_host.tasks import RunRequest
-from packages.resonance_gui.logic import PC_TRADE_TASK_REF, TRADE_PROGRESS_EVENT
+from packages.resonance_desktop.logic import PC_TRADE_TASK_REF, TRADE_PROGRESS_EVENT
 from plans.resonance_pc.src.actions import _freight_segment_executor as segments
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as flow
 from tests.unit.freight_desktop_game_replay import replay_game
