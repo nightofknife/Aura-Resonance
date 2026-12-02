@@ -1,11 +1,17 @@
 """The simplified GUI uses PC tasks, one workflow and explicit lazy diagnostics."""
 from types import SimpleNamespace
 
-
 import pytest
 
 from packages.resonance_desktop_host.bridge import RunnerBridge
-from packages.resonance_desktop.logic import PC_GAME_NAME, PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF, PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF, extract_deep_dive_scan_result, extract_deep_dive_plan_result, extract_deep_dive_planned_run_result
+from packages.resonance_desktop.logic import (
+    PC_GAME_NAME,
+    PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF,
+    PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF,
+    extract_deep_dive_scan_result,
+    extract_deep_dive_plan_result,
+    extract_deep_dive_planned_run_result,
+)
 
 DEVELOPER_ROWS = [{"role": "developer", "task_ref": ref} for ref in (
     PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF, PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF,

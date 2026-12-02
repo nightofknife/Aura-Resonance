@@ -1,6 +1,5 @@
 """Eternal Scuffle GUI persistence, progress isolation and result contracts."""
 
-
 from packages.resonance_desktop_host.bridge import RunnerBridge
 from packages.resonance_desktop.logic import (
     ETERNAL_SCUFFLE_PROGRESS_EVENT, ETERNAL_SCUFFLE_PROGRESS_SCHEMA,

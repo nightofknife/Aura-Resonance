@@ -2,7 +2,6 @@
 
 from unittest.mock import Mock
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 
@@ -11,7 +10,7 @@ from packages.resonance_desktop.config_repository import ResonanceConfigReposito
 
 @pytest.fixture
 def repository(tmp_path):
-    yield ResonanceConfigRepository(PortableSettings(str(tmp_path / "hotkeys.ini")))
+    yield ResonanceConfigRepository(PortableSettings(tmp_path / "hotkeys.ini"))
 
 
 def test_pair_storage_failure_restores_previous_values(repository, monkeypatch):

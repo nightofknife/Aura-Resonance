@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 
-
 import pytest
 
 from packages.resonance_desktop.config_repository import TRADE_INPUTS_KEY

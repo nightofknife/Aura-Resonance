@@ -1,7 +1,6 @@
 """Actual city tax overrides and settlement presentation, without game input."""
 import json
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 
@@ -13,7 +12,7 @@ from packages.resonance_desktop.logic import normalize_trade_task_inputs, freigh
 
 @pytest.fixture
 def repository(tmp_path):
-    return ResonanceConfigRepository(PortableSettings(str(tmp_path / "tax.ini")))
+    return ResonanceConfigRepository(PortableSettings(tmp_path / "tax.ini"))
 
 
 def test_default_tax_map_is_empty_and_preview_can_use_overrides(repository):

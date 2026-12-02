@@ -96,6 +96,12 @@ function Ensure-ReleaseEnvironment {
     $fingerprint = (Get-FileHash -LiteralPath $lockPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $installedFingerprint = if (Test-Path -LiteralPath $stamp) { (Get-Content -Raw -LiteralPath $stamp).Trim() } else { "" }
     if ($RefreshDependencies -or $installedFingerprint -ne $fingerprint) {
+        if ($installedFingerprint -and $installedFingerprint -ne $fingerprint -and $SelectedProfile -ne "overlay") {
+            # pip install does not remove distributions dropped from an existing profile lock.
+            Invoke-CheckedCommand -FilePath $venvPython -ArgumentList @(
+                "-m", "pip", "uninstall", "-y", "PySide6", "PySide6-Addons", "PySide6-Essentials", "shiboken6"
+            )
+        }
         Invoke-CheckedCommand -FilePath $venvPython -ArgumentList @(
             "-m", "pip", "install", "--disable-pip-version-check", "--require-hashes", "-r", $lockPath
         )

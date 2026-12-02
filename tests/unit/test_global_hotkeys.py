@@ -1,6 +1,5 @@
 """Hotkey registration tests inject a backend and never reserve system keys."""
 
-
 import pytest
 
 from packages.resonance_desktop.hotkeys import validate_hotkeys

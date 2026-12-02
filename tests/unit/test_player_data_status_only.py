@@ -8,7 +8,6 @@ import cv2
 import numpy as np
 import pytest
 
-
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
 from plans.resonance_pc.src.actions import player_data_pc_actions as player_data
 

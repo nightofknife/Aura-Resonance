@@ -4,7 +4,6 @@ import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 import yaml
@@ -163,7 +162,7 @@ def test_leg_passes_interval_to_departure(monkeypatch):
 
 @pytest.fixture
 def repo(tmp_path):
-    return ResonanceConfigRepository(PortableSettings(str(tmp_path/"gui.ini")))
+    return ResonanceConfigRepository(PortableSettings(tmp_path/"gui.ini"))
 
 
 @pytest.mark.parametrize("value", [True, "1", 0, 61, float("nan")])

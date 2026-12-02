@@ -1,8 +1,10 @@
 """Deep-dive task wiring preserves existing entry points and business status."""
 
-
 from packages.resonance_desktop_host.bridge import RunnerBridge, DEEP_DIVE_PLANNED_RUN_PROGRESS_EVENT
-from packages.resonance_desktop.logic import PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF, PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF
+from packages.resonance_desktop.logic import (
+    PC_CONSCIOUSNESS_DEEP_DIVE_SCAN_TASK_REF,
+    PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF,
+)
 
 
 def test_planned_run_bridge_ignores_stale_foreign_and_duplicate_events():

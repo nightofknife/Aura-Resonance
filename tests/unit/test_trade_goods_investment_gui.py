@@ -1,16 +1,22 @@
 """Goods investment remains a freight option, not a separate GUI task."""
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 
 from packages.resonance_desktop.config_repository import ResonanceConfigRepository
-from packages.resonance_desktop.logic import TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA, WorkflowFreightProgressState, reduce_workflow_freight_progress, trade_goods_investment_detail, trade_result_summary
+from packages.resonance_desktop.logic import (
+    TRADE_PROGRESS_EVENT,
+    TRADE_PROGRESS_SCHEMA,
+    WorkflowFreightProgressState,
+    reduce_workflow_freight_progress,
+    trade_goods_investment_detail,
+    trade_result_summary,
+)
 
 
 @pytest.fixture
 def repository(tmp_path):
-    return ResonanceConfigRepository(PortableSettings(str(tmp_path / "investment.ini")))
+    return ResonanceConfigRepository(PortableSettings(tmp_path / "investment.ini"))
 
 
 def event(sequence, stage, state, **fields):

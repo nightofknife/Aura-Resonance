@@ -2,7 +2,6 @@
 
 import json
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 
@@ -21,7 +20,7 @@ def catalog():
 
 @pytest.fixture
 def repository(tmp_path, ):
-    return ResonanceConfigRepository(PortableSettings(str(tmp_path / "gui.ini")))
+    return ResonanceConfigRepository(PortableSettings(tmp_path / "gui.ini"))
 
 
 def test_canonical_catalog_complete_and_defaults(catalog, repository):

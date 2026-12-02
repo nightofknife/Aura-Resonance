@@ -1,6 +1,5 @@
 """Two-mode freight form contracts; no game client or runner actions."""
 
-
 import pytest
 
 from packages.resonance_desktop.logic import normalize_trade_task_inputs, trade_result_summary

@@ -4,7 +4,6 @@ import hashlib
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-
 import pytest
 
 from packages.aura_game import EmbeddedGameRunner, SubprocessGameRunner

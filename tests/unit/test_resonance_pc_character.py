@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 import yaml
 
-
 from packages.aura_core.utils.exceptions import StopTaskException
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
 from plans.aura_base.src.services.vision_service import VisionService

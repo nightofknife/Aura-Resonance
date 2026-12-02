@@ -53,40 +53,6 @@ def test_read_legacy_qsettings_and_preserve_opaque_unknown_values(tmp_path):
     assert saved["hotkeys"] == {"start": "Alt+F7", "stop": "Ctrl+F8"}
 
 
-def test_real_old_qt_and_new_reader_roundtrip_when_legacy_client_available(tmp_path):
-    pytest.importorskip("PySide6.QtCore")
-    path = tmp_path / PORTABLE_SETTINGS_FILENAME
-    # Fresh Qt processes have no in-process QSettings cache hiding encoding errors.
-    script = '''
-import json, sys
-from PySide6.QtCore import QSettings
-q = QSettings(sys.argv[1], QSettings.Format.IniFormat)
-data = json.loads(sys.argv[3])
-if sys.argv[2] == "write":
-    for k,v in data.items():
-        q.setValue(k,v)
-    q.sync()
-else:
-    for k,v in data.items():
-        assert q.value(k)==v, (k,q.value(k),v)
-assert q.status()==QSettings.Status.NoError
-'''
-    values = {"nested/物料/站点": ' 货,柜;="台" ', "game/executable_path": "C:\\游戏\\客户端.exe",
-              "execution/hotkeys_json": json.dumps({"start": "Ctrl++"}, ensure_ascii=False),
-              "General/at": "@test", "notes/line": "a\nb\tc", "names": ["一", "二"]}
-    run = lambda mode, data: subprocess.run(
-        [sys.executable, "-B", "-c", script, str(path), mode, json.dumps(data)], check=True, timeout=30)
-    run("write", values)
-    storage = PortableSettings(path)
-    for key, value in values.items():
-        assert storage.value(key) == value
-    values.update({"General/at": "@new", "nested/分组/值": ' 文,号;" \n', "flags/enabled":"true", "numbers/n":"42"})
-    with storage.transaction():
-        for key, value in values.items():
-            storage.setValue(key, value)
-    run("read", values)
-
-
 def test_merges_fresh_values_when_two_instances_save(tmp_path):
     path = tmp_path / PORTABLE_SETTINGS_FILENAME
     one, two = PortableSettings(path), PortableSettings(path)

@@ -48,8 +48,10 @@ using System;
 using System.IO;
 class WpfProbe {
     static int Main(string[] args) {
-        File.WriteAllLines(Environment.GetEnvironmentVariable("WPF_TEST_RECORD"),
+        var file = Environment.GetEnvironmentVariable("WPF_TEST_RECORD");
+        File.WriteAllLines(file + ".tmp",
             new[] { Environment.CurrentDirectory, Environment.GetEnvironmentVariable("AURA_WPF_ROOT"), String.Join("|", args) });
+        File.Move(file + ".tmp", file);
         return 23;
     }
 }
@@ -69,3 +71,59 @@ class WpfProbe {
             time.sleep(.02)
         assert record.read_text(encoding="utf-8-sig").splitlines() == [str(install), str(install), "|".join(expected)]
 
+@pytest.mark.skipif(sys.platform != "win32", reason="WPF is a Windows frontend")
+def test_wpf_self_check_exercises_desktop_host_protocol(tmp_path):
+    dotnet = shutil.which("dotnet") or ROOT / ".runtime-tools/dotnet-wpf/dotnet.exe"
+    if not Path(dotnet).is_file():
+        pytest.skip("The .NET 10 SDK is needed for the WPF source smoke check")
+    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), TMPDIR=str(tmp_path),
+               DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+    output = tmp_path / "build"
+    subprocess.run([str(dotnet), "build", "desktop/Aura.Wpf/Aura.Wpf.csproj", "--artifacts-path",
+                    str(output), "-p:NuGetAudit=false", "-v:q"], cwd=ROOT, env=env, check=True, timeout=180)
+    wpf = output / "bin/Aura.Wpf/debug/Aura.Wpf.exe"
+    root = tmp_path / "offline WPF"
+    runtime = root / "runtime"
+    plan = root / "plans/resonance_pc"
+    runtime.mkdir(parents=True)
+    plan.mkdir(parents=True)
+    (plan / "manifest.yaml").write_text("id: fixture", encoding="utf-8")
+    (root / "BUILD-INFO.json").write_text("{}", encoding="utf-8")
+    trace = tmp_path / "protocol.txt"
+    env.update(AURA_WPF_ROOT=str(root), AURA_SMOKE_TRACE=str(trace))
+    probe = tmp_path / "Host.cs"
+    probe.write_text('''
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Web.Script.Serialization;
+class Host {
+    static int Main() {
+        var json = new JavaScriptSerializer();
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            var request = json.Deserialize<Dictionary<string,object>>(line);
+            string command = (string)request["command"];
+            File.AppendAllText(Environment.GetEnvironmentVariable("AURA_SMOKE_TRACE"), command + Environment.NewLine);
+            object result;
+            switch (command) {
+                case "get_state": result = new {busy=false, workflow_active=false, tasks=new object[0]}; break;
+                case "history": result = new {rows=new object[0]}; break;
+                case "shutdown": result = new {accepted=true}; break;
+                default: return 13;
+            }
+            Console.WriteLine(json.Serialize(new {id=request["id"],ok=true,result=result}));
+            if (command=="shutdown") return 0;
+        }
+        return 9;
+    }
+}
+''', encoding="utf-8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([str(compiler), "/nologo", "/target:exe", "/reference:System.Web.Extensions.dll",
+                    "/out:" + str(runtime / "AuraDesktopHost.exe"), str(probe)],
+                   env=env, check=True, timeout=30)
+    subprocess.run([str(wpf), "--self-check"], cwd=tmp_path, env=env, timeout=30, check=True)
+    commands = trace.read_text(encoding="utf-8-sig").splitlines()
+    assert commands[0] == "get_state"
+    assert commands[-2:] == ["history", "shutdown"]

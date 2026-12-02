@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from packages.resonance_desktop.portable_settings import PortableSettings
 
-
 from packages.resonance_desktop.config_repository import ResonanceConfigRepository
 
 
 def test_trade_inputs_retain_invalid_end_city_for_explicit_correction(tmp_path) -> None:
-    settings = PortableSettings(str(tmp_path / "trade.ini"))
+    settings = PortableSettings(tmp_path / "trade.ini")
     repository = ResonanceConfigRepository(settings)
 
     repository.save_trade_inputs(

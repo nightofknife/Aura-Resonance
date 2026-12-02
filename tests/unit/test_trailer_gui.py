@@ -1,6 +1,5 @@
 """Execution-only freight trailer options; no game input or global style changes."""
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 
@@ -12,7 +11,7 @@ KEYS = {"auto_trailer", "trailer_daily_first_n", "trailer_payment"}
 
 @pytest.fixture
 def repository(tmp_path):
-    return ResonanceConfigRepository(PortableSettings(str(tmp_path / "trailer.ini")))
+    return ResonanceConfigRepository(PortableSettings(tmp_path / "trailer.ini"))
 
 
 @pytest.mark.parametrize("key,value", [

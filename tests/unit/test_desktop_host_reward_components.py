@@ -3,7 +3,7 @@ import pytest
 
 from packages.resonance_desktop_host.settings import Settings
 from packages.resonance_desktop_host.tasks import prepare_workflow
-from packages.resonance_gui.logic import PC_REWARD_COLLECTION_TASK_REF
+from packages.resonance_desktop.logic import PC_REWARD_COLLECTION_TASK_REF
 
 
 @pytest.mark.parametrize(("legacy", "expected"), [

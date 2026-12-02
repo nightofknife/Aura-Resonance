@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 
@@ -14,7 +13,7 @@ from packages.resonance_desktop.logic import normalize_trade_task_inputs
 
 @pytest.fixture
 def repository(tmp_path):
-    return ResonanceConfigRepository(PortableSettings(str(tmp_path / "books.ini")))
+    return ResonanceConfigRepository(PortableSettings(tmp_path / "books.ini"))
 
 
 class RecordingRunner:

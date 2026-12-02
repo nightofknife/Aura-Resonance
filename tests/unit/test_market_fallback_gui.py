@@ -1,16 +1,24 @@
 """Cache fallback consent and persistent warnings; no live runner or network."""
 
-
 import pytest
 from packages.resonance_desktop.portable_settings import PortableSettings
 
 from packages.resonance_desktop.config_repository import ResonanceConfigRepository
-from packages.resonance_desktop.logic import TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA, TradeProgressState, WorkflowFreightProgressState, normalize_trade_task_inputs, reduce_trade_progress, reduce_workflow_freight_progress, trade_result_summary
+from packages.resonance_desktop.logic import (
+    TRADE_PROGRESS_EVENT,
+    TRADE_PROGRESS_SCHEMA,
+    TradeProgressState,
+    WorkflowFreightProgressState,
+    normalize_trade_task_inputs,
+    reduce_trade_progress,
+    reduce_workflow_freight_progress,
+    trade_result_summary,
+)
 
 
 @pytest.fixture
 def repository(tmp_path):
-    return ResonanceConfigRepository(PortableSettings(str(tmp_path / "market.ini")))
+    return ResonanceConfigRepository(PortableSettings(tmp_path / "market.ini"))
 
 
 def event(sequence, stage="market", state="completed", cid="run", data=None):

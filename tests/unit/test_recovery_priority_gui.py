@@ -1,6 +1,5 @@
 """Recovery defaults preserve bento type order and ignore obsolete resource order."""
 
-
 import pytest
 
 from packages.resonance_shared.freight_parameters import (

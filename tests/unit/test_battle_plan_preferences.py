@@ -63,16 +63,16 @@ def test_weekly_closed_stage_is_kept_visible_instead_of_silently_deleted():
 
 def test_repository_round_trip_does_not_resolve_week_to_current_day(tmp_path):
     filename = tmp_path / "preferences.ini"
-    repository = ResonanceConfigRepository(PortableSettings(str(filename)))
+    repository = ResonanceConfigRepository(PortableSettings(filename))
     inputs = {"weekly_plan": {"mon": {"jobs": [{"route_id": "any-route", "run_count": 2}]},
                               "sun": {"structural_types": ["hetero_branches", "echo_buoy"]}}}
     repository.save_battle_inputs(inputs)
-    reopened = ResonanceConfigRepository(PortableSettings(str(filename)))
+    reopened = ResonanceConfigRepository(PortableSettings(filename))
     assert reopened.load_battle_inputs() == normalize_battle_editor_inputs(inputs)
 
 
 def test_fresh_preferences_load_default_week_with_open_routes(tmp_path):
-    settings = PortableSettings(str(tmp_path / "fresh.ini"))
+    settings = PortableSettings(tmp_path / "fresh.ini")
     repository = ResonanceConfigRepository(settings)
     weekly_plan = repository.load_battle_inputs()["weekly_plan"]
     catalog = json.loads(battle_catalog_path().read_text(encoding="utf-8"))
@@ -94,7 +94,7 @@ def test_fresh_preferences_load_default_week_with_open_routes(tmp_path):
 
 
 def test_loading_legacy_preferences_migrates_in_memory_without_overwriting_file(tmp_path):
-    settings = PortableSettings(str(tmp_path / "legacy.ini"))
+    settings = PortableSettings(tmp_path / "legacy.ini")
     raw = json.dumps({"jobs": [{"route_id": "ct.tie_an.shoggolith_city.bounty", "run_count": 3}]})
     settings.setValue("battle/inputs_json", raw)
     settings.sync()
