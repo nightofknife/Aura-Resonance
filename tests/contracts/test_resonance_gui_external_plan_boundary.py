@@ -26,7 +26,8 @@ class NoExternalPlans(importlib.abc.MetaPathFinder):
         return None
 
 sys.meta_path.insert(0, NoExternalPlans())
-from packages.resonance_gui import app, logic
+from packages.resonance_desktop import logic
+from packages.resonance_gui import app
 from packages.resonance_gui.widgets.trade_page import TradePage
 from packages.resonance_shared.freight_parameters import freight_control_state
 
@@ -76,6 +77,7 @@ def test_pyinstaller_analysis_collects_shared_contracts_in_each_variant(monkeypa
         runpy.run_path(str(ROOT / "packaging/pyinstaller/aura.spec"),
                        init_globals={"Analysis": capture_analysis})
     assert "packages.resonance_shared.freight_parameters" in captured["hiddenimports"]
+    assert ("packages.resonance_desktop" in captured["hiddenimports"]) is include_gui
     assert ("packages.resonance_gui" in captured["hiddenimports"]) is include_gui
 
 

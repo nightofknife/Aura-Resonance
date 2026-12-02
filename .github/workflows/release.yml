@@ -111,7 +111,7 @@ jobs:
             } else {
               throw "Release version must use vX.X.X format for formal builds or vX.X.X-E.N for experimental builds, where N is a positive integer. Received '$releaseVersion'."
             }
-            $sourceVersion = (python -c "from packages.resonance_gui import __version__; print(__version__)").Trim()
+            $sourceVersion = (python -c "from packages.resonance_desktop import __version__; print(__version__)").Trim()
             if ($LASTEXITCODE -ne 0) { throw "Failed to read the application version." }
             if ($sourceVersion -cne $baseVersion) {
               throw "Release version '$releaseVersion' does not match application version '$sourceVersion'."

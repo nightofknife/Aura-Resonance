@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings
+from packages.resonance_desktop.portable_settings import PortableSettings
 
-from packages.resonance_gui import config_repository
-from packages.resonance_gui.config_repository import (
+from packages.resonance_desktop import config_repository
+from packages.resonance_desktop.config_repository import (
     GuiPreferences,
     PORTABLE_SETTINGS_FILENAME,
     ResonanceConfigRepository,
@@ -31,18 +31,15 @@ def test_new_namespace_ignores_old_ini_and_registry(tmp_path):
 
 def test_default_construction_never_opens_registry(monkeypatch, tmp_path):
     opened = []
-    real_settings = QSettings
 
-    def portable_only(filename, format):
-        opened.append((filename, format))
-        assert Path(filename) == tmp_path / PORTABLE_SETTINGS_FILENAME
-        assert format == real_settings.Format.IniFormat
-        return real_settings(filename, format)
+    def portable_only(filename):
+        opened.append(filename)
+        return PortableSettings(filename)
 
-    portable_only.Format = real_settings.Format
-    monkeypatch.setattr(config_repository, "QSettings", portable_only)
+    monkeypatch.setattr(config_repository, "PortableSettings", portable_only)
     config_repository.create_portable_settings(tmp_path)
-    assert len(opened) == 1
+    assert opened == [tmp_path / PORTABLE_SETTINGS_FILENAME]
+    assert not opened[0].exists()
 
 
 def test_existing_defaults_are_preserved_in_clean_namespace(tmp_path):

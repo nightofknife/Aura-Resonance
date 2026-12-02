@@ -1,5 +1,5 @@
 """Backend-authored visits, explicit progress and cumulative resource snapshots."""
-from packages.resonance_gui.logic import (
+from packages.resonance_desktop.logic import (
     TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA, reduce_workflow_freight_progress,
 )
 

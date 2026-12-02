@@ -4,7 +4,7 @@ import pytest
 
 from packages.aura_core.utils.exceptions import StopTaskException
 from packages.aura_core.utils.task_errors import SubtaskFailed, recognition_failure, task_error_details
-from packages.resonance_gui.run_failure import present_run_failure
+from packages.resonance_desktop.run_failure import present_run_failure
 
 
 @pytest.mark.parametrize(("kind", "outcome", "expected"), [

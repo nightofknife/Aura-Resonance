@@ -125,7 +125,7 @@ def main() -> int:
 
         from packages.aura_core.observability.logging.coordinator import close_session
         from packages.aura_core.observability.logging.core_logger import logger
-        from packages.resonance_gui.paths import resolve_application_root
+        from packages.resonance_desktop.paths import resolve_application_root
 
         from .host import DesktopHost
 

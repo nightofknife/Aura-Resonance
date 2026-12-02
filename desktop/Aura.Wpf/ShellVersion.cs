@@ -26,7 +26,7 @@ internal static class ShellVersion
         }
         try
         {
-            var source = File.ReadAllText(Path.Combine(root, "packages", "resonance_gui", "__init__.py"));
+            var source = File.ReadAllText(Path.Combine(root, "packages", "resonance_desktop", "__init__.py"));
             var assignment = Regex.Match(source, """(?m)^__version__\s*=\s*["']([^"']+)["']""");
             return assignment.Success ? Canonical(assignment.Groups[1].Value) : "";
         }

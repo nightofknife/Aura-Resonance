@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import re
 
-from packages.resonance_gui import __version__
-from packages.resonance_gui.update_checker import _canonical_version, current_version_label
+from packages.resonance_desktop import __version__
+from packages.resonance_desktop.update_checker import _canonical_version, current_version_label
 
 
 CANONICAL_VERSION_RE = re.compile(r"^v\d+\.\d+\.\d+$")

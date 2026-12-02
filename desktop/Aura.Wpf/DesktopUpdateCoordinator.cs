@@ -419,7 +419,7 @@ internal sealed class DesktopUpdateCoordinator
         !Path.Exists(Path.Combine(_root, ".git"));
 
     private bool IsSourceTree() => File.Exists(Path.Combine(_root, "updater", "aura_updater.py")) &&
-        File.Exists(Path.Combine(_root, "packages", "resonance_gui", "__init__.py"));
+        File.Exists(Path.Combine(_root, "packages", "resonance_desktop", "__init__.py"));
 
     private string MethodPreferencePath => Path.Combine(_root, "user-data", "wpf-update-method.txt");
 

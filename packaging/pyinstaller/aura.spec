@@ -102,6 +102,7 @@ if INCLUDE_GUI:
     datas.append((str(APP_ICON), "packaging/assets"))
     update_resources = os.environ.get("AURA_PKG_UPDATE_MIRROR_RESOURCES", "")
     datas.extend((path, ".") for path in update_resources.split(os.pathsep) if path)
+    hiddenimports += collect_submodules("packages.resonance_desktop")
     hiddenimports += collect_submodules("packages.resonance_gui")
 
 

@@ -7,14 +7,14 @@ from math import isfinite
 from typing import Any
 
 from packages.aura_game.executable_locator import validate_executable_path
-from packages.resonance_gui import logic
-from packages.resonance_gui.affix_catalog import decimal_value, eligible_affixes, normalize_affix_inputs
-from packages.resonance_gui.battle_plan import normalize_battle_editor_inputs
-from packages.resonance_gui.config_repository import (
+from packages.resonance_desktop import logic
+from packages.resonance_desktop.affix_catalog import decimal_value, eligible_affixes, normalize_affix_inputs
+from packages.resonance_desktop.battle_plan import normalize_battle_editor_inputs
+from packages.resonance_desktop.config_repository import (
     PC_TRADE_CITY_OPTIONS, TRADE_PREVIEW_REQUEST_KEYS, normalize_prison_product_goods,
     normalize_target_executable_path,
 )
-from packages.resonance_gui.run_failure import present_run_failure
+from packages.resonance_desktop.run_failure import present_run_failure
 from packages.resonance_shared.freight_parameters import validate_freight_recovery_thresholds
 
 from .settings import (

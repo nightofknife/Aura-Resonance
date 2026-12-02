@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from packages.resonance_gui.logic import (
+from packages.resonance_desktop.logic import (
     TRADE_PROGRESS_EVENT,
     TRADE_PROGRESS_SCHEMA,
     WorkflowFreightProgressState,

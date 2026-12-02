@@ -62,7 +62,7 @@ def _emit(event: str, *, detached: bool = False, **fields: object) -> None:
 
 
 def _source_tree(root: Path) -> bool:
-    return (root / "updater" / "aura_updater.py").is_file() and (root / "packages" / "resonance_gui").is_dir()
+    return (root / "updater" / "aura_updater.py").is_file() and (root / "packages" / "resonance_desktop").is_dir()
 
 
 def _require_desktop_files(root: Path) -> Path:
@@ -113,7 +113,7 @@ def _check(root: Path, channel: updater.UpdateChannel) -> None:
     except updater.UpdateError as exc:
         reason = str(exc)
         if _source_tree(root):
-            from packages.resonance_gui.update_checker import current_version_label
+            from packages.resonance_desktop.update_checker import current_version_label
 
             current = current_version_label(base_path=root)
         else:

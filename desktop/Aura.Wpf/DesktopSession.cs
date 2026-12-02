@@ -82,7 +82,7 @@ public sealed class DesktopSession
 
     private static bool IsWorktree(string path) =>
         Directory.Exists(Path.Combine(path, "plans", "resonance_pc")) &&
-        Directory.Exists(Path.Combine(path, "packages", "resonance_gui"));
+        Directory.Exists(Path.Combine(path, "packages", "resonance_desktop"));
 
     public void Go(string destination)
     {

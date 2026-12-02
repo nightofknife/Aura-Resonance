@@ -9,81 +9,13 @@ import weakref
 from typing import Protocol
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, QThread, Qt, Signal
-from PySide6.QtGui import QKeySequence
+from packages.resonance_desktop.hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, shortcut_spec as _shortcut_spec, validate_hotkeys
 
-MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x4000
+MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
 _IDS = count(0x6000, 2)
 _MODIFIER_KEYS = {Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Shift, Qt.Key.Key_Meta,
                   Qt.Key.Key_AltGr, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R}
-_SPECIAL_KEYS = {
-    Qt.Key.Key_Backspace: 0x08, Qt.Key.Key_Tab: 0x09, Qt.Key.Key_Backtab: 0x09,
-    Qt.Key.Key_Return: 0x0D, Qt.Key.Key_Enter: 0x0D, Qt.Key.Key_Pause: 0x13,
-    Qt.Key.Key_CapsLock: 0x14, Qt.Key.Key_Escape: 0x1B, Qt.Key.Key_Space: 0x20,
-    Qt.Key.Key_PageUp: 0x21, Qt.Key.Key_PageDown: 0x22, Qt.Key.Key_End: 0x23,
-    Qt.Key.Key_Home: 0x24, Qt.Key.Key_Left: 0x25, Qt.Key.Key_Up: 0x26,
-    Qt.Key.Key_Right: 0x27, Qt.Key.Key_Down: 0x28, Qt.Key.Key_Insert: 0x2D,
-    Qt.Key.Key_Delete: 0x2E, Qt.Key.Key_NumLock: 0x90, Qt.Key.Key_ScrollLock: 0x91,
-}
-# RegisterHotKey needs a virtual key, not the printable character produced by it.
-_PUNCTUATION = {
-    ";": (0xBA, 0), ":": (0xBA, MOD_SHIFT), "=": (0xBB, 0), "+": (0xBB, MOD_SHIFT),
-    ",": (0xBC, 0), "<": (0xBC, MOD_SHIFT), "-": (0xBD, 0), "_": (0xBD, MOD_SHIFT),
-    ".": (0xBE, 0), ">": (0xBE, MOD_SHIFT), "/": (0xBF, 0), "?": (0xBF, MOD_SHIFT),
-    "`": (0xC0, 0), "~": (0xC0, MOD_SHIFT), "[": (0xDB, 0), "{": (0xDB, MOD_SHIFT),
-    "\\": (0xDC, 0), "|": (0xDC, MOD_SHIFT), "]": (0xDD, 0), "}": (0xDD, MOD_SHIFT),
-    "'": (0xDE, 0), '"': (0xDE, MOD_SHIFT),
-    **{symbol: (ord(digit), MOD_SHIFT) for symbol, digit in zip("!@#$%^&*()", "1234567890")},
-}
-
-
-def _shortcut_spec(value: str) -> tuple[str, int, int]:
-    if not isinstance(value, str):
-        raise ValueError("快捷键必须是文本")
-    value = value.strip()
-    if not value:
-        return "", 0, 0
-    sequence = QKeySequence.fromString(value, QKeySequence.SequenceFormat.PortableText)
-    if sequence.count() != 1:
-        raise ValueError("快捷键只能包含一次同时按键，不能使用连续组合")
-    combination = sequence[0]
-    key, qt_mods = combination.key(), combination.keyboardModifiers()
-    if key in _MODIFIER_KEYS or key == Qt.Key.Key_unknown or int(key) == 0:
-        raise ValueError("快捷键需要一个主键，不能仅使用修饰键")
-    if qt_mods & (Qt.KeyboardModifier.MetaModifier | Qt.KeyboardModifier.KeypadModifier
-                  | Qt.KeyboardModifier.GroupSwitchModifier):
-        raise ValueError("不支持 Windows 键、AltGr 或区分数字小键盘的组合")
-    if key == Qt.Key.Key_F12 or key == Qt.Key.Key_Print:
-        raise ValueError("F12 与 PrintScreen 是系统保留按键")
-    mods = (MOD_CONTROL if qt_mods & Qt.KeyboardModifier.ControlModifier else 0)
-    mods |= MOD_ALT if qt_mods & Qt.KeyboardModifier.AltModifier else 0
-    mods |= MOD_SHIFT if qt_mods & Qt.KeyboardModifier.ShiftModifier else 0
-    if key == Qt.Key.Key_Backtab:
-        mods |= MOD_SHIFT
-    number = int(key)
-    if ord("A") <= number <= ord("Z") or ord("0") <= number <= ord("9"):
-        vk = number
-    elif int(Qt.Key.Key_F1) <= number <= int(Qt.Key.Key_F24):
-        vk = 0x70 + number - int(Qt.Key.Key_F1)
-    elif key in _SPECIAL_KEYS:
-        vk = _SPECIAL_KEYS[key]
-    elif 0 <= number <= 0x10FFFF and chr(number) in _PUNCTUATION:
-        vk, extra_mods = _PUNCTUATION[chr(number)]
-        mods |= extra_mods
-    else:
-        raise ValueError("此按键不支持 Windows 全局快捷键")
-    if (mods & MOD_ALT and vk in {0x09, 0x1B, 0x20, 0x73}) or (
-        mods & MOD_CONTROL and vk == 0x1B
-    ) or (mods & MOD_CONTROL and mods & MOD_ALT and vk == 0x2E):
-        raise ValueError("此组合为 Windows 系统保留快捷键")
-    return sequence.toString(QKeySequence.SequenceFormat.PortableText), mods, vk
-
-
-def validate_hotkeys(start: str, stop: str) -> tuple[str, str]:
-    first, second = _shortcut_spec(start), _shortcut_spec(stop)
-    if first[0] and second[0] and first[1:] == second[1:]:
-        raise ValueError("开始与停止快捷键不能相同")
-    return first[0], second[0]
 
 
 class HotkeyBackend(Protocol):

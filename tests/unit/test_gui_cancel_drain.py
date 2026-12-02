@@ -15,7 +15,7 @@ from packages.aura_core.scheduler.cancellation import (
 )
 from packages.aura_game.runner import EmbeddedGameRunner
 from packages.resonance_gui.bridge import RunnerBridge
-from packages.resonance_gui.logic import PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF, PC_TRADE_TASK_REF
+from packages.resonance_desktop.logic import PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF, PC_TRADE_TASK_REF
 from plans.resonance_pc.src.services.input_bridge_service import ResonancePcInputBridgeService
 from plans.aura_base.src.platform.contracts import TargetRuntimeError
 

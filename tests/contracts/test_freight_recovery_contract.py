@@ -7,7 +7,7 @@ import yaml
 from jinja2.nativetypes import NativeEnvironment
 
 from packages.aura_core.scheduler.validation import InputValidator
-from packages.resonance_gui.logic import recovery_snapshot_task_input
+from packages.resonance_desktop.logic import recovery_snapshot_task_input
 from plans.resonance_pc.src.actions.city_trade_flow_pc_actions import (
     resonance_pc_auto_cycle_trade_flow,
     resonance_pc_finish_auto_cycle_trade,

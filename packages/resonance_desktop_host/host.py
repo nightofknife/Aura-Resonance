@@ -15,10 +15,10 @@ from packages.aura_core.config.loader import get_config_value
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.logging.log_session import get_log_session, resolve_log_root
 from packages.aura_game.executable_locator import find_registry_executables, validate_executable_path
-from packages.resonance_gui import logic
+from packages.resonance_desktop import logic
 from packages.resonance_gui.bridge import RunnerBridge
-from packages.resonance_gui.independent_progress_controller import IndependentProgressController
-from packages.resonance_gui.update_checker import find_available_update
+from packages.resonance_desktop.independent_progress_controller import IndependentProgressController
+from packages.resonance_desktop.update_checker import find_available_update
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA, battle_progress_summary
 
 from .settings import GAME_EXECUTABLE, GAME_NAME, Settings, object_value
