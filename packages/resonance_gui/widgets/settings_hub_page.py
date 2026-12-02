@@ -30,7 +30,12 @@ from packages.aura_game.executable_locator import (
     validate_executable_path,
 )
 
-from ..config_repository import ResonanceConfigRepository, TRADE_INPUTS_KEY
+from ..config_repository import (
+    ResonanceConfigRepository,
+    TARGET_EXECUTABLE_PATH_KEY,
+    TRADE_INPUTS_KEY,
+    normalize_target_executable_path,
+)
 from ..hotkeys import validate_hotkeys
 from .hotkey_edit import HotkeyEdit
 from .toggle_button import ToggleButton as QCheckBox
@@ -44,6 +49,7 @@ class SettingsHubPage(QWidget):
     backRequested = Signal()
     settingsSaved = Signal()
     gamePathSaved = Signal(str)
+    targetExecutablePathSaved = Signal(str)
     hotkeyRecordingChanged = Signal(bool)
     inputBridgeEnabledChanged = Signal(bool)
     inputBridgeStatusRequested = Signal()
@@ -63,7 +69,8 @@ class SettingsHubPage(QWidget):
         self.stack.currentChanged.connect(self._refresh_input_bridge)
         self.load_values()
         for signal in (
-            self.executable_path.textChanged, self.launch_if_needed.toggled,
+            self.executable_path.textChanged, self.target_executable_path.textChanged,
+            self.launch_if_needed.toggled,
             self.window_timeout.valueChanged, self.settle_rounds.valueChanged,
             self.close_mode.currentIndexChanged, self.close_timeout.valueChanged,
             self.close_on_failure.toggled, self.trade_arrival_timeout.valueChanged,
@@ -196,6 +203,16 @@ class SettingsHubPage(QWidget):
         self.detect_result.setWordWrap(True)
         self.executable_path.setToolTip("可以手动填写、浏览或检测游戏路径，点击保存设置后生效。")
         program_layout.addWidget(self.detect_result)
+        target_row = QHBoxLayout()
+        self.target_executable_path = QLineEdit(program)
+        self.target_executable_path.setPlaceholderText("留空则自动连接")
+        self.target_executable_path.setToolTip("填入后只连接此 EXE 启动的游戏窗口。")
+        self.target_browse_button = QPushButton("浏览…", program)
+        self.target_browse_button.clicked.connect(self._browse_target_executable)
+        target_row.addWidget(QLabel("指定连接目标", program))
+        target_row.addWidget(self.target_executable_path, 1)
+        target_row.addWidget(self.target_browse_button)
+        program_layout.addLayout(target_row)
         layout.addWidget(program)
 
         two_columns = QHBoxLayout()
@@ -343,6 +360,8 @@ class SettingsHubPage(QWidget):
 
     def _sync_input_bridge_controls(self) -> None:
         self.use_input_bridge.setEnabled(not self._bridge_task_active and not self._bridge_reinstalling)
+        self.target_executable_path.setEnabled(not self._bridge_task_active and not self._bridge_reinstalling)
+        self.target_browse_button.setEnabled(self.target_executable_path.isEnabled())
         self.bridge_reinstall_button.setEnabled(not self._bridge_task_active and not self._bridge_reinstalling)
         self.bridge_refresh_button.setEnabled(not self._bridge_status_pending and not self._bridge_reinstalling)
 
@@ -442,6 +461,13 @@ class SettingsHubPage(QWidget):
             self.executable_path.setText(path)
             self._check_game_path(path)
 
+    def _browse_target_executable(self) -> None:
+        current = self.target_executable_path.text().strip() or self.executable_path.text().strip()
+        start = str(Path(current).parent) if current else ""
+        path, _ = QFileDialog.getOpenFileName(self, "选择脚本要连接的游戏", start, "程序 (*.exe)")
+        if path:
+            self.target_executable_path.setText(path)
+
     def _check_game_path(self, value: str, *, message: str = "路径有效，点击保存后生效") -> bool:
         path = validate_executable_path(value, executable_name=GAME_EXECUTABLE_NAME)
         if path is None:
@@ -489,6 +515,7 @@ class SettingsHubPage(QWidget):
         if invalid_hotkey:
             self.show_hotkey_status(f"保存的快捷键无效，请重新设置：{invalid_hotkey}", error=True)
         self.executable_path.setText(str(self._settings.value("game/executable_path", "") or ""))
+        self.target_executable_path.setText(str(self._settings.value(TARGET_EXECUTABLE_PATH_KEY, "") or ""))
         self.launch_if_needed.setChecked(self._bool_value("game/launch_if_not_running", True))
         self.use_input_bridge.setChecked(self._bool_value("game/use_input_bridge", False))
         self.window_timeout.setValue(int(self._settings.value("game/window_timeout_sec", 90)))
@@ -505,7 +532,8 @@ class SettingsHubPage(QWidget):
         self.save_result.clear()
 
     def _form_values(self) -> tuple[object, ...]:
-        return (self.executable_path.text().strip(), self.launch_if_needed.isChecked(),
+        return (self.executable_path.text().strip(), self.target_executable_path.text().strip(),
+                self.launch_if_needed.isChecked(),
                 self.window_timeout.value(), self.settle_rounds.value(),
                 self.close_mode.currentData(), self.close_timeout.value(),
                 self.close_on_failure.isChecked(), self.trade_arrival_timeout.value(),
@@ -525,12 +553,23 @@ class SettingsHubPage(QWidget):
             self.save_result.setText(f"快捷键无效：{exc}")
             return
         path = self.executable_path.text().strip()
-        if path and not self._check_game_path(path):
+        previous_path = str(self._settings.value("game/executable_path", "") or "")
+        if path and path != previous_path and not self._check_game_path(path):
             self.save_result.setText("请检查游戏路径后再保存。")
             return
         path = self.executable_path.text().strip()
+        previous_target = str(self._settings.value(TARGET_EXECUTABLE_PATH_KEY, "") or "")
+        try:
+            target_path = normalize_target_executable_path(self.target_executable_path.text())
+        except ValueError as exc:
+            self.save_result.setText(str(exc))
+            return
+        if target_path != previous_target and (self._bridge_task_active or self._bridge_reinstalling):
+            self.save_result.setText("请先停止任务，再更改连接目标。")
+            return
         updates = {
             "game/executable_path": path,
+            TARGET_EXECUTABLE_PATH_KEY: target_path,
             "game/launch_if_not_running": self.launch_if_needed.isChecked(),
             "game/window_timeout_sec": self.window_timeout.value(),
             "game/max_settle_rounds": self.settle_rounds.value(),
@@ -574,10 +613,13 @@ class SettingsHubPage(QWidget):
             return
         self.start_hotkey.set_shortcut(start)
         self.stop_hotkey.set_shortcut(stop)
+        self.target_executable_path.setText(target_path)
         self._saved_values = self._form_values()
         self.save_result.setText("设置已保存")
         self._set_detection_status("路径已保存" if path else "未设置游戏路径", "")
         self.gamePathSaved.emit(path)
+        if target_path != previous_target:
+            self.targetExecutablePathSaved.emit(target_path)
         self.settingsSaved.emit()
 
     def startup_inputs(self) -> dict[str, object]:

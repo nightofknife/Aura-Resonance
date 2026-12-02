@@ -10,13 +10,15 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import psutil
 import win32con
 import win32gui
+import win32process
 
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.utils.exceptions import StopTaskException
 from packages.aura_core.utils.task_errors import recognition_failure
-from packages.aura_game.executable_locator import validate_executable_path
+from packages.aura_game.executable_locator import validate_executable_path, windows_executable_paths_match
 
+from ....aura_base.src.platform.runtime_config import resolve_runtime_config
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 
 
@@ -131,23 +133,33 @@ def _compact_state(result: Dict[str, Any], round_index: int, action: str = "dete
     }
 
 
-def _matching_processes() -> List[Dict[str, Any]]:
+def _matching_processes(target_executable: str | None = None) -> List[Dict[str, Any]]:
     matches: List[Dict[str, Any]] = []
     for process in psutil.process_iter(["pid", "name", "exe", "create_time"]):
         try:
-            if str(process.info.get("name") or "").casefold() != PROCESS_NAME.casefold():
+            name = str(process.info.get("name") or "")
+            executable = str(process.info.get("exe") or "")
+            matches_target = (
+                windows_executable_paths_match(executable, target_executable)
+                if target_executable else name.casefold() == PROCESS_NAME.casefold()
+            )
+            if not matches_target:
                 continue
             matches.append(
                 {
                     "pid": int(process.info["pid"]),
-                    "name": str(process.info.get("name") or ""),
-                    "exe": str(process.info.get("exe") or ""),
+                    "name": name,
+                    "exe": executable,
                     "create_time": float(process.info.get("create_time") or 0.0),
                 }
             )
         except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
             continue
     return sorted(matches, key=lambda item: float(item["create_time"]), reverse=True)
+
+
+def _selected_executable(config: Any) -> str | None:
+    return resolve_runtime_config(config).target.exe_path_exact if config is not None else None
 
 
 def _resolve_target(windows_diagnostics: Any) -> Optional[Dict[str, Any]]:
@@ -171,15 +183,19 @@ def _resolve_executable(explicit_path: Optional[str]) -> Path:
     )
 
 
-def _wait_for_target(windows_diagnostics: Any, timeout_sec: float, launched_pid: Optional[int]) -> Dict[str, Any]:
+def _wait_for_target(
+    windows_diagnostics: Any, timeout_sec: float, launched_pid: Optional[int], *, require_pid: bool = False
+) -> Dict[str, Any]:
     deadline = time.monotonic() + max(float(timeout_sec), 0.1)
     last_error: Optional[BaseException] = None
     while time.monotonic() < deadline:
         try:
             target = _resolve_target(windows_diagnostics)
-            if target is not None:
+            if target is not None and (not require_pid or launched_pid is None or target.get("pid") == launched_pid):
                 return target
         except BaseException as exc:  # Keep the final diagnostics detail for the task error.
+            if require_pid and getattr(exc, "code", None) == "window_target_ambiguous":
+                raise
             last_error = exc
         if launched_pid is not None and not psutil.pid_exists(int(launched_pid)):
             raise StopTaskException(
@@ -211,6 +227,7 @@ def _first_update_button_hit(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     windows_diagnostics="plans/aura_base/windows_diagnostics",
     app="plans/aura_base/app",
     ocr="plans/aura_base/ocr",
+    config="core/config",
 )
 def resonance_pc_enter_main(
     executable_path: Optional[str] = None,
@@ -225,12 +242,14 @@ def resonance_pc_enter_main(
     windows_diagnostics: Any = None,
     app: Any = None,
     ocr: Any = None,
+    config: Any = None,
 ) -> Dict[str, Any]:
-    configured_executable = _resolve_executable(executable_path)
     if any(service is None for service in (process_manager, windows_diagnostics, app, ocr)):
         raise RuntimeError("process_manager/windows_diagnostics/app/ocr services are required")
+    target_executable = _selected_executable(config)
+    configured_executable = Path(target_executable) if target_executable else _resolve_executable(executable_path)
     target = _resolve_target(windows_diagnostics)
-    running = _matching_processes()
+    running = _matching_processes(target_executable)
     launched = False
     launch_result: Optional[Dict[str, Any]] = None
     launched_pid: Optional[int] = None
@@ -238,11 +257,15 @@ def resonance_pc_enter_main(
         if not bool(launch_if_not_running):
             raise StopTaskException("Resonance PC is not running and launch_if_not_running is false.",
                                     success=False, details={"code": "window_not_found"})
+        if target_executable and not configured_executable.is_file():
+            raise StopTaskException("找不到指定连接的游戏 EXE，请检查文件路径。", success=False)
+        launch_options = {"strict_executable": True} if target_executable else {}
         launch_result = dict(
             process_manager.start_process(
                 identifier=PROCESS_IDENTIFIER,
                 executable_path=str(configured_executable),
                 cwd=str(configured_executable.parent),
+                **launch_options,
             )
             or {}
         )
@@ -258,7 +281,9 @@ def resonance_pc_enter_main(
         launched_pid = int(running[0]["pid"])
 
     if target is None:
-        target = _wait_for_target(windows_diagnostics, window_timeout_sec, launched_pid)
+        target = _wait_for_target(
+            windows_diagnostics, window_timeout_sec, launched_pid, require_pid=bool(target_executable)
+        )
     target_pid = int(target["pid"]) if target.get("pid") is not None else launched_pid
     logger.info("[PcEnterMain] target ready hwnd=%s pid=%s launched=%s", target.get("hwnd"), target_pid, launched)
     resolution_check = resonance_pc_require_client_resolution(app=app)
@@ -333,21 +358,20 @@ def resonance_pc_enter_main(
     )
 
 
-def _process_is_alive(pid: int) -> bool:
+def _process_is_alive(process: psutil.Process) -> bool:
     try:
-        process = psutil.Process(int(pid))
         return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
         return False
 
 
-def _wait_for_process_exit(pid: int, timeout_sec: float) -> bool:
+def _wait_for_process_exit(process: psutil.Process, timeout_sec: float) -> bool:
     deadline = time.monotonic() + max(float(timeout_sec), 0.0)
     while time.monotonic() < deadline:
-        if not _process_is_alive(pid):
+        if not _process_is_alive(process):
             return True
         time.sleep(0.1)
-    return not _process_is_alive(pid)
+    return not _process_is_alive(process)
 
 
 @action_info(
@@ -356,17 +380,19 @@ def _wait_for_process_exit(pid: int, timeout_sec: float) -> bool:
     read_only=False,
     description="Close the verified Resonance PC target window and optionally terminate it after timeout.",
 )
-@requires_services(windows_diagnostics="plans/aura_base/windows_diagnostics")
+@requires_services(windows_diagnostics="plans/aura_base/windows_diagnostics", config="core/config")
 def resonance_pc_close_game(
     graceful_timeout_sec: float = 10.0,
     force_after_timeout: bool = True,
     windows_diagnostics: Any = None,
+    config: Any = None,
 ) -> Dict[str, Any]:
     if windows_diagnostics is None:
         raise RuntimeError("windows_diagnostics service is required")
 
+    target_executable = _selected_executable(config)
     target = _resolve_target(windows_diagnostics)
-    running = _matching_processes()
+    running = _matching_processes(target_executable) if target is None else []
     if target is None and not running:
         return {
             "success": True,
@@ -380,45 +406,46 @@ def resonance_pc_close_game(
     if target is not None:
         pid = int(target.get("pid") or 0)
         hwnd = int(target.get("hwnd") or 0)
-        process_name = str(target.get("process_name") or "")
-        if not pid or process_name.casefold() != PROCESS_NAME.casefold():
+        created_at = target.get("process_create_time")
+        if not pid or not hwnd or created_at is None:
             raise StopTaskException("Refusing to close an unverified Resonance PC target process.", success=False)
     else:
+        if target_executable:
+            raise StopTaskException("指定的游戏没有可验证的窗口，无法关闭。", success=False)
         if len(running) != 1:
             raise StopTaskException(
                 f"Resonance PC close is ambiguous: {len(running)} matching processes exist without a target window.",
                 success=False,
             )
         pid = int(running[0]["pid"])
+        created_at = running[0]["create_time"]
         hwnd = 0
 
     method = "wm_close"
-    if hwnd and win32gui.IsWindow(hwnd):
-        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
-        logger.info("[PcCloseGame] posted WM_CLOSE hwnd=%s pid=%s", hwnd, pid)
-    if _wait_for_process_exit(pid, graceful_timeout_sec):
-        return {
-            "success": True,
-            "status": "stopped",
-            "reason": None,
-            "message": "Resonance PC closed.",
-            "pid": pid,
-            "method": method,
-        }
-
-    if not bool(force_after_timeout):
-        raise StopTaskException(
-            f"Resonance PC did not exit within {float(graceful_timeout_sec):.1f}s after WM_CLOSE.",
-            success=False,
-        )
-
     try:
         process = psutil.Process(pid)
-        if process.name().casefold() != PROCESS_NAME.casefold():
-            raise StopTaskException("Refusing to terminate a PID that no longer belongs to Resonance PC.", success=False)
-        process.terminate()
-        process.wait(timeout=5.0)
-        method = "terminate"
+        matches_target = (
+            windows_executable_paths_match(process.exe(), target_executable)
+            if target_executable else process.name().casefold() == PROCESS_NAME.casefold()
+        )
+        if not matches_target or process.create_time() != created_at or not process.is_running():
+            raise StopTaskException("游戏进程已变化，已停止关闭操作。", success=False)
+        if hwnd and win32gui.IsWindow(hwnd):
+            if win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
+                raise StopTaskException("游戏窗口已变化，已停止关闭操作。", success=False)
+            win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            logger.info("[PcCloseGame] posted WM_CLOSE hwnd=%s pid=%s", hwnd, pid)
+        elif target_executable:
+            raise StopTaskException("指定的游戏窗口已消失，已停止关闭操作。", success=False)
+        if not _wait_for_process_exit(process, graceful_timeout_sec):
+            if not bool(force_after_timeout):
+                raise StopTaskException(
+                    f"Resonance PC did not exit within {float(graceful_timeout_sec):.1f}s after WM_CLOSE.",
+                    success=False,
+                )
+            process.terminate()
+            process.wait(timeout=5.0)
+            method = "terminate"
     except psutil.NoSuchProcess:
         pass
     except psutil.TimeoutExpired as exc:

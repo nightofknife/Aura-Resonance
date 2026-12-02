@@ -1,0 +1,12 @@
+{
+  "source_commit": "51e4710a",
+  "directory": "plans/resonance_pc/assets/input_bridge",
+  "sha256": {
+    "licenses/MinHook.txt": "4f21f857550d7be854da6ea5f2da4e6775ca4e3fbb535e4f3d961c47d0bf3335",
+    "licenses/nlohmann-json.txt": "6f48a03625699eea99e599744efea0bf9c9dd67a669e65554df1cd726b8a2477",
+    "profiles/unity-2019.4.40f1c1.json": "35152f2b2319fbd704c95dff0ef9e3fa22acad4d5ae3491f169f46515737ce3f",
+    "resonance_bridge_bootstrap.dll": "c4082ca970a48649d6dbb2562e233c75f2fcc477c7dd953ed8935819c71a9455",
+    "resonance_bridge_host.dll": "dd61cc1c0467ad0404413eb307f2d59f6bf8a2e9ed8effda288f3214e49d2cec",
+    "resonance_bridge_loader.exe": "d04cbd15e2e2f13627b18ca996ea66c4c559da3a1ccc1a54d8caba3cbf68b989"
+  }
+}

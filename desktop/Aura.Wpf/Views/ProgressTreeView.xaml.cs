@@ -153,11 +153,9 @@ internal partial class ProgressTreeView : UserControl
             _layout = nextLayout;
             _cards.Clear();
             _edges.Clear();
-            Diagram.Content = _nodes.Count == 0 ? null : new Border
-            {
-                Padding = new Thickness(8, 8, 18, 18),
-                Child = BuildLane(_nodes)
-            };
+            var scene = _nodes.Count == 0 ? null : BuildLane(_nodes);
+            if (scene != null) scene.LayoutTransform = (Transform)FindResource("TreeDiagramScale");
+            Diagram.Content = scene == null ? null : new Border { Padding = new Thickness(8), Child = scene };
             if (focusedId != null && _cards.TryGetValue(focusedId, out var focused))
                 focused.Focus();
         }

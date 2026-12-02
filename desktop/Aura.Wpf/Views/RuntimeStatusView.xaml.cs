@@ -24,7 +24,7 @@ internal partial class RuntimeStatusView : UserControl
     private readonly Dictionary<string, TimelineRow> _rows = new(StringComparer.Ordinal);
     private RuntimeSnapshot? _previous;
     private (string Kind, string Task, string Unit, FreightProgress? Freight, long? PlanRevision)? _meterScope;
-    private (bool Workflow, bool Wide)? _arrangement;
+    private (bool Workflow, bool Wide, bool TreeFirst)? _arrangement;
     private bool _stopPending;
 
     internal RuntimeStatusView(RunStatusModel model, DesktopSession session)
@@ -37,12 +37,14 @@ internal partial class RuntimeStatusView : UserControl
         CurrentStatusIcon.IsVisibleChanged += CurrentStatusVisibilityChanged;
         Loaded += (_, _) =>
         {
+            LayoutUpdated += FitTreeArea;
             AttachCurrentStatusIcon();
             _model.Changed += Refresh;
             Refresh();
         };
         Unloaded += (_, _) =>
         {
+            LayoutUpdated -= FitTreeArea;
             _model.Changed -= Refresh;
             DetachCurrentStatusIcon();
             _previous = null;
@@ -328,14 +330,47 @@ internal partial class RuntimeStatusView : UserControl
     {
         var workflow = WorkflowCard.Visibility == Visibility.Visible;
         var wide = workflow && width >= TwoColumnWidth;
-        if (_arrangement == (workflow, wide))
+        var treeFirst = workflow && !wide && (Open(FreightHost) || Open(BattleSection));
+        if (_arrangement == (workflow, wide, treeFirst))
             return;
-        _arrangement = (workflow, wide);
+        _arrangement = (workflow, wide, treeFirst);
         TimelineColumn.Width = wide ? TimelineWidth : new GridLength(0);
         ColumnGap.Width = wide ? CardGap : new GridLength(0);
         RowGap.Height = workflow && !wide ? CardGap : new GridLength(0);
         Grid.SetColumnSpan(WorkflowCard, wide ? 1 : 3);
-        Grid.SetRow(CurrentCard, workflow && !wide ? 2 : 0);
+        Grid.SetRow(WorkflowCard, treeFirst ? 2 : 0);
+        Grid.SetRow(CurrentCard, workflow && !wide && !treeFirst ? 2 : 0);
+    }
+
+    private static bool Open(Expander section) => section.IsExpanded && section.Visibility == Visibility.Visible;
+
+    private void FitTreeArea(object? sender, EventArgs e)
+    {
+        if (!IsVisible || !RuntimeLayout.IsVisible || !TreeArea.IsArrangeValid) return;
+        ArrangeCards(RuntimeLayout.ActualWidth);
+        bool freight = Open(FreightHost), battle = Open(BattleSection);
+        if (FreightRow.Height.IsStar != freight)
+            FreightRow.Height = freight ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        if (BattleRow.Height.IsStar != battle)
+            BattleRow.Height = battle ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        if (!freight && !battle)
+        {
+            if (!double.IsNaN(TreeArea.Height)) TreeArea.ClearValue(HeightProperty);
+            return;
+        }
+
+        // The outer page is scrollable, so its stack measures children with infinite height.
+        // Use the unscrolled position inside that stack: manual scrolling must not resize the tree.
+        var top = TreeArea.TranslatePoint(new Point(), PageContent).Y + PageContent.Margin.Top;
+        var bottom = PageContent.Margin.Bottom + CurrentCard.Padding.Bottom + CurrentCard.BorderThickness.Bottom;
+        var available = PageScroll.ViewportHeight - top - bottom;
+        // Even in a very short window keep one node readable per open section. The page can
+        // then scroll to the remaining controls, including the workflow summary on narrow screens.
+        static double Minimum(Expander section, bool open) => open ? 180 :
+            section.Visibility == Visibility.Visible ? section.DesiredSize.Height : 0;
+        var height = Math.Max(Math.Floor(available), Minimum(FreightHost, freight) + Minimum(BattleSection, battle));
+        if (double.IsNaN(TreeArea.Height) || Math.Abs(TreeArea.Height - height) >= 1)
+            TreeArea.Height = height;
     }
 
     private async void StopClicked(object sender, RoutedEventArgs e)

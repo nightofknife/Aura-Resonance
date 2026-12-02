@@ -151,8 +151,8 @@
                     <StackPanel Margin="0,0,10,12">
                         <Border Style="{StaticResource SettingsCard}">
                             <StackPanel>
-                                <TextBlock Text="游戏程序" Style="{StaticResource SettingHeading}" />
-                                <TextBlock Text="自动启动游戏时使用此路径。" Style="{DynamicResource CaptionStyle}"
+                                <TextBlock Text="自动启动游戏路径" Style="{StaticResource SettingHeading}" />
+                                <TextBlock Text="自动查找目标时，流程启动游戏使用此路径。" Style="{DynamicResource CaptionStyle}"
                                            Margin="0,3,0,10" />
                                 <DockPanel>
                                     <Button x:Name="DetectButton" DockPanel.Dock="Right" Content="检测" Click="DetectClicked"
@@ -163,6 +163,21 @@
                                 </DockPanel>
                                 <TextBlock x:Name="Detection" Style="{DynamicResource CaptionStyle}" Margin="0,7,0,0"
                                            TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource SettingsCard}">
+                            <StackPanel>
+                                <TextBlock Text="指定连接目标" Style="{StaticResource SettingHeading}" />
+                                <TextBlock Text="填写游戏程序的完整路径。留空时自动查找游戏。"
+                                           Style="{DynamicResource CaptionStyle}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                <DockPanel>
+                                    <Button x:Name="TargetBrowseButton" DockPanel.Dock="Right" Content="浏览…"
+                                            Click="TargetBrowseClicked" AutomationProperties.Name="浏览连接目标"
+                                            Margin="6,0,0,0" MinHeight="32" />
+                                    <TextBox x:Name="TargetExecutablePath" MinHeight="32"
+                                             AutomationProperties.Name="指定连接目标的游戏程序路径" />
+                                </DockPanel>
                             </StackPanel>
                         </Border>
 

@@ -31,7 +31,13 @@ from packages.aura_core.observability.logging.core_logger import logger
 
 from .bridge import RunnerBridge
 from .hotkeys import GlobalHotkeyManager
-from .config_repository import GuiPreferences, ResonanceConfigRepository, TRADE_PREVIEW_REQUEST_KEYS
+from .config_repository import (
+    GuiPreferences,
+    ResonanceConfigRepository,
+    TARGET_EXECUTABLE_PATH_KEY,
+    TRADE_PREVIEW_REQUEST_KEYS,
+    normalize_target_executable_path,
+)
 from .logic import (
     PC_AFFIX_REFRESH_TASK_REF,
     PC_AFFIX_REFRESH_READ_TASK_REF,
@@ -95,6 +101,7 @@ class ResonanceMainWindow(QMainWindow):
     requestCancelCurrent = Signal()
     requestBridgeClose = Signal()
     requestInputBridgeEnabled = Signal(bool)
+    requestTargetExecutablePath = Signal(str)
     requestInputBridgeStatus = Signal()
     requestReinstallInputBridge = Signal()
 
@@ -148,6 +155,7 @@ class ResonanceMainWindow(QMainWindow):
         self._sync_workflow_settings()
         self._wire_bridge()
         self._sync_input_bridge_setting()
+        self.requestTargetExecutablePath.emit(self._target_executable_path())
         self.updateCheckCompleted.connect(self._show_available_update)
         self._setup_global_hotkeys(hotkey_backend)
         if initialize_on_startup:
@@ -375,6 +383,7 @@ class ResonanceMainWindow(QMainWindow):
         self.settings_page.gamePathSaved.connect(
             lambda path: self.workflow_page.startup_path_label.setText(f"游戏路径：{path or '未设置'}")
         )
+        self.settings_page.targetExecutablePathSaved.connect(self._on_target_executable_path_saved)
         self.settings_page.inputBridgeEnabledChanged.connect(self._sync_input_bridge_setting)
         self.settings_page.inputBridgeStatusRequested.connect(self.requestInputBridgeStatus.emit)
         self.settings_page.inputBridgeReinstallRequested.connect(self._reinstall_input_bridge)
@@ -495,6 +504,7 @@ class ResonanceMainWindow(QMainWindow):
         self.requestCancelCurrent.connect(self._bridge.cancel_current)
         self.requestBridgeClose.connect(self._bridge.close)
         self.requestInputBridgeEnabled.connect(self._bridge.set_input_bridge_enabled)
+        self.requestTargetExecutablePath.connect(self._bridge.set_target_executable_path)
         self.requestInputBridgeStatus.connect(self._bridge.refresh_input_bridge)
         self.requestReinstallInputBridge.connect(self._bridge.reinstall_input_bridge)
         self._bridge.inputBridgeStatusChanged.connect(self.settings_page.show_input_bridge_status)
@@ -687,8 +697,16 @@ class ResonanceMainWindow(QMainWindow):
             if isinstance(value, str) else bool(value)
         )
 
+    def _target_executable_path(self) -> str:
+        return str(self._settings.value(TARGET_EXECUTABLE_PATH_KEY, "") or "")
+
+    @Slot(str)
+    def _on_target_executable_path_saved(self, path: str) -> None:
+        self.requestTargetExecutablePath.emit(path)
+        self.requestRefreshTarget.emit()
+
     def _sync_workflow_settings(self) -> None:
-        path = str(self._settings.value("game/executable_path", "") or "")
+        path = self._target_executable_path() or str(self._settings.value("game/executable_path", "") or "")
         self.workflow_page.startup_path_label.setText(f"游戏路径：{path or '未设置'}")
         startup = self.settings_page.startup_inputs()
         close = self.settings_page.close_inputs()
@@ -766,7 +784,10 @@ class ResonanceMainWindow(QMainWindow):
             if "startup" in steps:
                 validating = "进入主界面"
                 snapshots["startup"] = self.workflow_page.startup_inputs()
-                if snapshots["startup"].get("launch_if_not_running", True):
+                target_path = normalize_target_executable_path(self._target_executable_path())
+                if target_path:
+                    snapshots["startup"]["executable_path"] = target_path
+                elif snapshots["startup"].get("launch_if_not_running", True):
                     path = str(snapshots["startup"].get("executable_path") or "").strip()
                     if not path:
                         raise ValueError("游戏路径为空，请到设置中填写或点击检测。")
@@ -1719,9 +1740,13 @@ class ResonanceMainWindow(QMainWindow):
     def _set_global_target_status(self, payload: dict[str, Any]) -> None:
         target = payload.get("target") if isinstance(payload.get("target"), dict) else {}
         ready = bool(payload.get("ok")) and bool(target.get("visible", True))
+        selected_path = str(payload.get("target_executable_path") or "")
         self.global_target_label.setText(
-            f"● {target.get('title') or '已连接窗口'}" if ready else "● 未连接窗口"
+            f"● {target.get('title') or '已连接窗口'}" if ready
+            else "● 等待指定游戏" if selected_path else "● 未连接窗口"
         )
+        detail = str(payload.get("error") or "")
+        self.global_target_label.setToolTip("\n".join(filter(None, (selected_path, detail))))
         self.global_target_label.setProperty("status", "success" if ready else "warning")
         self.global_target_label.style().unpolish(self.global_target_label)
         self.global_target_label.style().polish(self.global_target_label)

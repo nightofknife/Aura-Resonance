@@ -10,6 +10,8 @@ import win32api
 import win32gui
 import win32process
 
+from packages.aura_game.executable_locator import windows_executable_paths_match
+
 from ..contracts import TargetRuntimeError
 from ..runtime_config import RuntimeTargetConfig
 from .dpi import native_client_rect, physical_client_rect, physical_window_rect
@@ -153,11 +155,17 @@ def _pick_best_candidate(candidates: list[WindowCandidate], config: RuntimeTarge
     if not candidates:
         raise TargetRuntimeError(
             "window_not_found",
-            "No candidate window matched the configured selectors.",
+            (
+                "No matching game window is running from the selected executable."
+                if config.exe_path_exact else "No candidate window matched the configured selectors."
+            ),
             {"target": _summarize_target_config(config)},
         )
     if len(candidates) == 1:
         return candidates[0]
+
+    if config.exe_path_exact and len({candidate.pid for candidate in candidates}) > 1:
+        raise _ambiguous_target(candidates, config, "Multiple game processes are using the selected executable.")
 
     foreground = [candidate for candidate in candidates if candidate.foreground]
     if len(foreground) == 1:
@@ -179,9 +187,13 @@ def _pick_best_candidate(candidates: list[WindowCandidate], config: RuntimeTarge
             return newest[0]
         candidates = newest
 
-    raise TargetRuntimeError(
+    raise _ambiguous_target(candidates, config, "Multiple windows matched the configured selectors.")
+
+
+def _ambiguous_target(candidates: list[WindowCandidate], config: RuntimeTargetConfig, message: str) -> TargetRuntimeError:
+    return TargetRuntimeError(
         "window_target_ambiguous",
-        "Multiple windows matched the configured selectors.",
+        message,
         {
             "target": _summarize_target_config(config),
             "count": len(candidates),
@@ -227,6 +239,10 @@ def _matches_common_filters(candidate: WindowCandidate, config: RuntimeTargetCon
         if (candidate.process_name or "").lower() != str(config.process_name).lower():
             return False
     if config.pid is not None and config.mode != "process" and candidate.pid != config.pid:
+        return False
+    if config.exe_path_exact and (
+        candidate.pid is None or not windows_executable_paths_match(candidate.exe_path, config.exe_path_exact)
+    ):
         return False
     if config.exe_path_contains and str(config.exe_path_contains).lower() not in (candidate.exe_path or "").lower():
         return False

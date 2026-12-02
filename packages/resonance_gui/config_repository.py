@@ -9,6 +9,8 @@ from typing import Any, Mapping
 
 from PySide6.QtCore import QSettings
 
+from packages.aura_game.executable_locator import normalize_windows_executable_path
+
 from .paths import resolve_application_root
 from .logic import (
     CALCULATION_RECORDING_TARGETS,
@@ -51,10 +53,27 @@ _LEGACY_DEFAULT_PC_TRADE_CITY_ID_SETS = (
 )
 _CITY_DEFAULTS_VERSION = 2
 PORTABLE_SETTINGS_FILENAME = "gui-settings-layout-v2.ini"
+TARGET_EXECUTABLE_PATH_KEY = "game/target_executable_path"
 TRADE_INPUTS_KEY = "trade/two_mode_inputs_json"
 TRADE_PREVIEW_INPUTS_KEY = "trade_preview/two_mode_inputs_json"
 MARKET_PROXY_KEY = "trade/market_proxy_json"
 MAX_BOOK_LIMIT_PER_STOP = 2_147_483_647
+
+
+def normalize_target_executable_path(value: Any) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("指定连接目标必须是 EXE 的完整路径。")
+    text = value.strip()
+    if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
+        text = text[1:-1]
+    if not text:
+        return ""
+    path = normalize_windows_executable_path(text)
+    if path is None:
+        raise ValueError("请填写 EXE 的完整路径，或留空使用自动连接。")
+    return path
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,7 @@ from packages.resonance_gui.affix_catalog import decimal_value, eligible_affixes
 from packages.resonance_gui.battle_plan import normalize_battle_editor_inputs
 from packages.resonance_gui.config_repository import (
     PC_TRADE_CITY_OPTIONS, TRADE_PREVIEW_REQUEST_KEYS, normalize_prison_product_goods,
+    normalize_target_executable_path,
 )
 from packages.resonance_gui.run_failure import present_run_failure
 from packages.resonance_shared.freight_parameters import validate_freight_recovery_thresholds
@@ -138,14 +139,18 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
     return logic.normalize_trade_task_inputs(values)
 
 
-def _lifecycle_inputs(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+def _lifecycle_inputs(
+    base: dict[str, Any], patch: dict[str, Any], *, target_executable_path: str = "",
+) -> dict[str, Any]:
     result = {key: patch.get(key, value) for key, value in base.items()}
     for key, value in result.items():
         if key in GAME_INTEGER_RANGES:
             integer(value, *GAME_INTEGER_RANGES[key], key)
         elif isinstance(base[key], bool) and type(value) is not bool:
             raise ValueError(f"{key}必须为布尔值。")
-    if result.get("launch_if_not_running"):
+    if target_executable_path:
+        result["executable_path"] = normalize_target_executable_path(target_executable_path)
+    elif result.get("launch_if_not_running"):
         path = str(result.get("executable_path") or "").strip()
         if not path:
             raise ValueError("游戏路径为空，请到设置中填写或点击检测。")
@@ -155,7 +160,9 @@ def _lifecycle_inputs(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, 
     return result
 
 
-def prepare_workflow(settings: Settings, rows: Any, options: dict[str, Any]) -> tuple[list[RunRequest], bool]:
+def prepare_workflow(
+    settings: Settings, rows: Any, options: dict[str, Any], *, target_executable_path: str = "",
+) -> tuple[list[RunRequest], bool]:
     if not isinstance(rows, list) or not rows:
         raise ValueError("请至少启用一个任务。")
     workflow = settings.get("workflow")
@@ -176,8 +183,11 @@ def prepare_workflow(settings: Settings, rows: Any, options: dict[str, Any]) -> 
             inputs = object_value(item.get("inputs", {}), label)
             if step in {"startup", "close"}:
                 task_name = "enter_main" if step == "startup" else "close_game"
-                requests.append(RunRequest(f"tasks:game_startup_pc.yaml:{task_name}", label,
-                                           _lifecycle_inputs(workflow[step], inputs), timeout, step=step))
+                lifecycle = _lifecycle_inputs(
+                    workflow[step], inputs, target_executable_path=target_executable_path if step == "startup" else "",
+                )
+                requests.append(RunRequest(f"tasks:game_startup_pc.yaml:{task_name}", label, lifecycle,
+                                           timeout, step=step))
             elif step == "trade":
                 trade = freight_inputs(settings, inputs)
                 resources = []

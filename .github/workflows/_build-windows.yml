@@ -65,6 +65,13 @@ jobs:
             -OutputRoot ".runtime\artifacts" `
             -AssetRepository $env:GITHUB_REPOSITORY
 
+      - name: Verify staged GUI migration layout and retained game assets
+        if: inputs.profile == 'cpu' && contains(fromJSON('["v1.12.2-E.8","v1.12.2-E.9","v1.12.2-E.10"]'), inputs.release_label)
+        shell: pwsh
+        env:
+          RELEASE_LABEL: ${{ inputs.release_label }}
+        run: python -m scripts.release.verify_gui_migration ".runtime/artifacts/AuraResonance-$env:RELEASE_LABEL-win-x64-cpu.zip" $env:RELEASE_LABEL
+
       - name: Upload validated release artifact
         uses: actions/upload-artifact@v4
         with:

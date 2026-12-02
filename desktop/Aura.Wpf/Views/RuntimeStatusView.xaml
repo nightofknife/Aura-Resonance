@@ -19,9 +19,9 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+    <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   AutomationProperties.AutomationId="RuntimeStatusScroll" AutomationProperties.Name="运行状态内容">
-        <StackPanel Margin="16,6,16,20" MaxWidth="1320">
+        <StackPanel x:Name="PageContent" Margin="16,6,16,20">
             <DockPanel LastChildFill="True" Margin="0,0,0,8">
                 <Border x:Name="StatusBadge" DockPanel.Dock="Right" VerticalAlignment="Top"
                         BorderThickness="1" CornerRadius="16" Padding="10,5" Margin="8,0,0,6"
@@ -155,16 +155,24 @@
                                 </StackPanel>
                             </Border>
                         </ContentControl>
-                        <Expander x:Name="FreightHost" Header="货运任务进度" Margin="0,12,0,0"
-                                  Visibility="Collapsed" HorizontalContentAlignment="Stretch"
-                                  Expanded="FreightSectionExpanded"
-                                  AutomationProperties.AutomationId="RuntimeFreightProgress"
-                                  AutomationProperties.Name="货运任务进度" />
-                        <Expander x:Name="BattleSection" Header="战斗任务进度" Margin="0,14,0,0"
-                                  Visibility="Collapsed" HorizontalContentAlignment="Stretch"
-                                  Expanded="BattleSectionExpanded"
-                                  AutomationProperties.AutomationId="RuntimeBattleProgress"
-                                  AutomationProperties.Name="战斗任务进度" />
+                        <Grid x:Name="TreeArea">
+                            <Grid.RowDefinitions>
+                                <RowDefinition x:Name="FreightRow" Height="Auto" />
+                                <RowDefinition x:Name="BattleRow" Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Expander x:Name="FreightHost" Header="货运任务进度" Margin="0,12,0,0"
+                                      Visibility="Collapsed" VerticalAlignment="Stretch"
+                                      HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                      Expanded="FreightSectionExpanded"
+                                      AutomationProperties.AutomationId="RuntimeFreightProgress"
+                                      AutomationProperties.Name="货运任务进度" />
+                            <Expander x:Name="BattleSection" Grid.Row="1" Header="战斗任务进度" Margin="0,14,0,0"
+                                      Visibility="Collapsed" VerticalAlignment="Stretch"
+                                      HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                      Expanded="BattleSectionExpanded"
+                                      AutomationProperties.AutomationId="RuntimeBattleProgress"
+                                      AutomationProperties.Name="战斗任务进度" />
+                        </Grid>
                     </StackPanel>
                 </Border>
             </Grid>

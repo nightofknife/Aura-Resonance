@@ -105,7 +105,6 @@ internal partial class ProgressTreeView
         _edgeShift.X = _edgeShift.Y = 0;
         _startAnchors = [];
         _pendingReveal = false;
-        Diagram.ClearValue(HeightProperty);
     }
 
     private void RequestCameraFrame()
@@ -135,6 +134,16 @@ internal partial class ProgressTreeView
     private static Point CenterOf(FrameworkElement card, Visual relativeTo) =>
         card.TransformToAncestor(relativeTo).Transform(new Point(card.ActualWidth / 2, card.ActualHeight / 2));
 
+    private static Rect BoundsOf(FrameworkElement element, Visual relativeTo) =>
+        element.TransformToAncestor(relativeTo).TransformBounds(new Rect(element.RenderSize));
+
+    private static double CameraGutter(double viewport, double scene, double card)
+    {
+        // Center a scene that fits. A larger scene gets enough space to center an edge card.
+        double extent = scene + 16 <= viewport ? scene : card;
+        return Math.Max(8, Math.Floor((viewport - extent) / 2));
+    }
+
     private void FrameTarget()
     {
         if (Diagram.Content is not Border { Child: FrameworkElement scene } content) return;
@@ -155,16 +164,12 @@ internal partial class ProgressTreeView
                 content.RenderTransform = _edgeShift;
             }
 
-            // Keep the graph's own natural viewport height. Gutters give edge nodes room
-            // to reach the focus point on either axis without expanding the containing status page.
+            // Only the scene is scaled. All offsets, gutters and transformed bounds below use viewport DIPs.
             var card = _cards[target.Id];
-            bool horizontal = scene.DesiredSize.Width > card.ActualWidth + 2;
-            bool vertical = scene.DesiredSize.Height > card.ActualHeight + 2;
-            Diagram.Height = Math.Min(Diagram.MaxHeight, Math.Ceiling(scene.DesiredSize.Height + 18 +
-                (horizontal ? SystemParameters.HorizontalScrollBarHeight : 0)));
-            Diagram.UpdateLayout();
-            double xPad = horizontal ? Math.Max(8, (Diagram.ViewportWidth - card.ActualWidth) / 2) : 8;
-            double yPad = vertical ? Math.Max(8, (Diagram.ViewportHeight - card.ActualHeight) / 2) : 8;
+            var sceneSize = BoundsOf(scene, content).Size;
+            var cardSize = BoundsOf(card, content).Size;
+            double xPad = CameraGutter(Diagram.ViewportWidth, sceneSize.Width, cardSize.Width);
+            double yPad = CameraGutter(Diagram.ViewportHeight, sceneSize.Height, cardSize.Height);
             content.Padding = new Thickness(xPad, yPad, xPad, yPad);
             Diagram.UpdateLayout();
 
@@ -175,13 +180,15 @@ internal partial class ProgressTreeView
             if (_keepAncestorsVisible)
             {
                 // Retain the station/segment above the current operation whenever both fit.
-                var minimum = focus.Y + card.ActualHeight / 2 + 6 - Diagram.ViewportHeight;
+                var leafBottom = focus.Y + cardSize.Height / 2;
                 foreach (var ancestor in _targetPath)
                 {
                     if (!_cards.TryGetValue(ancestor.Id, out var parent)) continue;
-                    var maximum = CenterOf(parent, content).Y - parent.ActualHeight / 2 - 6;
-                    if (minimum > maximum) continue;
-                    top = Math.Clamp(top, minimum, maximum);
+                    var ancestorTop = BoundsOf(parent, content).Top;
+                    var spare = Diagram.ViewportHeight - (leafBottom - ancestorTop);
+                    if (spare < 0) continue;
+                    var margin = Math.Min(6, spare / 2);
+                    top = ancestorTop - Math.Clamp(ancestorTop - top, margin, spare - margin);
                     break;
                 }
             }
