@@ -5,7 +5,9 @@ Aura-Resonance keeps the reusable framework and the Resonance Windows client pla
 ```text
 packages/aura_core         runtime, scheduler, manifests, observability
 packages/aura_game         embedded/subprocess runner facade
-packages/resonance_gui     Qt desktop GUI for Resonance PC workflows
+desktop/Aura.Wpf            WPF desktop GUI for Resonance PC workflows
+packages/resonance_desktop  Portable settings, projections and business rules
+packages/resonance_desktop_host  Desktop protocol and runner bridge
 packages/resonance_shared  domain rules shared by the GUI and the PC plan
 plans/aura_base            shared runtime actions and Windows platform adapters
 plans/resonance_pc         current Windows-client actions, services, tasks and data

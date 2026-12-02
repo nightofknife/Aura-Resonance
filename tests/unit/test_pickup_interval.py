@@ -1,23 +1,17 @@
 """Pickup timing contracts with a fake clock/services, never real game input."""
 import asyncio
 import inspect
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 import pytest
+from packages.resonance_desktop.portable_settings import PortableSettings
 import yaml
 from tests.freight_task_templates import render_run_params
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings
-from PySide6.QtWidgets import QApplication, QMessageBox
 
 from packages.aura_core.scheduler.validation import InputValidator
-from packages.resonance_gui.config_repository import ResonanceConfigRepository
-from packages.resonance_gui.logic import normalize_trade_task_inputs
-from packages.resonance_gui.main_window import ResonanceMainWindow
-from packages.resonance_gui.widgets.trade_page import TradePage
+from packages.resonance_desktop.config_repository import ResonanceConfigRepository
+from packages.resonance_desktop.logic import normalize_trade_task_inputs
 from plans.resonance_pc.src.actions import city_travel_pc_actions as travel
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from tests.unit.test_resonance_pc_sparkling_water_trade import harness, run_full
@@ -128,8 +122,6 @@ def test_task_schema_and_template_forward_interval():
     assert ok and defaults["auto_pickup_interval_sec"] == 0.5
 
 
-
-
 def test_freight_entry_forwards_interval_to_each_leg(harness, monkeypatch):
     captured = []
     original = trade._execute_trade_leg
@@ -170,66 +162,7 @@ def test_leg_passes_interval_to_departure(monkeypatch):
 
 @pytest.fixture
 def repo(tmp_path):
-    return ResonanceConfigRepository(QSettings(str(tmp_path/"gui.ini"), QSettings.IniFormat))
-
-
-def test_gui_enable_disable_collect_save_and_restore(repo):
-    app = QApplication.instance() or QApplication([])
-    page = TradePage(repo)
-    try:
-        assert page.auto_pickup_interval_sec.value() == 0.5
-        assert not page.auto_pickup_interval_sec.isEnabled()
-        assert page.collect_task_inputs()["auto_escort"] is False
-        page.auto_escort.setChecked(True)
-        page.auto_pickup.setChecked(True)
-        assert page.auto_pickup_interval_sec.isEnabled()
-        page.auto_pickup_interval_sec.setValue(2.5)
-        inputs = page.collect_task_inputs()
-        assert inputs["auto_pickup"] and inputs["auto_pickup_interval_sec"] == 2.5
-        assert inputs["auto_escort"] is True
-        repo.save_trade_inputs(page.collect_ui_state())
-        page.set_inputs(repo.load_trade_inputs())
-        assert page.auto_pickup_interval_sec.value() == 2.5
-        assert page.auto_escort.isChecked()
-        page.set_busy(True)
-        assert not page.auto_pickup_interval_sec.isEnabled()
-        assert not page.auto_escort.isEnabled()
-        page.set_busy(False)
-        assert page.auto_pickup_interval_sec.isEnabled()
-        page.auto_pickup.setChecked(False)
-        assert not page.auto_pickup_interval_sec.isEnabled() and page.auto_pickup_interval_sec.value() == 2.5
-        preview = TradePage(repo, preview_mode=True)
-        assert preview.pickup_timing_panel.isHidden()
-        assert "auto_pickup_interval_sec" not in repo.load_trade_preview_inputs()
-        assert "auto_escort" not in preview.collect_ui_state()
-        preview.deleteLater()
-    finally:
-        page.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-        app.processEvents()
-
-
-def test_main_window_saves_interval_immediately(repo, monkeypatch):
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(ResonanceMainWindow, "_wire_bridge", lambda self: None)
-    window = ResonanceMainWindow(settings=repo, initialize_on_startup=False)
-    try:
-        window.trade_page.auto_pickup.setChecked(True)
-        window.trade_page.auto_pickup_interval_sec.setValue(3.25)
-        assert repo.load_trade_inputs()["auto_pickup_interval_sec"] == 3.25
-        errors = []
-        monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args[2]))
-        monkeypatch.setattr(repo, "sync_checked", lambda: (_ for _ in ()).throw(OSError("不可写")))
-        window.trade_page.auto_pickup_interval_sec.setValue(7.5)
-        assert window.trade_page.auto_pickup_interval_sec.value() == 3.25
-        assert repo.load_trade_inputs()["auto_pickup_interval_sec"] == 3.25
-        assert errors == ["不可写"]
-    finally:
-        window._close_ready = True
-        window.close()
-        window.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-        app.processEvents()
+    return ResonanceConfigRepository(PortableSettings(tmp_path/"gui.ini"))
 
 
 @pytest.mark.parametrize("value", [True, "1", 0, 61, float("nan")])

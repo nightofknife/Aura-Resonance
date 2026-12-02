@@ -20,6 +20,7 @@ from packages.aura_core.release_manifest import (
     LATEST_CHECKSUMS_URL,
     MAX_CHECKSUM_BYTES,
     RELEASES_URL,
+    experimental_channel_tags,
     parse_cpu_manifest,
     release_version_key,
 )
@@ -63,18 +64,8 @@ def read_source(url, limit):
             time.sleep(2 ** (attempt + 1))
 
 
-def sync_target(channel):
-    expected = None
-    manifest_url = LATEST_CHECKSUMS_URL
-    if channel == "experimental":
-        index = json.loads(read_source(EXPERIMENTAL_INDEX_URL, MAX_REPLY_BYTES))
-        expected = index.get("tag") if isinstance(index, dict) else None
-        if not isinstance(expected, str) or len(expected) > 48 or expected != expected.strip():
-            raise ValueError("Invalid experimental channel index")
-        version = release_version_key(expected)
-        if version is None or version.stable:
-            raise ValueError("Invalid experimental channel tag")
-        manifest_url = release_asset_url(expected, "SHA256SUMS.txt")
+def sync_target(channel, expected=None):
+    manifest_url = release_asset_url(expected, "SHA256SUMS.txt") if expected else LATEST_CHECKSUMS_URL
     tag, checksums = parse_cpu_manifest(read_source(manifest_url, MAX_CHECKSUM_BYTES))
     version = release_version_key(tag)
     if len(tag) > 48 or version is None or version.stable != (channel == "stable"):
@@ -252,20 +243,43 @@ def sync_channel(root, channel):
 
 
 def sync_locked_channel(root, channel, stage):
-    tag, filename, digest, index_digest = sync_target(channel)
+    if channel == "experimental":
+        tags = experimental_channel_tags(json.loads(read_source(EXPERIMENTAL_INDEX_URL, MAX_REPLY_BYTES)))
+        targets = [sync_target(channel, tag) for tag in dict.fromkeys(tags)]
+    else:
+        targets = [sync_target(channel)]
     versions = root / "releases" / "download"
-    legacy_archive = versions / tag / filename
-    archive = immutable_asset(legacy_archive, digest)
     channel_file = root / "channels" / f"{channel}.json"
     channel_file.parent.mkdir(parents=True, exist_ok=True)
+    published = []
+    keep = set()
+    partials = set()
+    for target in targets:
+        metadata, paths, partial = prepare_target(channel, stage, versions, target)
+        published.append(metadata)
+        keep.update(paths)
+        partials.update(partial)
+    payload = dict(published[0])
+    if len(published) > 1:
+        payload["current"] = published[-1]
+    # Switch the single pointer only once both sets of immutable assets exist.
+    changed = publish_index(channel_file, payload)
+    prune_packages(versions, channel, keep)
+    for old in stage.glob("*.part"):
+        if (old not in partials and not old.is_symlink() and old.is_file()
+                and re.fullmatch(r"v[0-9.]+(?:-E(?:\.[0-9]+)?)?-[0-9a-f]{64}(?:\.files)?\.part", old.name)):
+            old.unlink(missing_ok=True)
+    status = "published and verified" if changed else "reverified"
+    print(f"{channel}: {status} {', '.join(item['tag'] for item in published)}", flush=True)
+
+
+def prepare_target(channel, stage, versions, target):
+    tag, filename, digest, index_digest = target
+    legacy_archive = versions / tag / filename
+    archive = immutable_asset(legacy_archive, digest)
     archive.parent.mkdir(parents=True, exist_ok=True)
     partial = stage / f"{tag}-{digest}.part"
     partial_index = stage / f"{tag}-{index_digest}.files.part" if index_digest is not None else None
-    for old in stage.glob("*.part"):
-        if (old not in {partial, partial_index} and not old.is_symlink() and old.is_file()
-                and re.fullmatch(r"v[0-9.]+(?:-E(?:\.[0-9]+)?)?-[0-9a-f]{64}(?:\.files)?\.part", old.name)):
-            old.unlink(missing_ok=True)
-
     size = sync_asset(
         archive, partial, tag, filename, digest, MAX_MIRROR_ASSET_BYTES, download_package, legacy=legacy_archive
     )
@@ -282,10 +296,9 @@ def sync_locked_channel(root, channel, stage):
 
     ready = parse_mirror_release(payload, channel)
     publish_archive_alias(archive, legacy_archive, digest)
-    changed = publish_index(channel_file, {key: value for key, value in asdict(ready).items() if value is not None})
-    prune_packages(versions, channel, keep)
-    status = "published and verified" if changed else "reverified"
-    print(f"{channel}: {status} {tag} ({size} bytes)", flush=True)
+    metadata = {key: value for key, value in asdict(ready).items() if value is not None}
+    return metadata, keep, {partial, partial_index}
+
 
 
 def main():

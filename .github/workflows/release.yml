@@ -197,6 +197,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $ciTemp | Out-Null
           @("TEMP=$ciTemp", "TMP=$ciTemp", "TMPDIR=$ciTemp") >> $env:GITHUB_ENV
 
+      - name: Set up .NET SDK for WPF source checks
+        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Install CI dependencies
         if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
         shell: pwsh
@@ -239,7 +245,6 @@ jobs:
       - name: Run selected source test suites
         shell: pwsh
         env:
-          QT_QPA_PLATFORM: offscreen
           TEST_MODE: ${{ steps.test_plan.outputs.mode }}
           TEST_FILES_JSON: ${{ steps.test_plan.outputs.tests }}
         run: |

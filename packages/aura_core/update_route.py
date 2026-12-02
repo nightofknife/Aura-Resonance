@@ -18,6 +18,7 @@ from .release_manifest import (
     LATEST_CHECKSUMS_URL,
     MAX_CHECKSUM_BYTES,
     RELEASES_URL,
+    experimental_channel_tags,
     parse_cpu_manifest,
     release_version_key,
 )
@@ -163,10 +164,10 @@ def _fetch_experimental_tag(*, opener: Callable[..., Any] | None, timeout_sec: f
         raise GitHubUnavailable("GitHub 测试版索引无法读取") from None
     except (OSError, ValueError, RecursionError, *NETWORK_ERRORS):
         raise GitHubUnavailable("GitHub 测试版索引无法读取或校验") from None
-    tag = index.get("tag") if isinstance(index, dict) else None
-    if not _matches_channel(tag, "experimental"):
-        raise GitHubUnavailable("GitHub 测试版索引缺少有效版本")
-    return tag
+    try:
+        return experimental_channel_tags(index)[1]
+    except ValueError as exc:
+        raise GitHubUnavailable("GitHub 测试版索引缺少有效版本") from exc
 
 
 def fetch_latest_release(

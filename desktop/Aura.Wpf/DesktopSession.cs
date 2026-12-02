@@ -220,7 +220,7 @@ public sealed class DesktopSession
         if (_process is null || HasExited)
             return;
         var packagedWorker = IsInstalled(RootPath)
-            ? Path.Combine(RootPath, "runtime", "AuraResonanceRuntime.exe")
+            ? Path.Combine(RootPath, "runtime", "AuraActionWorker.exe")
             : null;
         await Task.Run(() => OwnedPythonProcesses.Stop(_process, packagedWorker));
         await WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));

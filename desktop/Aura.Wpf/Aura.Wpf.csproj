@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="FreightProgressTreeChecks" />
+    <InternalsVisibleTo Include="DesktopParityChecks" />
     <Resource Include="../../packaging/assets/aura_resonance_chibi_icon-optimized.ico" Link="Aura.ico" />
   </ItemGroup>
 </Project>

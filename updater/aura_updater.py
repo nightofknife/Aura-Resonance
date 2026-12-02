@@ -85,7 +85,6 @@ MANAGED_PATHS = (
 )
 REQUIRED_RELEASE_PATHS = (
     "runtime/aura.exe",
-    "runtime/AuraResonanceRuntime.exe",
     "plans",
     "models",
     "config.yaml",
@@ -105,6 +104,7 @@ MANAGED_PROCESS_PATHS = (
     "runtime/aura.exe",
     WPF_EXECUTABLE,
     WPF_HOST_EXECUTABLE,
+    "runtime/AuraActionWorker.exe",
 )
 
 
@@ -374,7 +374,15 @@ def validate_staged_release(root: Path, *, tag: str, profile: str) -> None:
         or str(info.get("profile") or "").strip().lower() != profile
     ):
         raise UpdateError("Downloaded release does not match the selected tag and profile")
-    for relative in REQUIRED_RELEASE_PATHS:
+    # A WPF package must have both the UI and JSONL host. Qt-only historical
+    # packages used a single runtime entry point.
+    wpf = (WPF_EXECUTABLE, WPF_HOST_EXECUTABLE)
+    has_wpf = any(_filesystem_path(root / name).exists() for name in wpf)
+    if info.get("desktop_layout") == "wpf":
+        desktop = (*wpf, "runtime/AuraActionWorker.exe")
+    else:
+        desktop = wpf if has_wpf else ("runtime/AuraResonanceRuntime.exe",)
+    for relative in (*REQUIRED_RELEASE_PATHS, *desktop):
         path = _filesystem_path(root.joinpath(*PurePosixPath(relative).parts))
         valid = path.is_dir() if relative in {"plans", "models"} else path.is_file()
         if not valid:
@@ -951,11 +959,26 @@ def stage_full_package(
         if check_cancelled is not None:
             check_cancelled()
         staged_path.parent.mkdir(parents=True, exist_ok=True)
-        os.rename(_filesystem_path(unpack, recursive=True), staged_path)
+        _promote_staging_tree(unpack, staged_path, check_cancelled=check_cancelled)
     except (Exception, KeyboardInterrupt):
         shutil.rmtree(_filesystem_path(unpack, recursive=True), ignore_errors=True)
         raise
     LOG.info("phase=staged tag=%s", release.tag)
+
+
+def _promote_staging_tree(source: Path, target: Path, *, check_cancelled=None) -> None:
+    # Windows can briefly deny a directory rename immediately after extraction.
+    # Keep the verified tree private and never replace an existing staging path.
+    for attempt in range(5):
+        try:
+            os.rename(_filesystem_path(source, recursive=True), target)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 4 or target.exists():
+                raise
+            if check_cancelled is not None:
+                check_cancelled()
+            time.sleep(0.1 * (attempt + 1))
 
 
 def snapshot_staged_release(

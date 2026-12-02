@@ -29,8 +29,9 @@ public partial class App : Application
 #pragma warning restore WPF0001
     }
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
+        bool selfCheck = e.Args.Contains("--self-check");
         try
         {
             var rootPath = DesktopSession.FindRoot();
@@ -42,6 +43,28 @@ public partial class App : Application
             var session = new DesktopSession(rootPath, Dispatcher);
             var window = new MainWindow(session);
             MainWindow = window;
+            if (selfCheck)
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                try
+                {
+                    var state = await session.CallAsync("get_state");
+                    if (!state.ContainsKey("busy"))
+                        throw new InvalidOperationException("Desktop host returned an invalid runtime state.");
+                    await session.CallAsync("history");
+                    await session.RequestShutdownAsync(force: false);
+                    await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                    if (session.ExitCode != 0)
+                        throw new InvalidOperationException("Desktop host self-check did not exit normally.");
+                }
+                finally
+                {
+                    if (!session.HasExited) await session.ReclaimHostAsync();
+                    session.Finish();
+                }
+                Shutdown(0);
+                return;
+            }
             var baseTitle = window.Title;
             session.Received += message =>
             {
@@ -57,8 +80,11 @@ public partial class App : Application
         }
         catch (Exception error)
         {
-            MessageBox.Show($"无法启动 Aura 雷索纳斯控制台。\n\n{error.Message}", "Aura 雷索纳斯控制台",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            if (selfCheck)
+                Console.Error.WriteLine(error);
+            else
+                MessageBox.Show($"无法启动 Aura 雷索纳斯控制台。\n\n{error.Message}", "Aura 雷索纳斯控制台",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

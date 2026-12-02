@@ -13,7 +13,8 @@ import pytest
         "cli",
         "packages.aura_core",
         "packages.aura_game",
-        "packages.resonance_gui",
+        "packages.resonance_desktop",
+        "packages.resonance_desktop_host",
         "plans.resonance_pc",
     ),
 )

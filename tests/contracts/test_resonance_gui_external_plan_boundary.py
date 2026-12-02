@@ -27,8 +27,7 @@ class NoExternalPlans(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, NoExternalPlans())
 from packages.resonance_desktop import logic
-from packages.resonance_gui import app
-from packages.resonance_gui.widgets.trade_page import TradePage
+from packages.resonance_desktop_host import host, tasks
 from packages.resonance_shared.freight_parameters import freight_control_state
 
 result = logic.normalize_trade_task_inputs({
@@ -41,7 +40,7 @@ assert freight_control_state(mode="free", book_usage="none", target_enabled=Fals
     negotiation="auto", water=False, bento=False, medicine=False)["free"]
 assert not any(name == "plans" or name.startswith("plans.") for name in sys.modules)
 '''
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", QT_QPA_PLATFORM="offscreen")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     completed = subprocess.run(
         [sys.executable, "-B", "-c", code], cwd=ROOT, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45,
@@ -78,7 +77,8 @@ def test_pyinstaller_analysis_collects_shared_contracts_in_each_variant(monkeypa
                        init_globals={"Analysis": capture_analysis})
     assert "packages.resonance_shared.freight_parameters" in captured["hiddenimports"]
     assert ("packages.resonance_desktop" in captured["hiddenimports"]) is include_gui
-    assert ("packages.resonance_gui" in captured["hiddenimports"]) is include_gui
+    assert "packages.resonance_gui" not in captured["hiddenimports"]
+    assert {"PySide6", "shiboken6"} <= set(captured["excludes"])
 
 
 def test_external_plan_compatibility_exports_use_the_same_contract_objects():

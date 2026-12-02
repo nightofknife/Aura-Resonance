@@ -7,7 +7,11 @@ import pytest
 from packages.resonance_desktop_host.host import DesktopHost
 from packages.resonance_desktop_host.settings import Settings
 from packages.resonance_desktop_host.tasks import prepare_tool, prepare_workflow
-from packages.resonance_gui.logic import PC_PRISON_MANAGEMENT_TASK_REF, prison_business_result, prison_continuation_detail
+from packages.resonance_desktop.logic import (
+    PC_PRISON_MANAGEMENT_TASK_REF,
+    prison_business_result,
+    prison_continuation_detail,
+)
 from packages.resonance_shared.prison_management import (
     DEFAULT_PRISON_MANAGEMENT, PRISON_STAGE_TASKS, normalize_prison_management, normalize_prison_stages,
 )
@@ -42,7 +46,7 @@ def test_workflow_settings_roundtrip_and_queue_keep_snapshot_separate_from_freig
 
 def test_product_ids_resolve_against_ordinary_order_catalog():
     import json
-    from packages.resonance_gui.paths import resolve_pc_meta_path
+    from packages.resonance_desktop.paths import resolve_pc_meta_path
 
     names = json.loads(resolve_pc_meta_path("products.json", description="商品").read_text(encoding="utf-8"))
     item_id = next(key for key, name in names.items() if name == "宇航服")
@@ -97,14 +101,15 @@ def test_invalid_custom_change_does_not_replace_either_saved_draft(tmp_path):
     assert settings.get("workflow")["prison_mode"] == "management"
 
 
-def test_stage_chooser_and_validation_cover_all_plan_operations():
-    from packages.resonance_gui.widgets.prison_management_panel import STAGE_OPTIONS
+def test_custom_stage_validation_covers_plan_operations():
     from plans.resonance_pc.src.actions.prison_management_pc_actions import STAGES
 
-    assert set(STAGE_OPTIONS) == set(STAGES) == set(PRISON_STAGE_TASKS)
-    rows = [{"operation": key, "inputs": deepcopy(values)} for key, (_, values) in STAGE_OPTIONS.items()]
-    rows[0]["inputs"]["route_id"] = "gp.action_summary.blade_encirclement.special_order"
-    next(row["inputs"] for row in rows if row["operation"] == "schedule")["recipe"] = "牛仔布"
+    assert set(STAGES) == set(PRISON_STAGE_TASKS)
+    rows = [
+        {"operation": "capture", "inputs": {"route_id": "gp.action_summary.blade_encirclement.special_order",
+                                             "max_sweeps": 1, "warrant_budget": 1}},
+        {"operation": "schedule", "inputs": {"recipe": "牛仔布", "room_name": "1号生产车间", "duration_hours": 8}},
+    ]
     assert normalize_prison_stages(rows) == rows
 
 

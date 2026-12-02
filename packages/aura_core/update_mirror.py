@@ -24,6 +24,9 @@ _QUEUE_JOIN_ATTEMPTS = 10
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 
+LAYOUT_HEADER = "X-Aura-Desktop-Layout"
+
+
 class MirrorError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None):
         super().__init__(message)
@@ -139,7 +142,7 @@ class MirrorClient:
         self, path, *, method="GET", payload=None, headers=None, timeout=8.0, attempts=3,
         check_cancelled=None,
     ):
-        headers = {"User-Agent": "AuraResonanceUpdater/1", **(headers or {})}
+        headers = {"User-Agent": "AuraResonanceUpdater/1", LAYOUT_HEADER: "wpf", **(headers or {})}
         body = None
         if payload is not None:
             headers["Content-Type"] = "application/json"

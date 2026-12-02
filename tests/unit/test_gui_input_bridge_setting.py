@@ -1,95 +1,17 @@
 """GUI input bridge opt-in without starting a game or worker process."""
 
 import hashlib
-import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings
-from PySide6.QtWidgets import QApplication, QMessageBox
 
 from packages.aura_game import EmbeddedGameRunner, SubprocessGameRunner
 from packages.aura_game import runner as game_runner
-from packages.resonance_gui.bridge import RunnerBridge
-from packages.resonance_gui.config_repository import ResonanceConfigRepository
-from packages.resonance_gui.main_window import ResonanceMainWindow
-from packages.resonance_gui.widgets.settings_hub_page import SettingsHubPage
+from packages.resonance_desktop_host.bridge import RunnerBridge
 from plans.aura_base.src.platform.contracts import TargetRuntimeError
 from plans.resonance_pc.src.services import input_bridge_service
 from plans.resonance_pc.src.services.input_bridge_service import ResonancePcInputBridgeService
-
-
-@pytest.fixture
-def repository(tmp_path):
-    app = QApplication.instance() or QApplication(["input-bridge-setting-test"])
-    yield ResonanceConfigRepository(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
-    app.processEvents()
-
-
-def test_checkbox_defaults_warning_and_persistence(repository, monkeypatch):
-    warning = Mock()
-    monkeypatch.setattr(QMessageBox, "warning", warning)
-    page = SettingsHubPage(repository)
-    changes = []
-    page.inputBridgeEnabledChanged.connect(changes.append)
-    assert not page.use_input_bridge.isChecked()
-    assert page.use_input_bridge.text() == "使用桥接输入器"
-    page.use_input_bridge.click()
-    warning.assert_called_once_with(
-        page,
-        "风险提示",
-        "有违规风险，自行使用。\n\n"
-        "切换后立即保存，下一次桥接任务会自动加载输入器。"
-        "如果游戏中仍加载着不支持热更新的旧版桥接器，需要重启游戏一次。",
-    )
-    assert repository.value("game/use_input_bridge", False) is True
-    assert changes == [True]
-    restored = SettingsHubPage(repository)
-    assert restored.use_input_bridge.isChecked()
-
-    page.use_input_bridge.click()
-    page.discard_draft()
-    assert repository.value("game/use_input_bridge", True) is False
-    assert changes == [True, False]
-    assert not page.use_input_bridge.isChecked()
-    assert warning.call_count == 1
-
-
-def test_bridge_toggle_keeps_saved_value_when_immediate_save_fails(repository, monkeypatch):
-    page = SettingsHubPage(repository)
-    changes = []
-    page.inputBridgeEnabledChanged.connect(changes.append)
-    monkeypatch.setattr(QMessageBox, "warning", Mock())
-    monkeypatch.setattr(repository, "sync_checked", Mock(side_effect=OSError("不可写")))
-
-    page.use_input_bridge.click()
-
-    assert not page.use_input_bridge.isChecked()
-    assert repository.value("game/use_input_bridge", True) is False
-    assert changes == []
-    assert "输入桥接设置保存失败" in page.bridge_feedback.text()
-
-
-def test_status_box_displays_game_version_and_compares_the_bundle(repository):
-    page = SettingsHubPage(repository)
-    host, bundle = "A" * 64, "B" * 64
-    page.show_input_bridge_status({"state": "ready", "host_hash": host, "bundled_hash": bundle})
-    assert page.bridge_status.text() == "桥接器已加载，可用"
-    assert page.bridge_loaded_version.text() == "AAAAAAAAAAAA（与本包不同）"
-    assert page.bridge_loaded_version.property("status") == "warning"
-    assert page.bridge_loaded_version.toolTip() == host
-    assert page.bridge_bundled_version.toolTip() == bundle
-
-    page.show_input_bridge_status({"state": "ready", "host_hash": bundle, "bundled_hash": bundle})
-    assert page.bridge_loaded_version.text() == "BBBBBBBBBBBB（与本包一致）"
-    assert page.bridge_loaded_version.property("status") != "warning"
-
-    page.show_input_bridge_status({"state": "restart_required"})
-    assert "请重启游戏" in page.bridge_status.text()
-    assert page.bridge_loaded_version.text() == "—"
 
 
 @pytest.mark.parametrize("reply,expected", [
@@ -204,78 +126,7 @@ def test_target_status_and_input_bridge_status_use_separate_services(monkeypatch
     bridge.installation_status.assert_called_once_with()
 
 
-def test_settings_polls_bridge_while_visible_and_reports_reinstall(repository):
-    version = {"state": "ready", "host_hash": "A" * 64, "bundled_hash": "A" * 64}
-    runner = SimpleNamespace(
-        input_bridge_status=Mock(return_value=version),
-        reinstall_input_bridge=Mock(return_value=version),
-        target_status=Mock(),
-    )
-    worker = RunnerBridge(runner_factory=lambda: runner)
-    page = SettingsHubPage(repository)
-    page.inputBridgeStatusRequested.connect(worker.refresh_input_bridge)
-    page.inputBridgeReinstallRequested.connect(worker.reinstall_input_bridge)
-    worker.inputBridgeStatusChanged.connect(page.show_input_bridge_status)
-    worker.inputBridgeReinstallFinished.connect(page.finish_input_bridge_reinstall)
-    try:
-        page.show()
-        QApplication.processEvents()
-        runner.input_bridge_status.assert_called_once_with()
-        assert page._bridge_refresh_timer.isActive()
-        assert page.bridge_loaded_version.text() == "AAAAAAAAAAAA（与本包一致）"
-
-        worker._busy = True
-        page.bridge_reinstall_button.click()
-        runner.reinstall_input_bridge.assert_not_called()
-        assert "请先停止" in page.bridge_feedback.text()
-
-        worker._busy = False
-        page.bridge_reinstall_button.click()
-        runner.reinstall_input_bridge.assert_called_once_with()
-        assert "已加载本包" in page.bridge_feedback.text()
-        assert page.bridge_refresh_button.isEnabled()
-        runner.target_status.assert_not_called()
-
-        page.hide()
-        assert not page._bridge_refresh_timer.isActive()
-        page._refresh_input_bridge()
-        runner.input_bridge_status.assert_called_once_with()
-    finally:
-        page.close()
-        page.deleteLater()
-        QCoreApplication.sendPostedEvents(page, QEvent.Type.DeferredDelete)
-        worker.deleteLater()
-        QCoreApplication.sendPostedEvents(worker, QEvent.Type.DeferredDelete)
-
-
-def test_main_window_sync_locks_during_work(repository, monkeypatch):
-    monkeypatch.setattr(ResonanceMainWindow, "_wire_bridge", lambda self: None)
-    window = ResonanceMainWindow(settings=repository, initialize_on_startup=False, update_checker=lambda: "")
-    try:
-        received = []
-        window.requestInputBridgeEnabled.connect(received.append)
-        window._sync_input_bridge_setting()
-        assert received == [False]
-        repository.set_value("game/use_input_bridge", "true")
-        window._sync_input_bridge_setting()
-        assert received[-1] is True
-        for flag in ("_busy", "_workflow_active"):
-            setattr(window, flag, True)
-            count = len(received)
-            window._sync_input_bridge_setting()
-            assert not window.settings_page.use_input_bridge.isEnabled()
-            assert len(received) == count
-            setattr(window, flag, False)
-            window._sync_input_bridge_setting()
-            assert window.settings_page.use_input_bridge.isEnabled()
-    finally:
-        window._close_ready = True
-        window.close()
-        window.deleteLater()
-        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
-
-
-def test_runner_explicit_opt_in_rebuilds_only_between_tasks(repository):
+def test_runner_explicit_opt_in_rebuilds_only_between_tasks():
     bridge = RunnerBridge(runner_factory=lambda: SubprocessGameRunner(env_overrides={"AURA_GUI_INPUT_BRIDGE": "1"}))
     first = bridge._runner_instance()
     assert first.env_overrides["AURA_GUI_INPUT_BRIDGE"] == "0"
@@ -296,7 +147,7 @@ def test_runner_explicit_opt_in_rebuilds_only_between_tasks(repository):
     third.close()
 
 
-def test_target_refresh_keeps_the_active_worker_and_applies_the_saved_path_when_idle(repository):
+def test_target_refresh_keeps_the_active_worker_and_applies_the_saved_path_when_idle():
     first = SubprocessGameRunner()
     second = SubprocessGameRunner()
     first.close = Mock()
@@ -304,7 +155,7 @@ def test_target_refresh_keeps_the_active_worker_and_applies_the_saved_path_when_
     second.target_status = Mock(side_effect=RuntimeError("指定窗口未启动"))
     bridge = RunnerBridge(runner_factory=Mock(side_effect=[first, second]))
     statuses = []
-    bridge.targetStatusChanged.connect(statuses.append)
+    bridge.on("targetStatusChanged", statuses.append)
     selected = r"D:\Games\自动化\雷索纳斯.exe"
     assert bridge._runner_instance().env_overrides["AURA_GUI_TARGET_EXE"] == ""
 

@@ -17,6 +17,7 @@ import time
 
 from packages.aura_core.release_manifest import release_version_key
 from packages.aura_core.update_mirror import (
+    LAYOUT_HEADER,
     MAX_MIRROR_INDEX_BYTES,
     MAX_REPLY_BYTES,
     MirrorError,
@@ -135,13 +136,16 @@ class MirrorServer(ThreadingHTTPServer):
         directory = self.directory / "releases" / "download" / release.tag
         return immutable_asset(directory / file_index_name(release.filename), digest)
 
-    def latest(self, channel):
+    def latest(self, channel, *, wpf=False):
         path = self.directory / "channels" / f"{channel}.json"
         with path.open("rb") as handle:
             reply = handle.read(MAX_REPLY_BYTES + 1)
         if len(reply) > MAX_REPLY_BYTES:
             raise MirrorError("Release index exceeds maximum size")
-        release = parse_mirror_release(json.loads(reply), channel)
+        payload = json.loads(reply)
+        if channel == "experimental" and wpf and isinstance(payload, dict):
+            payload = payload.get("current", payload)
+        release = parse_mirror_release(payload, channel)
         if self.asset(release).stat().st_size != release.size:
             raise MirrorError("Release index and package differ")
         return release
@@ -155,6 +159,9 @@ class MirrorHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # Queue token URLs must not appear in the request log.
         pass
+
+    def _latest(self, channel):
+        return self.server.latest(channel, wpf=self.headers.get(LAYOUT_HEADER) == "wpf")
 
     def _route(self):
         _, separator, rest = self.path.partition("/")
@@ -176,7 +183,7 @@ class MirrorHandler(BaseHTTPRequestHandler):
         route, value = self._route()
         if route == "channels" and value in CHANNELS:
             try:
-                release = self.server.latest(value)
+                release = self._latest(value)
             except (MirrorError, OSError, ValueError):
                 self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
                 return
@@ -200,7 +207,7 @@ class MirrorHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         try:
-            release = self.server.latest("stable" if version.stable else "experimental")
+            release = self._latest("stable" if version.stable else "experimental")
         except FileNotFoundError:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
@@ -252,7 +259,7 @@ class MirrorHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.BAD_REQUEST)
             return
         try:
-            release = self.server.latest("stable" if version.stable else "experimental")
+            release = self._latest("stable" if version.stable else "experimental")
         except (MirrorError, OSError, ValueError):
             self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
             return

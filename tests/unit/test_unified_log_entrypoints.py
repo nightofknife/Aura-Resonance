@@ -89,86 +89,16 @@ if __name__ == "__main__":
     assert text.index("HOST_AFTER_WORKERS") > text.rindex("[WorkerLifecycle] phase=exited")
 
 
-def test_launcher_missing_runtime_records_startup_failure(tmp_path, monkeypatch, isolated_logging):
-    launcher = _load("unified_launcher_under_test", "packaging/launcher/aura_resonance_launcher.py")
-    monkeypatch.setattr(launcher, "_release_root", lambda: tmp_path)
-    monkeypatch.setenv("AURA_LOG_ROOT", str(tmp_path / "logs"))
-    messages = []
-    monkeypatch.setattr(launcher, "_show_error", messages.append)
-    assert launcher.main() == 2
-    paths = list((tmp_path / "logs").glob("*.log"))
-    assert len(paths) == 1
-    assert "GUI runtime executable was not found" in paths[0].read_text(encoding="utf-8")
-    assert len(messages) == 1
-
-
-def test_launcher_self_check_verifies_log_without_starting_runtime(tmp_path, monkeypatch, isolated_logging):
-    launcher = _load("unified_launcher_self_check", "packaging/launcher/aura_resonance_launcher.py")
-    runtime = tmp_path / "runtime/AuraResonanceRuntime.exe"
-    runtime.parent.mkdir()
-    runtime.write_bytes(b"synthetic runtime")
-    monkeypatch.setattr(launcher, "_release_root", lambda: tmp_path)
-    monkeypatch.setenv("AURA_LOG_ROOT", str(tmp_path / "logs"))
-    monkeypatch.setattr(launcher.sys, "argv", ["launcher", "--self-check"])
-    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *a, **kw: pytest.fail("self-check must not launch GUI"))
-    assert launcher.main() == 0
-    paths = list((tmp_path / "logs").glob("*.log"))
-    assert len(paths) == 1
-    assert "[Launcher] phase=self_check" in paths[0].read_text(encoding="utf-8")
-
-
-def test_launcher_runtime_self_check_forwards_only_safe_flag_and_session(tmp_path, monkeypatch, isolated_logging):
-    launcher = _load("unified_launcher_runtime_self_check", "packaging/launcher/aura_resonance_launcher.py")
-    runtime = tmp_path / "runtime/AuraResonanceRuntime.exe"
-    runtime.parent.mkdir()
-    runtime.write_bytes(b"synthetic runtime")
-    monkeypatch.setattr(launcher, "_release_root", lambda: tmp_path)
-    monkeypatch.setenv("AURA_LOG_ROOT", str(tmp_path / "logs"))
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setattr(launcher.sys, "argv", ["launcher", "--runtime-self-check", "--ignored-extra"])
-    calls = []
-    class Process:
-        pid = 4321
-        stderr = io.BytesIO(b"runtime bootstrap diagnostic\n")
-        def wait(self):
-            return 0
-    def popen(args, **kwargs):
-        calls.append((args, kwargs))
-        assert args == [str(runtime), "--self-check"]
-        assert kwargs["env"]["AURA_BASE_PATH"] == str(tmp_path)
-        assert kwargs["env"]["QT_QPA_PLATFORM"] == "offscreen"
-        assert json.loads(kwargs["env"]["AURA_LOG_DESCRIPTOR"]) == coordinator.get_session_descriptor()
-        assert kwargs["stdout"] == subprocess.DEVNULL
-        assert kwargs["stderr"] == subprocess.PIPE
-        return Process()
-    monkeypatch.setattr(launcher.subprocess, "Popen", popen)
-    assert launcher.main() == 0
-    assert len(calls) == 1
-    paths = list((tmp_path / "logs").glob("*.log"))
-    assert len(paths) == 1
-    text = paths[0].read_text(encoding="utf-8")
-    assert "runtime bootstrap diagnostic" in text
-    assert "[Launcher] phase=runtime_exited pid=4321 exitcode=0" in text
-    assert coordinator.get_session_descriptor() is None
-
-
-@pytest.mark.parametrize("entry", ["launcher", "updater"])
 @pytest.mark.parametrize("environment_override", [False, True])
-def test_entrypoints_respect_framework_log_directory(tmp_path, monkeypatch, isolated_logging, entry, environment_override):
+def test_updater_respects_framework_log_directory(tmp_path, monkeypatch, isolated_logging, environment_override):
     (tmp_path / "config.yaml").write_text("logging:\n  log_dir: custom-logs\n", encoding="utf-8")
     expected = tmp_path / ("environment-logs" if environment_override else "custom-logs")
     if environment_override:
         monkeypatch.setenv("AURA_LOG_ROOT", str(expected))
-    if entry == "launcher":
-        launcher = _load("unified_launcher_config", "packaging/launcher/aura_resonance_launcher.py")
-        monkeypatch.setattr(launcher, "_release_root", lambda: tmp_path)
-        monkeypatch.setattr(launcher, "_show_error", lambda message: None)
-        assert launcher.main() == 2
-    else:
-        updater = _load("unified_updater_config", "updater/aura_updater.py")
-        path = updater._setup_log(tmp_path)
-        assert path.parent == expected
-        coordinator.close_session()
+    updater = _load("unified_updater_config", "updater/aura_updater.py")
+    path = updater._setup_log(tmp_path)
+    assert path.parent == expected
+    coordinator.close_session()
     assert len(list(expected.glob("*.log"))) == 1
     assert not (tmp_path / "logs").exists()
 
@@ -379,69 +309,3 @@ def test_desktop_bridge_without_session_emits_status_once(isolated_logging):
         assert seen == ["OFFLINE_GUI_STATUS"]
     finally:
         bridge.close()
-
-
-def test_workflow_status_displays_after_commit_and_unsubscribes_on_destruction(tmp_path, monkeypatch, isolated_logging):
-    from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
-    from PySide6.QtWidgets import QApplication
-    from packages.resonance_gui.config_repository import ResonanceConfigRepository
-    from packages.resonance_gui.widgets import workflow_page
-    app = QApplication.instance() or QApplication([])
-    descriptor = coordinator.start_session(tmp_path / "logs", descriptor={}, role="test_workflow")
-    path = Path(descriptor["log_path"])
-    released = []
-    original_subscribe = workflow_page.subscribe
-    def subscribe(callback):
-        unsubscribe = original_subscribe(callback)
-        def release():
-            released.append(True)
-            unsubscribe()
-        return release
-    monkeypatch.setattr(workflow_page, "subscribe", subscribe)
-    settings = ResonanceConfigRepository(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
-    page = workflow_page.WorkflowPage(settings)
-    committed = threading.Event()
-    observed = []
-    def on_committed(message):
-        observed.append((message, path.read_text(encoding="utf-8")))
-        committed.set()
-    page._committedLog.connect(on_committed, Qt.ConnectionType.DirectConnection)
-    try:
-        page.append_log("WORKFLOW_COMMITTED_STATUS")
-        assert "WORKFLOW_COMMITTED_STATUS" not in page.log_view.toPlainText()
-        assert committed.wait(5)
-        assert observed[0][0] == "WORKFLOW_COMMITTED_STATUS"
-        assert "[WorkflowStatus] WORKFLOW_COMMITTED_STATUS" in observed[0][1]
-        app.processEvents()
-        assert page.log_view.toPlainText().count("WORKFLOW_COMMITTED_STATUS") == 1
-        page.append_log("BRIDGE_ALREADY_COMMITTED", persist=False)
-        assert "BRIDGE_ALREADY_COMMITTED" in page.log_view.toPlainText()
-        assert coordinator.flush()
-        text = path.read_text(encoding="utf-8")
-        assert text.count("[WorkflowStatus] WORKFLOW_COMMITTED_STATUS") == 1
-        assert "BRIDGE_ALREADY_COMMITTED" not in text
-    finally:
-        page.close()
-        page.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        app.processEvents()
-    assert released == [True]
-
-
-def test_workflow_without_session_keeps_synchronous_status(tmp_path, isolated_logging):
-    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
-    from PySide6.QtWidgets import QApplication
-    from packages.resonance_gui.config_repository import ResonanceConfigRepository
-    from packages.resonance_gui.widgets.workflow_page import WorkflowPage
-    app = QApplication.instance() or QApplication([])
-    settings = ResonanceConfigRepository(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
-    page = WorkflowPage(settings)
-    try:
-        page.append_log("OFFLINE_WORKFLOW_STATUS")
-        assert page.log_view.toPlainText().count("OFFLINE_WORKFLOW_STATUS") == 1
-        assert page._log_unsubscribe is None
-    finally:
-        page.close()
-        page.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        app.processEvents()
