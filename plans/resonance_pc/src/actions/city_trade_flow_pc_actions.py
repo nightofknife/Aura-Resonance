@@ -71,10 +71,14 @@ from ._freight_recovery_policy import (
 from ._freight_threshold_recovery import FreightRecoverySession
 from ._freight_segment_ledger import SegmentLedger
 from ._freight_action_journal import FreightActionJournal
-from ._freight_carriage import CarriageStock, validate_carriage_snapshot
+from ._freight_carriage import COUNT_TASK, CarriageStock, validate_carriage_snapshot
 from ._freight_fatigue_medicine import consume_fatigue_medicine
 from packages.resonance_shared.freight_parameters import (
     cape_island_phase, normalize_cape_island_actions, normalize_fatigue_medicine_limits,
+)
+from packages.resonance_shared.freight_startup import (
+    normalize_startup_refresh, passenger_startup_skip_reason, recovery_snapshot_task_input,
+    startup_profile_sections, startup_profile_summary, validate_recovery_refresh, validate_startup_snapshot,
 )
 from packages.resonance_shared.market_proxy import DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES
 from ._fatigue_observation import fatigue_window_key
@@ -134,14 +138,6 @@ def _attached_passenger_settings(enabled: bool, options: Optional[Dict[str, Any]
     if trade_mode != "free":
         raise ValueError("附加客运目前仅支持不定线路（free）货运")
     return normalize_passenger_settings(options)
-
-
-def _passenger_settings_skip_reason(settings: dict) -> str | None:
-    if settings["max_flyers"] == 0:
-        return "max_flyers_zero"
-    if settings["recruitment_city_ids"] == []:
-        return "no_recruitment_cities"
-    return None
 
 
 async def _passenger_ensure_main(page_state: str, app: Any, vision: Any) -> str:
@@ -3426,6 +3422,7 @@ async def _preview_trade_plan_from_start_city(
     plan_sparkling_water: bool = False,
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
+    fixed_end_city_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
@@ -3530,7 +3527,7 @@ async def _preview_trade_plan_from_start_city(
     if passenger_settings is not None:
         plan["passenger"] = {
             "enabled": True, "status": "skipped",
-            "stop_reason": _passenger_settings_skip_reason(passenger_settings) or "live_data_required",
+            "stop_reason": passenger_startup_skip_reason(passenger_settings) or "live_data_required",
             **passenger_settings,
         }
         plan["passenger_options"] = passenger_settings
@@ -3544,7 +3541,7 @@ async def _preview_trade_plan_from_start_city(
             data=planning_event_data(plan),
         )
     plan["carriage_pool"] = dict(carriage_pool or {})
-    plan["formation_source"] = "live_data_required" if carriage_pool else "configured_capacity"
+    plan["formation_source"] = "live_data_required"
     plan["visit_offset"] = 0
     plan["auto_passenger"] = auto_passenger
     result = dict(plan)
@@ -3623,6 +3620,7 @@ async def resonance_pc_preview_trade_plan_flow(
     plan_sparkling_water: bool = False,
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
+    fixed_end_city_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     del event_bus, context
     market_options = _market_request_options(
@@ -3640,6 +3638,7 @@ async def resonance_pc_preview_trade_plan_flow(
         negotiation_policy=negotiation_policy,
         negotiation_max_attempts=negotiation_max_attempts,
         fixed_route_city_ids=fixed_route_city_ids,
+        fixed_end_city_id=fixed_end_city_id,
         reposition_to_route=reposition_to_route,
         target_profit=target_profit,
         book_profit_threshold=book_profit_threshold,
@@ -3801,6 +3800,8 @@ async def resonance_pc_auto_cycle_trade_flow(
     plan_sparkling_water: bool = False,
     cape_island_action: str = "invest",
     cape_island_actions: list[str] | None = None,
+    startup_refresh: list[str] | None = None,
+    fixed_end_city_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     del event_bus
     cape_island_actions = normalize_cape_island_actions(cape_island_actions, cape_island_action)
@@ -3810,6 +3811,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
     carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
+    selected_startup = normalize_startup_refresh(startup_refresh)
     request = normalize_planning_inputs(locals())
     validate_trailer_options(auto_trailer, trailer_daily_first_n, trailer_payment)
     auto_pickup_interval_sec = _normalize_pickup_interval(auto_pickup_interval_sec)
@@ -3861,7 +3863,6 @@ async def resonance_pc_auto_cycle_trade_flow(
     if (auto_sparkling_water or plan_sparkling_water or auto_bento) and (context is None or engine is None):
         raise RuntimeError("Automatic recovery requires the current execution context and engine")
     if auto_sparkling_water or plan_sparkling_water:
-        recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
         if persistent_data is None:
             raise RuntimeError("Automatic sparkling water requires persistent_data")
     if isinstance(negotiation_max_attempts, bool) or not isinstance(
@@ -3893,36 +3894,70 @@ async def resonance_pc_auto_cycle_trade_flow(
     ):
         raise RuntimeError("auto_cycle_trade_flow requires app/ocr/vision/data/planner/state services")
 
-    carriage_roster = (
-        validate_carriage_snapshot(preflight_carriage_snapshot)
-        if preflight_carriage_snapshot is not None else None
-    )
+    startup_information: dict[str, Any] = {}
+    # The public task passes an explicit selection, even when it is empty. The
+    # desktop may already have refreshed the profile in its preparation step.
+    if startup_refresh is not None:
+        profile_sections = startup_profile_sections(locals())
+        if profile_sections and recovery_snapshot is None:
+            if context is None or engine is None:
+                raise RuntimeError("开局个人数据刷新需要当前任务上下文与执行引擎")
+            if reporter is not None:
+                await reporter.emit("startup_profile", "started")
+            refreshed = await engine.bind_execution(context).run_task(
+                "tasks:player_data_pc.yaml:player_data_refresh",
+                {"stages": ["profile"], "profile_sections": profile_sections},
+            )
+            player = validate_recovery_refresh(refreshed, profile_sections)
+            recovery_snapshot = recovery_snapshot_task_input(player)
+            if reporter is not None:
+                await reporter.emit(
+                    "startup_profile", "completed", data={"message": startup_profile_summary(player, profile_sections)},
+                )
+        if profile_sections:
+            validate_startup_snapshot(recovery_snapshot, profile_sections)
+            startup_information["profile"] = recovery_snapshot
+    if "cargo" in selected_startup:
+        cargo_capacity = recovery_snapshot["status"]["cargo"]["max"]
+        request["cargo_capacity"] = cargo_capacity
+    if "city_reputation" in selected_startup:
+        request["city_prestige"] = resonance_pc_trade_planner.resolve_city_prestige_from_points(
+            request["city_prestige"], recovery_snapshot["status"]["city_reputation"],
+        )
+    if auto_sparkling_water or plan_sparkling_water:
+        recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
+
+    carriage_snapshot = preflight_carriage_snapshot
     journal = FreightActionJournal()
     passenger_startup = None
     passenger_summary = None
     passenger_active = False
+    skip_reason = passenger_startup_skip_reason(passenger_settings) if passenger_settings is not None else None
+    passenger_for_trade = passenger_settings is not None and skip_reason is None
+    read_passenger = "passenger" in selected_startup
+    if read_passenger or passenger_for_trade:
+        if reporter is not None:
+            await reporter.emit("passenger_startup", "started")
+        try:
+            _check_trade_cancelled()
+            passenger_startup = await tracked_to_thread(
+                read_passenger_startup, app, ocr, vision, interaction=interaction,
+            )
+            if passenger_startup.get("page_state") != "city_main":
+                _raise_error("passenger_startup_main_not_restored",
+                             "客运信息识别后未确认返回站场主界面", passenger_startup)
+        except (PassengerPcError, CityTradeFlowError) as exc:
+            logger.warning("[FreightPassenger] startup failed code=%s detail=%s", exc.code,
+                           json.dumps(exc.detail, ensure_ascii=False, default=str))
+            if reporter is not None:
+                await reporter.emit("passenger_startup", "failed", data={"message": str(exc), "error": exc.to_dict()})
+            raise
+        startup_information["passenger"] = passenger_startup
     if passenger_settings is not None:
         passenger_summary = {"enabled": True, **passenger_settings}
-        skip_reason = _passenger_settings_skip_reason(passenger_settings)
         if skip_reason is not None:
             passenger_summary.update(status="skipped", stop_reason=skip_reason, flyers_used=0)
         else:
-            if reporter is not None:
-                await reporter.emit("passenger_startup", "started")
-            try:
-                _check_trade_cancelled()
-                passenger_startup = await tracked_to_thread(
-                    read_passenger_startup, app, ocr, vision, interaction=interaction,
-                )
-                if passenger_startup.get("page_state") != "city_main":
-                    _raise_error("passenger_startup_main_not_restored",
-                                 "客运信息识别后未确认返回站场主界面", passenger_startup)
-            except (PassengerPcError, CityTradeFlowError) as exc:
-                logger.warning("[FreightPassenger] startup failed code=%s detail=%s", exc.code,
-                               json.dumps(exc.detail, ensure_ascii=False, default=str))
-                if reporter is not None:
-                    await reporter.emit("passenger_startup", "failed", data={"message": str(exc), "error": exc.to_dict()})
-                raise
             passenger_summary["startup"] = passenger_startup
             passenger_active = passenger_startup["occupied_seats"] == 0
             if not passenger_active:
@@ -3936,22 +3971,32 @@ async def resonance_pc_auto_cycle_trade_flow(
         logger.info("[FreightPassenger] startup=%s", json.dumps(passenger_summary, ensure_ascii=False, default=str))
         if reporter is not None:
             await reporter.emit(
-                "passenger_startup", "completed" if passenger_active else "skipped",
+                "passenger_startup", "completed" if passenger_active or read_passenger else "skipped",
                 data={"passenger": passenger_summary},
             )
+    elif passenger_startup is not None and reporter is not None:
+        await reporter.emit(
+            "passenger_startup", "completed",
+            data={"message": f"已占座位 {passenger_startup['occupied_seats']}/{passenger_startup['seat_capacity']}"},
+        )
 
-    stock = None
-    if carriage_pool and not (passenger_startup and passenger_startup["occupied_seats"]):
-        seats = passenger_startup["seat_capacity"] if passenger_startup else None
-        if carriage_roster is None:
-            if context is None or engine is None:
-                raise RuntimeError("列车盘点需要当前任务上下文与执行引擎")
-            stock = await CarriageStock.read(carriage_pool, context=context, engine=engine,
-                                             cargo_capacity=cargo_capacity, seat_capacity=seats)
+    occupied = passenger_startup is not None and passenger_startup["occupied_seats"] > 0
+    if carriage_snapshot is None and ((carriage_pool and not occupied) or "carriages" in selected_startup):
+        if context is None or engine is None:
+            raise RuntimeError("列车盘点需要当前任务上下文与执行引擎")
+        carriage_snapshot = await engine.bind_execution(context).run_task(COUNT_TASK, {})
+    if carriage_snapshot is not None:
+        if occupied:
+            validate_carriage_snapshot(carriage_snapshot)
         else:
-            counts, train_capacity = carriage_roster
-            stock = CarriageStock(counts, carriage_pool, cargo_capacity=cargo_capacity,
-                                  seat_capacity=seats, train_capacity=train_capacity)
+            seats = passenger_startup["seat_capacity"] if passenger_for_trade else None
+            stock = CarriageStock(carriage_snapshot, carriage_pool, cargo_capacity=cargo_capacity, seat_capacity=seats)
+        startup_information["carriages"] = dict(carriage_snapshot)
+        if reporter is not None:
+            await reporter.emit("carriages", "completed", data={
+                "message": f"已挂 {carriage_snapshot['total_carriages']} 节，车库 {carriage_snapshot['garage_used']}/{carriage_snapshot['garage_capacity']} 节",
+            })
+    stock = None
 
     # The only market refresh for this task happens after current-city recognition
     # and before the exact full-route plan is built.
@@ -4012,6 +4057,8 @@ async def resonance_pc_auto_cycle_trade_flow(
                        refresh.get("stale_reason"), refresh.get("fetched_at"))
         result = _market_fallback_blocked_result(request, refresh, current, market_message)
         result.update(market_metadata, auto_passenger=auto_passenger)
+        if startup_information:
+            result["startup_information"] = startup_information
         if passenger_summary is not None:
             result["passenger"] = passenger_summary
         return result
@@ -4180,6 +4227,8 @@ async def resonance_pc_auto_cycle_trade_flow(
         passenger_session.set_joint_route(route, plan.get("passenger"))
         plan["passenger"] = {**passenger_summary, **passenger_session.snapshot()}
     plan["auto_passenger"] = auto_passenger
+    if startup_information:
+        plan["startup_information"] = startup_information
     plan.update(market_metadata)
     plan["input_snapshot"]["allow_stale_market"] = allow_stale_market
     if plan_sparkling_water:

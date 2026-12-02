@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from packages.resonance_shared.freight_parameters import (
     RUBBISH_RECYCLING_UNREACHABLE, RUBBISH_RECYCLING_UNREACHABLE_MESSAGE,
     DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS, validate_book_limit_per_stop,
+    validate_fixed_end_city,
 )
 
 from ..actions._freight_passenger_planner import build_passenger_plan, create_passenger_market
@@ -292,6 +293,7 @@ class ResonancePcExactTradeSolver:
         remaining_target_profit_exact: Optional[str] = None,
         continuation_fill: bool = False,
         _backend: Optional[str] = None,
+        fixed_end_city_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Plan one complete freight request without compatibility aliases."""
         if city_tax_rates_bps is not None and not isinstance(city_tax_rates_bps, Mapping):
@@ -364,6 +366,10 @@ class ResonancePcExactTradeSolver:
             fixed_path = tuple(str(city).strip() for city in fixed_route_city_ids)
             if len(fixed_path) < 2 or any(not city for city in fixed_path):
                 raise ValueError("fixed_route_city_ids must contain at least two cities")
+            fixed_end_city_id = validate_fixed_end_city(fixed_end_city_id, fixed_path)
+            if fixed_end_city_id is not None:
+                end_ids = (fixed_end_city_id,)
+                segmented = True
             closed = fixed_path[0] == fixed_path[-1]
             cursor = fixed_route_offset % (len(fixed_path) - 1) if closed else fixed_route_offset
             if cursor >= len(fixed_path):
@@ -431,6 +437,11 @@ class ResonancePcExactTradeSolver:
                             "book_policy": policy, "book_waste_limit": waste_limit, "negotiation_policy": negotiation,
                             "fixed_profitable_edges_require_trade": mode == "fixed",
                             "fixed_navigation_tail_allowed": False if mode == "fixed" else None})
+        negotiation_fatigue_limit = None
+        if mode == "fixed" and end_ids:
+            negotiation_fatigue_limit = attempts * assumptions["negotiation_attempt_fatigue"]
+            assumptions["expected_fatigue_is_hard_budget_cost"] = False
+            assumptions["negotiation_fatigue_limit_per_transaction"] = negotiation_fatigue_limit
         route_fatigue_limit = max(fatigue_limit - reposition_fatigue, 0)
         counts = normalize_required_arrivals(required_arrivals) if mode == "free" else {}
         recycling_cities = rubbish_recycling_city_ids if mode == "free" else None
@@ -528,6 +539,7 @@ class ResonancePcExactTradeSolver:
                     passenger_target=passenger_target, passenger_max_flyers=passenger_max_flyers,
                     passenger_min_trip_revenue=passenger_min_trip_revenue, city_prestige=city_prestige,
                     city_name=self._city_name, first_segment_only=False if relaxed_books else None,
+                    negotiation_fatigue_limit=negotiation_fatigue_limit,
                 )
 
             graph_solution = None
@@ -679,7 +691,8 @@ class ResonancePcExactTradeSolver:
                    "city_tax_rates_bps": dict(self.city_tax_rates_bps),
                    "product_unlocks": None if unlocked is None else sorted(unlocked, key=self._sort_key)}
         if mode == "fixed":
-            request.update(fixed_route_city_ids=list(fixed_path), reposition_to_route=reposition_to_route)
+            request.update(fixed_route_city_ids=list(fixed_path), fixed_end_city_id=fixed_end_city_id,
+                           reposition_to_route=reposition_to_route)
         if has_target:
             request["target_profit_exact"] = self._fraction_text(target)
         if counts:
@@ -796,7 +809,8 @@ class ResonancePcExactTradeSolver:
                         for option in options_by_capacity[row["cargo_capacity"]].get(next_pair, ())
                     ):
                         stop_reason = "no_further_trade_within_budget"
-            response.update(fixed_route_city_ids=list(fixed_path), fixed_route_closed=closed,
+            response.update(fixed_route_city_ids=list(fixed_path), fixed_end_city_id=fixed_end_city_id,
+                            fixed_route_closed=closed,
                             completed_circuits=completed if closed else 0,
                             partial_circuit_legs=partial if closed else 0,
                             partial_circuit_city_path_ids=list(fixed_path[:partial + 1]) if closed and partial else [],
@@ -1288,7 +1302,7 @@ class ResonancePcExactTradeSolver:
         overrides = dict(raw.get("overrides") or {})
         levels = dict(self.rules.get("prestige_levels") or {})
         if str(default_level) not in levels:
-            raise ValueError("city_prestige.default must be between 1 and 20")
+            raise ValueError("city_prestige.default must be between 0 and 20")
         result: Dict[str, int] = {}
         for city_id in set(self.allowed_city_ids) | set(self.fatigue_costs):
             city_rule = ((self.rules.get("tax") or {}).get("city_rules") or {}).get(str(city_id)) or {}
@@ -1298,7 +1312,7 @@ class ResonancePcExactTradeSolver:
                 overrides.get(prestige_city, default_level),
             )
             if str(value) not in levels:
-                raise ValueError(f"city prestige for '{city_id}' must be between 1 and 20")
+                raise ValueError(f"city prestige for '{city_id}' must be between 0 and 20")
             result[str(city_id)] = value
         unknown = sorted(set(str(key) for key in overrides) - set(result), key=self._sort_key)
         if unknown:

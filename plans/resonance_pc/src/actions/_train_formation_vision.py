@@ -21,6 +21,8 @@ _TRAIN_TYPES = {
 }
 _GARAGE_TYPES = {"garage_heavy_freight": "重型货厢", "garage_standard_passenger": "标准客厢"}
 _NUMBERS = {f"number_{n:02}": n for n in range(1, 11)}
+# Full nameplate and badge must fit inside the horizontal garage viewport.
+GARAGE_CARD_X_RANGE = (80, 1199)
 
 
 @lru_cache(maxsize=None)
@@ -197,19 +199,19 @@ class TrainFormationVision:
         # Preserve duplicate numbers so the full-consist reader can report a conflict.
         return sorted(cars, key=lambda car: car["point"][0])
 
-    def _garage_cards(self, rgb):
+    def _garage_cards(self, rgb, *, keep_unread=False):
         cards = []
         for _, (x, _) in _hits(rgb, "garage_badge", (0, 534, 1280, 42), multiple=True):
             # The information badge sits at the upper right, outside the main
             # card action. Ignore cells cut off by either side of the viewport.
-            if x - 148 < 0 or x + 13 > 1280:
+            if not GARAGE_CARD_X_RANGE[0] <= x - 68 <= GARAGE_CARD_X_RANGE[1]:
                 continue
             name = self._name(rgb, _GARAGE_TYPES, (x - 148, 670, 99, 28))
-            if name:
+            if name or keep_unread:
                 cards.append({"name": name, "point": (x - 68, 617)})
         return sorted(cards, key=lambda card: card["point"][0])
 
-    def observe(self, *, read_cars=False, view_only=False):
+    def observe(self, *, read_cars=False, view_only=False, read_garage=False):
         result = {"page": "unknown", "buttons": {}, "frame_id": None, "completed": False,
                   "all_selected": False, "cars": [], "garage": [], "garage_used": None,
                   "garage_capacity": None, "train_length": None, "train_capacity": None}
@@ -259,16 +261,16 @@ class TrainFormationVision:
                 label = _point(rgb, "train_length_label", (0, 424, 1280, 29))
                 if label:
                     result["train_length"], result["train_capacity"] = self._train_ratio(rgb, label)
-        if view_only:
+        if view_only and not read_garage:
             return result
         garage_all = _point(rgb, "garage_all", (10, 468, 166, 64))
         if garage_all:
             result["all_selected"] = True
             buttons["garage_all"] = garage_all
-        elif read_cars and self._read(rgb, (77, 484, 78, 34)) == "全部车厢":
+        elif (read_cars or read_garage) and self._read(rgb, (77, 484, 78, 34)) == "全部车厢":
             buttons["garage_all"] = (94, 498)
-        if read_cars:
-            result["garage"] = self._garage_cards(rgb)
+        if read_cars or read_garage:
+            result["garage"] = self._garage_cards(rgb, keep_unread=read_garage)
             if _point(rgb, "garage_label", (900, 473, 88, 29)):
                 result["garage_used"], result["garage_capacity"] = self._ratio(rgb, (914, 497, 80, 25))
         return result

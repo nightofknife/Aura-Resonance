@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Any
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS, cape_island_phase,
+    validate_fixed_end_city,
 )
 
 from ..services.resonance_pc_freight_parameters import (
@@ -77,6 +78,9 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
         result["fixed_route_city_ids"] = _city_ids(
             "fixed_route_city_ids", result.get("fixed_route_city_ids"), minimum=2, ordered=True,
         )
+        result["fixed_end_city_id"] = validate_fixed_end_city(
+            result.get("fixed_end_city_id"), result["fixed_route_city_ids"],
+        )
         if type(result.get("reposition_to_route", False)) is not bool:
             raise ValueError("reposition_to_route must be a boolean")
         result.setdefault("reposition_to_route", False)
@@ -107,9 +111,9 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
     prestige = {"default": 20, "overrides": {}} if prestige is None else prestige
     if not isinstance(prestige, dict) or not isinstance(prestige.get("overrides", {}), dict):
         raise ValueError("city_prestige must contain default and overrides")
-    integer("city_prestige.default", prestige.get("default", 20), minimum=1, maximum=20)
+    integer("city_prestige.default", prestige.get("default", 20), maximum=20)
     for value in prestige.get("overrides", {}).values():
-        integer("city_prestige.overrides", value, minimum=1, maximum=20)
+        integer("city_prestige.overrides", value, maximum=20)
     result["city_prestige"] = prestige
     taxes = result.get("city_tax_rates_bps")
     taxes = {} if taxes is None else taxes

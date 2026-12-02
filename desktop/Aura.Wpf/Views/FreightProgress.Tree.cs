@@ -197,7 +197,8 @@ internal sealed partial class FreightProgress
             if (taskSucceeded) treeFocus = FinishId;
             return;
         }
-        if (stage is "target" or "city" or "market" or "planning" or "passenger_planning" or "passenger_startup")
+        if (stage is "target" or "city" or "market" or "planning" or "passenger_planning" or "passenger_startup"
+            or "startup_profile" or "carriages")
         {
             if (HasPlan && (stage == "passenger_planning" || stage == "planning" && Revision > 1) &&
                 Cities.FirstOrDefault(c => c.Index == RuntimeVisit) is { } current)

@@ -61,6 +61,12 @@ auto_cycle_trade_pc:
           name: city_id
           type: string
           required: true
+      - name: fixed_end_city_id
+        type: string
+        required: false
+        nullable: true
+        default: null
+        description: 固定线路指定终点，须从线路中的城市选择。
       - name: reposition_to_route
         type: boolean
         required: false
@@ -89,7 +95,7 @@ auto_cycle_trade_pc:
         additionalProperties: true
         required: false
         default: {}
-        description: 各车型可填本趟可调度总数，或用 mounted 与 reserve 分别填写车上可卸和车库备用节数。空表保持当前编组。
+        description: 空表允许调度所有可调度车型。填写后仅允许表内车型，可填相对开局每个方向的调度上限，或用 mounted 与 reserve 分别限制可卸和可装节数。实际数量以盘点为准。
       - name: book_budget
         type: number
         strict_integer: true
@@ -1347,6 +1353,17 @@ auto_cycle_trade_pc:
         type: list
         required: false
         default: [work_meals, love_bentos]
+      - name: startup_refresh
+        type: list
+        required: false
+        default: []
+        description: 每趟货运额外读取的开局信息。已启用功能需要的数据会自动读取。
+        item:
+          name: startup_field
+          type: enum
+          required: true
+          enum: [cargo, fatigue, trade_level, passenger_level, manufacturing_level, city_reputation,
+                 environmental_reputation, sparkling_water, bento_count, carriages, passenger]
       - name: recovery_snapshot
         type: dict
         required: false
@@ -1354,12 +1371,24 @@ auto_cycle_trade_pc:
           status:
             name: status
             type: dict
-            required: true
+            required: false
             properties:
+              cargo:
+                name: cargo
+                type: dict
+                required: false
+                properties:
+                  current: {name: current, type: number, required: true, strict_integer: true, min: 0}
+                  max: {name: max, type: number, required: true, strict_integer: true, min: 1}
+              trade_level: {name: trade_level, type: number, required: false, strict_integer: true, min: 0}
+              passenger_level: {name: passenger_level, type: number, required: false, strict_integer: true, min: 0}
+              manufacturing_level: {name: manufacturing_level, type: number, required: false, strict_integer: true, min: 0}
+              city_reputation: {name: city_reputation, type: dict, required: false, additionalProperties: true}
+              environmental_reputation: {name: environmental_reputation, type: number, required: false, strict_integer: true, min: 0}
               fatigue:
                 name: fatigue
                 type: dict
-                required: true
+                required: false
                 properties:
                   current:
                     name: current
@@ -1512,8 +1541,7 @@ auto_cycle_trade_pc:
       action: aura.run_task
       params:
         task_ref: tasks:trade_start_preflight_pc.yaml:trade_start_preflight_pc
-        inputs:
-          auto_passenger: "{{ inputs.auto_passenger }}"
+        inputs: {}
         result_assertions:
           ok: true
     run:
@@ -1531,12 +1559,14 @@ auto_cycle_trade_pc:
         book_policy: "{{ inputs.book_policy }}"
         negotiation_policy: "{{ inputs.negotiation_policy }}"
         fixed_route_city_ids: "{{ inputs.fixed_route_city_ids }}"
+        fixed_end_city_id: "{{ inputs.fixed_end_city_id | default(none) }}"
         reposition_to_route: "{{ inputs.reposition_to_route }}"
         target_profit: "{{ inputs.target_profit }}"
         fatigue_budget: "{{ inputs.fatigue_budget | default(700) }}"
         cargo_capacity: "{{ inputs.cargo_capacity | default(750) }}"
         carriage_pool: "{{ inputs.carriage_pool | default({}) }}"
         preflight_carriage_snapshot: "{{ nodes.preflight.output.carriage_snapshot }}"
+        startup_refresh: "{{ inputs.startup_refresh | default([]) }}"
         book_budget: "{{ inputs.book_budget | default(0) }}"
         book_limit_per_stop: "{{ inputs.book_limit_per_stop | default(none) }}"
         book_profit_threshold: "{{ inputs.book_profit_threshold | default(500000) }}"
@@ -1591,6 +1621,7 @@ auto_cycle_trade_pc:
   returns:
     auto_passenger: "{{ nodes.finish.output.auto_passenger | default(false) }}"
     carriage_snapshot: "{{ nodes.preflight.output.carriage_snapshot }}"
+    startup_information: "{{ nodes.finish.output.startup_information | default({}) }}"
     passenger: "{{ nodes.finish.output.passenger | default(none) }}"
     expected_passenger_revenue: "{{ nodes.finish.output.expected_passenger_revenue | default(none) }}"
     expected_combined_profit: "{{ nodes.finish.output.expected_combined_profit | default(none) }}"
@@ -1629,6 +1660,7 @@ auto_cycle_trade_pc:
     maximum_reachable_profit: "{{ nodes.finish.output.maximum_reachable_profit | default(none) }}"
     maximum_reachable_profit_exact: "{{ nodes.finish.output.maximum_reachable_profit_exact | default(none) }}"
     fixed_route_city_ids: "{{ nodes.finish.output.fixed_route_city_ids | default(none) }}"
+    fixed_end_city_id: "{{ nodes.finish.output.fixed_end_city_id | default(none) }}"
     fixed_route_closed: "{{ nodes.finish.output.fixed_route_closed | default(none) }}"
     completed_circuits: "{{ nodes.finish.output.completed_circuits | default(none) }}"
     partial_circuit_legs: "{{ nodes.finish.output.partial_circuit_legs | default(none) }}"

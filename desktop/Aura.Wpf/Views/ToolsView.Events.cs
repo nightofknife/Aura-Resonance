@@ -190,11 +190,14 @@ public partial class ToolsView
                 var receipt = data["task_result"] as JsonObject ?? result;
                 if (framework == "cancelled") return new Report("cancelled", "列车盘点已取消", failure);
                 if (framework != "success" || failure.Length > 0 || Bool(receipt["success"]) != true ||
-                    Field(receipt, "page_state") != "city_main" || receipt["carriage_counts"] is not JsonObject counts)
+                    Field(receipt, "page_state") != "city_main" || receipt["carriage_counts"] is not JsonObject counts ||
+                    receipt["garage_counts"] is not JsonObject garage)
                     return new Report("failed", "列车盘点未完成", Incomplete(receipt, "未收到完整盘点结果。"));
                 var details = counts.Select(pair => (pair.Key, $"{Str(pair.Value)} 节")).ToList();
-                return new Report("success", $"已挂载 {Str(receipt["total_carriages"])} 节车厢",
-                    Facts: Fields(receipt, ("train_capacity", "编组上限")).ToList(), Groups: [new DetailGroup("车厢数量", details)]);
+                var reserves = garage.Select(pair => (pair.Key, $"{Str(pair.Value)} 节")).ToList();
+                return new Report("success", $"车上 {Str(receipt["total_carriages"])} 节，车库 {Str(receipt["garage_used"])} 节",
+                    Facts: Fields(receipt, ("train_capacity", "编组上限"), ("garage_capacity", "车库容量")).ToList(),
+                    Groups: [new DetailGroup("车上", details), new DetailGroup("车库", reserves)]);
             }
             case Team:
             {

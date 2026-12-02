@@ -25,6 +25,8 @@ public partial class FreightEditor : UserControl
     private readonly Dictionary<string, FieldBinding> bindings = new();
     private readonly Dictionary<string, Grid> rows = new();
     private readonly Dictionary<string, CheckBox> switches = new();
+    private readonly Dictionary<string, CheckBox> startupRefreshChecks = new();
+    private readonly HashSet<string> startupRefresh = new();
     private readonly Dictionary<string, ComboBox> combos = new();
     private readonly Dictionary<string, CheckBox> islandChecks = new();
     private readonly Dictionary<string, TextBox> entries = new();
@@ -47,6 +49,8 @@ public partial class FreightEditor : UserControl
     private readonly StackPanel medicinePanel = new();
     private readonly StackPanel trailerPanel = new();
     private readonly ComboBox startCity = new() { SelectedValuePath = nameof(Choice.Key) };
+    private readonly ComboBox fixedEndCity = Combo(("", "由程序自动选择"));
+    private bool refreshingFixedEndCity;
     private readonly ListBox bentoPriority = new() { MaxHeight = 75 };
     private readonly List<Choice> bentos = new();
     private readonly TextBlock bentoStatus = Label();
@@ -70,6 +74,16 @@ public partial class FreightEditor : UserControl
     private readonly System.Threading.SemaphoreSlim saveGate = new(1, 1);
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
+    private static readonly Choice[] StartupProfileFields =
+    [
+        new("cargo", "货舱容量"), new("fatigue", "疲劳"),
+        new("trade_level", "贸易等级"), new("passenger_level", "客运等级"), new("manufacturing_level", "制造等级"),
+        new("city_reputation", "城市声望"), new("environmental_reputation", "环保声望"),
+        new("sparkling_water", "气泡水剩余次数"), new("bento_count", "便当总数")
+    ];
+    private static readonly Choice[] StartupFields =
+        [.. StartupProfileFields, new("carriages", "列车和车库"), new("passenger", "客运信息")];
+
     private static readonly string[] MarketKeys =
     [
         "market_source_mode", "market_refresh_interval_minutes", "market_proxy_mode", "market_proxy_port"
@@ -78,7 +92,7 @@ public partial class FreightEditor : UserControl
     [
         "auto_passenger", "passenger_options", "carriage_pool", "start_city_id", "fatigue_budget", "cargo_capacity",
         "book_budget", "book_limit_per_stop", "trade_mode", "book_policy", "negotiation_policy", "negotiation_max_attempts",
-        "fixed_route_city_ids", "reposition_to_route", "target_profit", "book_profit_threshold",
+        "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route", "target_profit", "book_profit_threshold",
         "book_waste_limit", "bargain_success_rates_bps", "bargain_step_bps", "raise_success_rates_bps",
         "raise_step_bps", "available_city_ids", "required_end_city_ids", "required_arrivals",
         "ignore_unmet_arrivals", "require_rubbish_recycling", "plan_sparkling_water", "city_prestige", "city_tax_rates_bps",
@@ -116,7 +130,11 @@ public partial class FreightEditor : UserControl
         var extras = ParameterSection(preview ? "附加客运" : "附加任务");
         if (!preview) BuildJourney(extras);
         BuildPassenger(extras);
-        if (!preview) BuildRecovery(ParameterSection("疲劳恢复"));
+        if (!preview)
+        {
+            BuildRecovery(ParameterSection("疲劳恢复"));
+            BuildStartupRefresh(ParameterSection("开局识别"));
+        }
         marketTimer.Tick += async (_, _) =>
         {
             marketTimer.Stop();
@@ -193,6 +211,8 @@ public partial class FreightEditor : UserControl
             var proxy = Config(session, "market_proxy");
             await Task.WhenAll(config, proxy);
             draft = Clone(await config);
+            startupRefresh.Clear();
+            startupRefresh.UnionWith(Keys(draft["startup_refresh"]));
             market = Clone(await proxy);
             passenger = Object(draft["passenger_options"]);
             medicines = Object(draft["fatigue_medicine_limits"]);
@@ -282,6 +302,8 @@ public partial class FreightEditor : UserControl
         {
             if (cities.Zip(cities.Skip(1)).Any(pair => pair.First == pair.Second))
                 throw new InvalidOperationException("固定线路不能连续选择相同城市。");
+            if (values["fixed_end_city_id"] != null && !cities.Contains(Text(values["fixed_end_city_id"])))
+                throw new InvalidOperationException("固定线路终点必须从线路中已有的城市选择。");
             Remove(values, "available_city_ids", "required_end_city_ids", "target_profit",
                 "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling");
             values["auto_passenger"] = false;
@@ -298,7 +320,7 @@ public partial class FreightEditor : UserControl
             if (!Flag(values["target_profit_enabled"])) values.Remove("target_profit");
             else if (Int(values["target_profit"]) <= 0)
                 throw new InvalidOperationException("请填写正的预计收益目标。");
-            Remove(values, "fixed_route_city_ids", "reposition_to_route");
+            Remove(values, "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route");
         }
 
         if (values["book_budget"] != null && Int(values["book_budget"]) == 0)
@@ -340,7 +362,7 @@ public partial class FreightEditor : UserControl
                 continue;
             values[key] = binding.Collect();
         }
-        foreach (var key in new[] { "available_city_ids", "required_end_city_ids", "required_arrivals",
+        foreach (var key in new[] { "available_city_ids", "required_end_city_ids", "fixed_end_city_id", "required_arrivals",
                      "city_prestige", "city_tax_rates_bps", "product_unlocks" })
             values[key] = draft[key]?.DeepClone();
         values["carriage_pool"] = Object(draft["carriage_pool"]).DeepClone();
@@ -355,6 +377,7 @@ public partial class FreightEditor : UserControl
         if (Int(values["target_profit"]) == 0) values["target_profit"] = null;
         if (!preview)
         {
+            values["startup_refresh"] = StartupSelection();
             var currentMedicines = Clone(medicines);
             foreach (var (key, binding) in bindings.Where(x => x.Key.StartsWith("medicine.")))
                 currentMedicines[key[9..]] = binding.Collect();
@@ -485,8 +508,10 @@ public partial class FreightEditor : UserControl
         panel.Children.Add(Label("货运预算", true));
         Number(panel, "fatigue_budget", "疲劳预算", 0, 100000, 700);
         Number(panel, "cargo_capacity", "货舱容量", 1, 100000, 750);
-        entries["cargo_capacity"].ToolTip = "填写开局编组的完整货舱容量。运行时按实际换厢结果调整。";
-        Row(panel, "可调度车厢", PopupButton("设置车厢", EditCarriagePool));
+        entries["cargo_capacity"].ToolTip = preview
+            ? "试算采用填写的货舱容量。"
+            : "货运采用填写的容量。勾选开局识别的「货舱容量」后，每趟使用现场读取的上限。";
+        Row(panel, "车厢调度限制", PopupButton("设置车厢", EditCarriagePool));
         panel.Children.Add(carriageHint);
         Toggle(panel, "plan_sparkling_water", "至少喝一次气泡水");
         switches["plan_sparkling_water"].ToolTip = "从原有路线中选择可喝免费气泡水最多的休息区。试算使用已保存的数据，运行使用现场读数。";
@@ -551,6 +576,14 @@ public partial class FreightEditor : UserControl
         };
         Reorder<RouteDrag>(routeList, (from, to) => Move(fixedRoute, routeList, from, to), () => editingEnabled);
         RefreshRouteActions();
+        AutomationProperties.SetName(fixedEndCity, "固定线路终点城市");
+        Row(fixedPanel, "终点城市", fixedEndCity);
+        fixedEndCity.SelectionChanged += (_, _) =>
+        {
+            if (refreshingFixedEndCity || !ready || fixedEndCity.SelectedItem is not Choice city) return;
+            draft["fixed_end_city_id"] = city.Key.Length == 0 ? null : JsonValue.Create(city.Key);
+            Edited();
+        };
         fixedPanel.Children.Add(routeHint);
         Toggle(fixedPanel, "reposition_to_route", "导航到线路起点");
 
@@ -667,6 +700,66 @@ public partial class FreightEditor : UserControl
         Number(passengerPanel, "passenger.seat_level", "硬座等级", 1, 5, 5);
         Number(passengerPanel, "passenger.furniture_bonus_bps", "家具收益加成（%）", 0, 10000, 0, 2, 100);
     }
+
+    private JsonArray StartupSelection() =>
+        Array(StartupFields.Select(field => field.Key).Where(startupRefresh.Contains));
+
+    private void BuildStartupRefresh(StackPanel panel)
+    {
+        panel.Children.Add(Label("每次正式货运都会读取已勾选的项目。当前功能必需的项目会自动勾选并锁定。"));
+        foreach (var title in new[] { "当前城市", "市场行情" })
+        {
+            var check = Check(title);
+            check.IsChecked = true;
+            check.IsEnabled = false;
+            check.ToolTip = "货运规划所需。";
+            panel.Children.Add(check);
+        }
+        foreach (var field in StartupFields)
+        {
+            var check = Check(field.Label);
+            startupRefreshChecks.Add(field.Key, check);
+            panel.Children.Add(check);
+            check.Click += async (_, _) =>
+            {
+                if (!ready) return;
+                if (check.IsChecked == true) startupRefresh.Add(field.Key);
+                else startupRefresh.Remove(field.Key);
+                try { await CommitPatch(new JsonObject { ["startup_refresh"] = StartupSelection() }); }
+                catch (Exception ex) { Error(this, "开局识别设置未保存", ex); }
+            };
+        }
+    }
+
+    private void SyncStartupRefresh(bool fixedMode)
+    {
+        if (preview) return;
+        bool water = Checked("auto_sparkling_water") || Checked("plan_sparkling_water");
+        bool bento = Checked("auto_bento");
+        bool passengerEnabled = !fixedMode && Checked("auto_passenger");
+        bool skipsRecruitment = (int.TryParse(entries["passenger.max_flyers"].Text, out var flyers) && flyers == 0) ||
+            passenger["recruitment_city_ids"] is JsonArray { Count: 0 };
+        var required = new Dictionary<string, bool>
+        {
+            ["fatigue"] = water || bento || Checked("use_fatigue_medicine"),
+            ["sparkling_water"] = water,
+            ["bento_count"] = bento,
+            ["carriages"] = true,
+            ["passenger"] = passengerEnabled && !skipsRecruitment,
+        };
+        foreach (var (key, check) in startupRefreshChecks)
+        {
+            bool locked = required.GetValueOrDefault(key);
+            check.IsChecked = startupRefresh.Contains(key) || locked;
+            check.IsEnabled = !locked;
+            check.ToolTip = locked ? "当前功能需要读取此信息。" : "勾选后，每次正式货运都会读取此信息。";
+        }
+    }
+
+    internal static bool HasStartupProfileRefresh(JsonObject? inputs) =>
+        Flag(inputs?["auto_sparkling_water"]) || Flag(inputs?["plan_sparkling_water"]) ||
+        Flag(inputs?["auto_bento"]) || Flag(inputs?["use_fatigue_medicine"]) ||
+        Keys(inputs?["startup_refresh"]).Any(key => StartupProfileFields.Any(field => field.Key == key));
 
     private void BuildRecovery(StackPanel panel)
     {
@@ -794,13 +887,28 @@ public partial class FreightEditor : UserControl
         bool fixedMode = Fixed;
         Visible(freePanel, !fixedMode);
         Visible(fixedPanel, fixedMode);
-        modeHint.Text = fixedMode ? "按指定站序逐段规划。闭环可循环，开放线路走完结束。" : "每段结束后，根据剩余疲劳和传单重新选路。";
+        modeHint.Text = fixedMode ? "按指定站序逐段规划。" : "每段结束后，根据剩余疲劳和传单重新选路。";
         var pool = Object(draft["carriage_pool"]);
-        carriageHint.Text = pool.Count == 0 ? "保持当前编组" : string.Join("、", pool.Select(item =>
-            $"{item.Key} × {(item.Value is JsonObject split ? Int(split["mounted"]) + Int(split["reserve"]) : Int(item.Value))}"));
+        var limits = pool.Select(item => item.Value is JsonObject split
+            ? (Name: item.Key, Unload: Int(split["mounted"]), Install: Int(split["reserve"]))
+            : (Name: item.Key, Unload: Int(item.Value), Install: Int(item.Value)));
+        var allowed = string.Join("、", limits.Where(item => item.Unload > 0 || item.Install > 0)
+            .Select(item => $"{item.Name}（卸 {item.Unload} / 装 {item.Install}）"));
+        carriageHint.Text = pool.Count == 0 ? "按实物库存调度" : allowed.Length == 0 ? "禁止调度" : allowed;
         routeSummary.Text = RouteSummary(includeMode: false);
-        routeHint.Text = fixedRoute.Count < 2 ? "至少选择两个城市。" : fixedRoute[0] == fixedRoute[^1]
-            ? "闭环，可循环；允许最后部分圈，末站清仓。" : "开放线路，走完结束；不自动追加返程。";
+        var fixedEnd = Text(draft["fixed_end_city_id"]);
+        Choice[] fixedEndOptions = [new("", "由程序自动选择"), .. fixedRoute.DistinctBy(city => city.Key)];
+        refreshingFixedEndCity = true;
+        if (fixedEndCity.ItemsSource is not IEnumerable<Choice> previous || !previous.SequenceEqual(fixedEndOptions))
+            fixedEndCity.ItemsSource = fixedEndOptions;
+        if (fixedEndCity.SelectedValue as string != fixedEnd) fixedEndCity.SelectedValue = fixedEnd;
+        refreshingFixedEndCity = false;
+        routeHint.Text = fixedEnd.Length != 0
+            ? (fixedEndOptions.Any(city => city.Key == fixedEnd)
+                ? $"终点为{CityName(fixedEnd)}，仅追加仍能到达该城的行程。"
+                : "原终点已移出固定线路，请重新选择终点。")
+            : fixedRoute.Count < 2 ? "至少选择两个城市。" : fixedRoute[0] == fixedRoute[^1]
+                ? "闭环，可循环；允许最后部分圈，末站清仓。" : "开放线路，走完结束；不自动追加返程。";
         var cities = Keys(draft["available_city_ids"]).ToHashSet();
         cityHint.Text = $"已选 {cities.Count} / {Cities.Length} 城";
         endHint.Text = draft["required_end_city_ids"] == null ? "由程序自动选择" :
@@ -825,6 +933,7 @@ public partial class FreightEditor : UserControl
         switches["auto_passenger"].IsEnabled = !fixedMode;
         Visible(fixedPassengerHint, fixedMode);
         Visible(passengerPanel, !fixedMode && Checked("auto_passenger"));
+        SyncStartupRefresh(fixedMode);
         if (recruitButton != null)
             recruitButton.Content = passenger["recruitment_city_ids"] == null ? "全部站点" : $"已选 {Keys(passenger["recruitment_city_ids"]).Count()} 站";
         if (unlockButton != null)

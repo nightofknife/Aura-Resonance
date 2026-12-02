@@ -6,9 +6,10 @@ import copy
 import hashlib
 import json
 import threading
+from bisect import bisect_right
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from packages.aura_core.api import service_info
 from packages.resonance_shared.passenger_parameters import normalize_passenger_options, resolve_flyer_target
@@ -132,6 +133,29 @@ class ResonancePcTradePlannerService:
         self._optimal_route_cache_lock = threading.RLock()
         self._curve_cache = OrderedDict()
 
+    def resolve_city_prestige_from_points(
+        self, configured: Dict[str, Any], points_by_city: Mapping[str, int],
+    ) -> Dict[str, Any]:
+        rules = self._load_trade_rules_payload()
+        native = rules.get("prestige_points")
+        if not isinstance(native, dict) or "0" not in rules["prestige_levels"]:
+            raise ResonancePcTradePlannerError(
+                code="trade_rules_invalid", message="跑商规则缺少城市声望积分档位。",
+            )
+        points = dict(points_by_city)
+        if "七号自由港" in points:
+            points.setdefault("7号自由港", points["七号自由港"])
+
+        overrides = dict(configured.get("overrides", {}))
+        # The freight solver uses the parent city's level. Passenger eligibility
+        # looks up the visited city, so each attached station needs that level too.
+        for city_id, rule in rules["tax"]["city_rules"].items():
+            station_id = str(rule["native_prestige_station_id"])
+            score = points.get(native["station_names"][station_id])
+            if score is not None:
+                overrides[city_id] = bisect_right(native["thresholds"], score)
+        return {**configured, "overrides": overrides}
+
     def plan_optimal_route(
         self,
         *,
@@ -176,6 +200,7 @@ class ResonancePcTradePlannerService:
         remaining_target_profit_exact: Optional[str] = None,
         continuation_fill: bool = False,
         segmented: bool = True,
+        fixed_end_city_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Return the exact best complete route for one frozen market snapshot."""
 
@@ -354,6 +379,7 @@ class ResonancePcTradePlannerService:
             "trade_mode": mode, "book_policy": book_policy, "book_waste_limit": book_waste_limit,
             "negotiation_policy": negotiation_policy,
             "fixed_route_city_ids": fixed_route_city_ids,
+            "fixed_end_city_id": fixed_end_city_id if mode == "fixed" else None,
             "reposition_to_route": reposition_to_route, "target_profit": target_profit,
             "book_profit_threshold": 0 if book_policy == "fill" else book_profit_threshold,
             "negotiation_budget": negotiation_budget,
@@ -873,7 +899,7 @@ class ResonancePcTradePlannerService:
                 ),
             )
         prestige_levels = payload.get("prestige_levels")
-        if not isinstance(prestige_levels, dict) or set(prestige_levels) != {
+        if not isinstance(prestige_levels, dict) or set(prestige_levels) - {"0"} != {
             str(level) for level in range(1, 21)
         }:
             raise ResonancePcTradePlannerError(

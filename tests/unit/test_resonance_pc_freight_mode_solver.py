@@ -638,6 +638,40 @@ def test_fixed_open_route_does_not_append_return_and_zero_edges_are_rejected():
         solve(model, trade_mode="fixed", fixed_route_city_ids=["A", "B", "A"])
 
 
+@pytest.mark.parametrize("force_portable", [False, True])
+def test_fixed_selected_end_filters_full_routes_and_replans(monkeypatch, tmp_path, force_portable):
+    if force_portable:
+        from plans.resonance_pc.src.services import resonance_pc_trade_segment_native as segment_native
+
+        monkeypatch.setattr(segment_native, "_DLL", tmp_path / "absent.dll")
+    model = solver(cities=("A", "B", "C"), costs={"A": {"B": 2}, "B": {"A": 2, "C": 2}, "C": {}},
+                   products={"p": product("p", {"A": 1, "B": 1}, {"B": 11, "C": 11})},
+                   lots={"A": {"p": 1}, "B": {"p": 1}})
+    options = dict(trade_mode="fixed", fixed_route_city_ids=["A", "B", "A"], fixed_end_city_id="B")
+    planned = solve(model, fatigue_budget=8, **options)
+    assert planned["city_path_ids"] == ["A", "B", "A", "B"]
+    assert planned["fixed_end_city_id"] == planned["selected_end_city_id"] == "B"
+    assert solve(model, start_city_id="B", fixed_route_offset=1, fatigue_budget=4,
+                 **options)["city_path_ids"] == ["B", "A", "B"]
+    stopped = solve(model, start_city_id="B", fixed_route_offset=3, fatigue_budget=2, **options)
+    assert stopped["status"] == "fixed_route_infeasible" and stopped["route"] == []
+    opened = solve(model, fatigue_budget=8, **{**options, "fixed_route_city_ids": ["A", "B", "C"]})
+    assert opened["city_path_ids"] == ["A", "B"]
+    with pytest.raises(ValueError, match="固定线路终点"):
+        solve(model, **{**options, "fixed_end_city_id": "C"})
+
+
+def test_fixed_selected_end_reserves_full_negotiation_cost():
+    model = solver(costs={"A": {"B": 1}, "B": {"A": 1}})
+    options = dict(trade_mode="fixed", fixed_route_city_ids=["A", "B", "A"], fixed_end_city_id="B",
+                   negotiation_policy="required", negotiation_max_attempts=2)
+    assert solve(model, fatigue_budget=3, **options)["status"] == "fixed_route_infeasible"
+    plan = solve(model, fatigue_budget=5, **options)
+    assert plan["city_path_ids"] == ["A", "B"]
+    assert plan["expected_fatigue_used_exact"] == "3"
+    assert plan["assumptions"]["negotiation_fatigue_limit_per_transaction"] == 2
+
+
 def test_fixed_requires_at_least_one_effective_trade_not_only_budget_consuming_navigation():
     model = solver()
     result = solve(model, trade_mode="fixed", fixed_route_city_ids=["A", "B"],

@@ -15,7 +15,7 @@ def _count(value, name):
 
 
 def normalize_carriage_pool(pool):
-    """A scalar is the total authorized stock; a split protects other mounted cars."""
+    """An empty map allows all types; a populated map caps changes from the opening inventory."""
     if pool is None:
         return {}
     if not isinstance(pool, Mapping):
@@ -27,9 +27,7 @@ def normalize_carriage_pool(pool):
         if isinstance(value, Mapping):
             if set(value) != {"mounted", "reserve"}:
                 raise ValueError(f"「{name}」需要同时填写 mounted 和 reserve")
-            split = {key: _count(value[key], f"{name}.{key}") for key in ("mounted", "reserve")}
-            if any(split.values()):
-                result[name] = split
-        elif _count(value, name):
-            result[name] = value
+            result[name] = {key: _count(value[key], f"{name}.{key}") for key in ("mounted", "reserve")}
+        else:
+            result[name] = _count(value, name)
     return result

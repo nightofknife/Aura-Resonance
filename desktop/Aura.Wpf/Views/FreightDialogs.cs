@@ -47,42 +47,44 @@ public partial class FreightEditor
         if (types.Length == 0) throw new InvalidOperationException("无法读取可调度车型。");
         var current = Object(draft["carriage_pool"]);
         var panel = new StackPanel();
-        panel.Children.Add(Label("总数为本趟允许调度的车厢数，包含车上可卸和车库备用。车上可卸留空时按当前挂载自动分配。"));
-        var fields = new List<(string Name, TextBox Total, TextBox Mounted)>();
+        panel.Children.Add(Label("正式运行会盘点列车和车库。关闭全部调度后，按车型设置相对开局的可卸、可装上限。填 0 禁止该方向。"));
+        var allowAll = Check("允许调度全部可调度车厢");
+        allowAll.IsChecked = current.Count == 0;
+        panel.Children.Add(allowAll);
+        var limits = new StackPanel { IsEnabled = allowAll.IsChecked != true };
+        allowAll.Checked += (_, _) => limits.IsEnabled = false;
+        allowAll.Unchecked += (_, _) => limits.IsEnabled = true;
+        panel.Children.Add(limits);
+        var fields = new List<(string Name, TextBox Unload, TextBox Install)>();
         foreach (var name in types)
         {
             var stored = current[name];
             var split = stored as JsonObject;
-            var count = split == null ? Int(stored) : Int(split["mounted"]) + Int(split["reserve"]);
-            var total = Field(count.ToString(Invariant));
-            var mounted = Field(Text(split?["mounted"]));
-            AutomationProperties.SetName(total, $"{name}可调度总数");
-            AutomationProperties.SetName(mounted, $"{name}车上可卸节数");
+            var unload = Field((split == null ? Int(stored) : Int(split["mounted"])).ToString(Invariant));
+            var install = Field((split == null ? Int(stored) : Int(split["reserve"])).ToString(Invariant));
+            AutomationProperties.SetName(unload, $"{name}可卸上限");
+            AutomationProperties.SetName(install, $"{name}可装上限");
             var inputs = new StackPanel { Orientation = Orientation.Horizontal };
-            total.Width = mounted.Width = 70;
-            inputs.Children.Add(Label("总数"));
-            inputs.Children.Add(total);
-            inputs.Children.Add(Label("车上可卸"));
-            inputs.Children.Add(mounted);
-            Row(panel, name, inputs);
-            fields.Add((name, total, mounted));
+            unload.Width = install.Width = 70;
+            inputs.Children.Add(Label("可卸"));
+            inputs.Children.Add(unload);
+            inputs.Children.Add(Label("可装"));
+            inputs.Children.Add(install);
+            Row(limits, name, inputs);
+            fields.Add((name, unload, install));
         }
 
         JsonObject? updated = null;
-        if (!ShowDialog("可调度车厢", panel, () =>
+        if (!ShowDialog("车厢调度限制", panel, () =>
         {
             var pool = new JsonObject();
-            foreach (var (name, total, mounted) in fields)
+            if (allowAll.IsChecked != true)
             {
-                int count = (int)ParseNumber(total.Text.Trim(), $"{name}总数", 0, int.MaxValue, 0);
-                if (string.IsNullOrWhiteSpace(mounted.Text))
+                foreach (var (name, unload, install) in fields)
                 {
-                    if (count > 0) pool[name] = count;
-                }
-                else
-                {
-                    int allowed = (int)ParseNumber(mounted.Text.Trim(), $"{name}车上可卸节数", 0, count, 0);
-                    if (count > 0) pool[name] = new JsonObject { ["mounted"] = allowed, ["reserve"] = count - allowed };
+                    int unloadLimit = (int)ParseNumber(unload.Text.Trim(), $"{name}可卸上限", 0, int.MaxValue, 0);
+                    int installLimit = (int)ParseNumber(install.Text.Trim(), $"{name}可装上限", 0, int.MaxValue, 0);
+                    pool[name] = new JsonObject { ["mounted"] = unloadLimit, ["reserve"] = installLimit };
                 }
             }
             updated = pool;

@@ -26,6 +26,7 @@ from .battle_plan import default_battle_editor_inputs, normalize_battle_editor_i
 from .trade_catalog import PC_TRADE_CITY_OPTIONS
 from packages.resonance_shared.passenger_parameters import DEFAULT_PASSENGER_SETTINGS, normalize_passenger_settings
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
+from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS, normalize_startup_refresh
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     DEFAULT_CAPE_ISLAND_ACTION, normalize_cape_island_actions, validate_book_limit_per_stop,
@@ -87,6 +88,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "fatigue_budget": 700,
     "cargo_capacity": 750,
     "carriage_pool": {},
+    "startup_refresh": [],
     "book_budget": 0,
     "book_limit_per_stop": 0,
     "trade_mode": "free",
@@ -96,6 +98,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "books_unlimited": False,
     "finite_book_budget": 0,
     "fixed_route_city_ids": [],
+    "fixed_end_city_id": None,
     "reposition_to_route": False,
     "target_profit": None,
     "target_profit_enabled": False,
@@ -159,6 +162,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "books_unlimited",
     "finite_book_budget",
     "fixed_route_city_ids",
+    "fixed_end_city_id",
     "reposition_to_route",
     "target_profit",
     "target_profit_enabled",
@@ -198,7 +202,7 @@ PLAYER_DATA_INVENTORY_CATEGORY_ORDER: tuple[str, ...] = (
     "equipment",
 )
 PLAYER_DATA_PROFILE_SECTION_ORDER: tuple[str, ...] = (
-    "cargo", "clarity", "fatigue", "sparkling_water", "bento_count",
+    "cargo", "clarity", "fatigue", *PROFILE_DETAIL_LABELS, "sparkling_water", "bento_count",
 )
 DEFAULT_PROFILE_SECTIONS: tuple[str, ...] = ("cargo", "clarity", "fatigue")
 PLAYER_DATA_INPUTS_SCHEMA_VERSION = 4
@@ -681,6 +685,7 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     merged["auto_rubbish_recycling"] = bool(merged["auto_rubbish_recycling"])
     merged["auto_sparkling_water"] = bool(merged["auto_sparkling_water"])
     merged["auto_bento"] = bool(merged["auto_bento"])
+    merged["startup_refresh"] = normalize_startup_refresh(merged["startup_refresh"])
     priority = merged["bento_priority"]
     if (
         not isinstance(priority, list)

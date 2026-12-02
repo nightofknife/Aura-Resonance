@@ -69,6 +69,7 @@ def resonance_pc_trade_plan_optimal_route(
     remaining_target_profit_exact: Optional[str] = None,
     continuation_fill: bool = False,
     segmented: bool = True,
+    fixed_end_city_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     request = normalize_planning_inputs(locals())
     if continuation_fill and book_budget == 0:

@@ -50,7 +50,36 @@
       "21": {"prestige_city_id":"21","native_prestige_station_id":83000046,"delta_bps":0,"fixed_tax_bps":1500,"currency_id":11401048,"supported_currency":false}
     }
   },
+  "prestige_points": {
+    "source": {
+      "client_version": "1.7.905",
+      "file": "Patch/BinaryConfig/HomeStationFactory.bin",
+      "sha256": "9cca333fe393ca07ef2f198caf9f33818759ec8fd222800a81f8af68885c4b4e",
+      "field": "repRewardList[].repNum"
+    },
+    "thresholds": [
+      500, 1000, 1500, 2000, 2500,
+      3500, 4500, 5500, 6500, 7500,
+      9000, 10500, 12000, 13500, 15000,
+      17000, 19000, 21000, 23000, 25000
+    ],
+    "station_names": {
+      "83000001": "修格里城",
+      "83000002": "海角城",
+      "83000006": "岚心城",
+      "83000008": "雪金城",
+      "83000009": "铁山城",
+      "83000010": "阿妮塔发射中心",
+      "83000015": "塔图站",
+      "83000020": "7号自由港",
+      "83000029": "澄明数据中心",
+      "83000046": "武林源",
+      "83000052": "贡露城",
+      "83000053": "曼德矿场"
+    }
+  },
   "prestige_levels": {
+    "0": {"general_tax_bps": 1000, "extra_buy_bps": 0},
     "1": {"general_tax_bps": 1000, "extra_buy_bps": 1000},
     "2": {"general_tax_bps": 950, "extra_buy_bps": 2000},
     "3": {"general_tax_bps": 950, "extra_buy_bps": 3000},

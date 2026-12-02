@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -87,12 +88,13 @@ internal static class Program
             window.Show();
             await CheckSettings(window, session);
             CheckPrisonStageEditor(window);
+            await CheckFreightStartupOptions(window, session);
             var workflow = new WorkflowView(session);
             var tools = new ToolsView(session);
             await CheckWorkflow(window, session, workflow, tools);
             await CheckTools(window, session, workflow, tools);
             Require(errors.Count == 0, string.Join(Environment.NewLine, errors));
-            Console.WriteLine("WPF settings, workflow ordering, freight preview, tools, cancellation and busy locks passed.");
+            Console.WriteLine("WPF settings, freight startup options, workflow ordering, freight preview, tools, cancellation and busy locks passed.");
         }
         finally
         {
@@ -192,6 +194,9 @@ internal static class Program
         Require(rewards["commission_dispatch"]!.GetValue<bool>() && !rewards["daily_mission"]!.GetValue<bool>(),
             "Reward selections were lost in dispatch.");
         Require(steps[1]!["inputs"]!["available_city_ids"]!.AsArray().Count == 2, "Workflow freight lost its cities.");
+        Require(WorkflowUi.Keys(steps[1]!["inputs"]!["startup_refresh"]).SequenceEqual(
+                new[] { "cargo", "city_reputation", "sparkling_water" }),
+            "Workflow freight lost the saved independent readings.");
         await session.CallAsync("test_next_step");
         await Until(() => session.LastState["step"]?.ToString() == "trade" && workflow.RunButton.IsEnabled &&
             workflow.RunButton.Content?.ToString()?.Contains("停止") == true, "Handoff to freight lost workflow ownership.");
@@ -209,6 +214,55 @@ internal static class Program
             "Workflow could not run after the terminal receipt.");
     }
 
+    private static async Task CheckFreightStartupOptions(Window window, DesktopSession session)
+    {
+        var editor = new FreightEditor(session);
+        window.Content = editor;
+        await editor.LoadAsync();
+        var tabs = (TabControl)editor.FindName("ParameterTabs");
+
+        CheckBox Check(string tab, string label)
+        {
+            tabs.SelectedItem = tabs.Items.Cast<TabItem>().Single(item => Equals(item.Header, tab));
+            window.UpdateLayout();
+            return Controls<CheckBox>(tabs).Single(check => AutomationProperties.GetName(check) == label);
+        }
+
+        async Task Set(string tab, string label, bool selected)
+        {
+            var check = Check(tab, label);
+            Require(check.IsVisible && check.IsEnabled, "Freight option was not editable: " + label);
+            check.IsChecked = selected;
+            check.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            await Until(() => !editor.IsSaving, "Freight option did not finish saving.");
+        }
+
+        const string startup = "开局识别", recovery = "疲劳恢复", reading = "气泡水剩余次数", autoWater = "自动喝气泡水";
+        var inventory = Check(startup, "列车和车库");
+        Require(inventory.IsChecked == true && !inventory.IsEnabled,
+            "The opening inventory requirement should stay selected.");
+        await Set(recovery, autoWater, true);
+        var water = Check(startup, reading);
+        var fatigue = Check(startup, "疲劳");
+        Require(water.IsChecked == true && !water.IsEnabled && fatigue.IsChecked == true && !fatigue.IsEnabled,
+            "Automatic water did not lock both required readings.");
+        var forced = await WorkflowUi.Config(session, "trade");
+        Require(!WorkflowUi.Keys(forced["startup_refresh"]).Any(), "A forced reading was stored as a manual preference.");
+
+        await Set(recovery, autoWater, false);
+        water = Check(startup, reading);
+        Require(water.IsEnabled && water.IsChecked == false, "The water checkbox did not return to its default preference.");
+        await Set(startup, reading, true);
+        await Set(recovery, autoWater, true);
+        await Set(recovery, autoWater, false);
+        water = Check(startup, reading);
+        fatigue = Check(startup, "疲劳");
+        Require(water.IsEnabled && water.IsChecked == true && fatigue.IsEnabled && fatigue.IsChecked == false,
+            "Clearing the requirement did not restore the manual selection.");
+        await Set(startup, "货舱容量", true);
+        await Set(startup, "城市声望", true);
+    }
+
     private static async Task CheckTools(Window window, DesktopSession session, WorkflowView workflow, ToolsView tools)
     {
         window.Content = tools;
@@ -219,6 +273,7 @@ internal static class Program
         var preview = LastArgs("run_tool");
         Require(preview["mode"]?.ToString() == "preview" && preview["inputs"]?["start_city_id"]?.ToString() == "1",
             "Standalone preview lost its mode or start city.");
+        Require(preview["inputs"]?["startup_refresh"] is null, "Freight preview tried to refresh live player data.");
         await session.CallAsync("test_foreign_result");
         Require(tools.StopButton.IsVisible && tools.StopButton.IsEnabled, "Another task's result closed the active preview.");
         window.Content = workflow;

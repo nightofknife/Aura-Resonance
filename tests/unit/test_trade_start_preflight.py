@@ -11,6 +11,7 @@ from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions import _depart_button_vision as departure
 from plans.resonance_pc.src.actions import runtime_preflight_pc_actions as preflight
 from plans.resonance_pc.src.actions._train_carriage_catalog import CARRIAGE_NAMES
+from plans.resonance_pc.src.actions.train_formation_pc_actions import VIEW, TrainFormationBrowser
 
 
 @pytest.mark.parametrize(("layout", "expected_error", "elapsed"), [
@@ -68,8 +69,7 @@ def test_freight_waits_for_preflight_and_preflight_requires_resolution_first(aut
     params = preflight_step["params"]
     assert params["task_ref"] == "tasks:trade_start_preflight_pc.yaml:trade_start_preflight_pc"
     assert params["result_assertions"] == {"ok": True}
-    selected = env.from_string(params["inputs"]["auto_passenger"]).render(inputs={"auto_passenger": auto_passenger})
-    assert selected is auto_passenger
+    assert params["inputs"] == {}
     guard = yaml.safe_load((tasks / "trade_start_preflight_pc.yaml").read_text(encoding="utf-8"))
     checks = guard["trade_start_preflight_pc"]["steps"]
     assert checks["require_resolution"]["action"] == "resonance_pc.require_client_resolution"
@@ -77,7 +77,7 @@ def test_freight_waits_for_preflight_and_preflight_requires_resolution_first(aut
     assert checks["require_start_screen"]["action"] == "resonance_pc.require_trade_start_screen"
     inventory_step = checks["read_carriage_snapshot"]
     assert inventory_step["depends_on"] == "require_start_screen"
-    assert env.from_string(inventory_step["when"]).render(inputs={"auto_passenger": selected}) is auto_passenger
+    assert "when" not in inventory_step
     assert inventory_step["action"] == "aura.run_task"
     assert inventory_step["params"] == {
         "task_ref": "tasks:read_train_carriage_counts_pc.yaml:read_train_carriage_counts_pc",
@@ -87,10 +87,40 @@ def test_freight_waits_for_preflight_and_preflight_requires_resolution_first(aut
     counts = dict.fromkeys(CARRIAGE_NAMES, 0)
     counts.update({"车长室": 1, "重型货厢": 2})
     receipt = {"success": True, "page_state": "city_main", "total_carriages": 3,
-               "train_capacity": 9, "carriage_counts": counts}
-    nodes = {"read_carriage_snapshot": {"output": receipt}} if auto_passenger else {}
+               "train_capacity": 9, "carriage_counts": counts,
+               "garage_counts": {**dict.fromkeys(CARRIAGE_NAMES, 0), "基础客厢": 2},
+               "garage_used": 2, "garage_capacity": 8}
+    nodes = {"read_carriage_snapshot": {"output": receipt}}
     snapshot = env.from_string(guard["trade_start_preflight_pc"]["returns"]["carriage_snapshot"]).render(
-        inputs={"auto_passenger": selected}, nodes=nodes)
+        nodes=nodes)
     forwarded = env.from_string(steps["run"]["params"]["preflight_carriage_snapshot"]).render(
         nodes={"preflight": {"output": {"carriage_snapshot": snapshot}}})
-    assert forwarded == (receipt if auto_passenger else None)
+    assert forwarded == receipt
+    assert env.from_string(steps["run"]["params"]["auto_passenger"]).render(
+        inputs={"auto_passenger": auto_passenger}) is auto_passenger
+
+
+def test_carriage_inventory_pauses_before_releasing_the_drag(monkeypatch):
+    def viewport(high, low):
+        return {"page": VIEW, "train_length": 10,
+                "cars": [{"number": number, "name": str(number)} for number in range(high, low - 1, -1)]}
+
+    swipes = []
+    browser = TrainFormationBrowser(SimpleNamespace(), None, SimpleNamespace(checkpoint=lambda: None))
+    browser.length = 10
+    browser.frame = viewport(4, 1)
+
+    def drag(x0, y0, x1, y1, *, duration, hold_before_release_sec):
+        swipes.append((x1 - x0, hold_before_release_sec))
+        assert y0 == y1 == 391
+        if hold_before_release_sec < .20:
+            browser.frame = viewport(9, 6)
+        else:
+            browser.frame = viewport(7, 4) if len(swipes) == 1 else viewport(10, 7)
+
+    browser.app.drag = drag
+    monkeypatch.setattr(browser, "read_cars", lambda *_args, **_kwargs: None)
+    assert browser.read_formation(VIEW, check_length=True, first_view_ready=True) == [
+        str(number) for number in range(1, 11)
+    ]
+    assert swipes == [(820, .30), (820, .30)]

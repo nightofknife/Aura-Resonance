@@ -139,6 +139,21 @@ def test_bento_only_snapshot_is_valid_for_freight():
     assert ok is True
 
 
+def test_opening_profile_readings_pass_freight_input_validation():
+    status = {"cargo": {"current": 1, "max": 1048}, "trade_level": 80, "passenger_level": 30,
+              "manufacturing_level": 19, "city_reputation": {"甲城": 10, "乙城": 0},
+              "environmental_reputation": 2119}
+    snapshot = recovery_snapshot_task_input({
+        "status": status, "metadata": {"persisted": True, "executed_profile_sections": list(status)},
+    })
+    ok, validated = InputValidator(None).validate_inputs_against_meta(
+        task("auto_cycle_trade_pc")["meta"]["inputs"],
+        {"startup_refresh": list(status), "recovery_snapshot": snapshot},
+    )
+    assert ok is True
+    assert validated["recovery_snapshot"]["status"] == status
+
+
 def test_recovery_snapshot_stays_optional_and_bad_bento_counts_are_rejected():
     schema = task("auto_cycle_trade_pc")["meta"]["inputs"]
     ok, _ = InputValidator(None).validate_inputs_against_meta(
