@@ -1,4 +1,4 @@
-"""Execution requests and result presentation for the existing Qt desktop flows."""
+"""Execution requests and result presentation for desktop workflows."""
 
 from __future__ import annotations
 

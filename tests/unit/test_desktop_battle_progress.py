@@ -8,10 +8,9 @@ from packages.resonance_desktop.logic import PC_BATTLE_TASK_REF
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_EVENT, BATTLE_PROGRESS_SCHEMA
 
 
-def test_nested_battle_steps_survive_failure_and_reject_unrelated_runs(tmp_path):
-    # The bridge emits ordinary Qt signals synchronously in the host's thread.
+def test_nested_battle_steps_survive_failure_and_reject_unrelated_runs(tmp_path, desktop_loop):
     messages = []
-    host = DesktopHost(tmp_path, lambda message: messages.append(deepcopy(message)))
+    host = DesktopHost(tmp_path, lambda message: messages.append(deepcopy(message)), loop=desktop_loop)
     request = RunRequest(PC_BATTLE_TASK_REF, "自动战斗", kind="battle_run", step="battle")
     host._workflow_active = True
     host._workflow_id = "workflow-a"

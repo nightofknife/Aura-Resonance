@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import multiprocessing
 import os
 import sys
 import threading
+from pathlib import Path
 from typing import Any, BinaryIO
 
 
@@ -118,16 +120,30 @@ def _read_requests(stdin_fd: int, submit, disconnected) -> None:
             pass
 
 
+async def _serve(root: Path, send, stdin_fd: int) -> int:
+    from packages.aura_core.observability.logging.stream_capture import install_asyncio_capture
+    from .host import DesktopHost
+
+    loop = asyncio.get_running_loop()
+    install_asyncio_capture(loop)
+    host = DesktopHost(root, send, loop=loop)
+    reader = threading.Thread(
+        target=_read_requests, name="desktop-ipc-reader", daemon=True,
+        args=(stdin_fd, lambda request: loop.call_soon_threadsafe(host._receive, request),
+              lambda: loop.call_soon_threadsafe(host._on_disconnect)),
+    )
+    reader.start()
+    host.start_update_check()
+    await host.closed.wait()
+    return 0 if host._closed else 1
+
+
 def main() -> int:
     multiprocessing.freeze_support()
     with _protocol_stream() as protocol:
-        from PySide6.QtCore import QCoreApplication
-
         from packages.aura_core.observability.logging.coordinator import close_session
         from packages.aura_core.observability.logging.core_logger import logger
         from packages.resonance_desktop.paths import resolve_application_root
-
-        from .host import DesktopHost
 
         def send(message: dict[str, Any]) -> None:
             line = json.dumps(_json_value(message), ensure_ascii=False, allow_nan=False, default=str)
@@ -139,15 +155,8 @@ def main() -> int:
                 pending = pending[written:]
 
         logger.setup(console_level=None)
-        app = QCoreApplication([sys.argv[0]])
-        app.setApplicationName("Aura Desktop Host")
-        host = DesktopHost(resolve_application_root(), send)
-        reader = threading.Thread(target=_read_requests, name="desktop-ipc-reader", daemon=True,
-                                  args=(_protocol_input(), host.request_received.emit, host.disconnected.emit))
-        reader.start()
         try:
-            host.start_update_check()
-            return app.exec()
+            return asyncio.run(_serve(resolve_application_root(), send, _protocol_input()))
         finally:
             close_session()
 

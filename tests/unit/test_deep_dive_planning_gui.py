@@ -59,7 +59,7 @@ def test_deep_dive_launch_requires_saved_bridge_setting(window, monkeypatch, but
             launches.append((request, self.env_overrides["AURA_GUI_INPUT_BRIDGE"]))
             return {"status": "queued", "cid": "deep-dive-test"}
 
-    monkeypatch.setattr("packages.resonance_gui.bridge.SubprocessGameRunner", RecordingRunner)
+    monkeypatch.setattr("packages.resonance_desktop_host.bridge.SubprocessGameRunner", RecordingRunner)
     bridge = RunnerBridge(runner_factory=RecordingRunner, parent=window)
     monkeypatch.setattr(bridge, "_start_polling", lambda: None)
     accepted = []

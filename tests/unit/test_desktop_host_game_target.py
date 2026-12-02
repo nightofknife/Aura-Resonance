@@ -3,16 +3,16 @@
 import pytest
 
 from packages.resonance_desktop_host.host import DesktopHost
-from packages.resonance_gui.bridge import RunnerBridge
+from packages.resonance_desktop_host.bridge import RunnerBridge
 
 
-def test_host_persists_and_applies_game_target(tmp_path, monkeypatch):
+def test_host_persists_and_applies_game_target(tmp_path, monkeypatch, desktop_loop):
     selected_paths = []
     refreshes = []
     monkeypatch.setattr(RunnerBridge, "set_target_executable_path", lambda _, path: selected_paths.append(path))
     monkeypatch.setattr(RunnerBridge, "refresh_target", lambda bridge: refreshes.append(bridge))
 
-    host = DesktopHost(tmp_path, lambda _: None)
+    host = DesktopHost(tmp_path, lambda _: None, loop=desktop_loop)
     assert selected_paths == [""]
     assert host._settings.get("game")["target_executable_path"] == ""
 
@@ -22,7 +22,7 @@ def test_host_persists_and_applies_game_target(tmp_path, monkeypatch):
     assert selected_paths == ["", target]
     assert refreshes == [host._bridge]
 
-    reopened = DesktopHost(tmp_path, lambda _: None)
+    reopened = DesktopHost(tmp_path, lambda _: None, loop=desktop_loop)
     assert selected_paths == ["", target, target]
     assert reopened._settings.get("game")["target_executable_path"] == target
 

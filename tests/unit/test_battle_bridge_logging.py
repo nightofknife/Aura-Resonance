@@ -4,11 +4,10 @@ from types import SimpleNamespace
 import threading
 
 import pytest
-from PySide6.QtCore import Qt
 
 from packages.aura_core.observability.logging import coordinator, stream_capture
-from packages.resonance_gui.bridge import RunnerBridge
-from packages.resonance_gui.logic import PC_BATTLE_TASK_REF
+from packages.resonance_desktop_host.bridge import RunnerBridge
+from packages.resonance_desktop.logic import PC_BATTLE_TASK_REF
 
 
 @pytest.mark.parametrize("native_stopped", [True, False])
@@ -29,8 +28,8 @@ def test_soft_battle_close_retains_logs_until_native_stop_is_confirmed(tmp_path,
         if message == soft_message:
             status_seen.set()
 
-    bridge.logMessage.connect(observe, Qt.ConnectionType.DirectConnection)
-    bridge.closeFailed.connect(failures.append)
+    bridge.on("logMessage", observe)
+    bridge.on("closeFailed", failures.append)
     bridge._runner = SimpleNamespace(
         request_battle_stop=lambda cid: stopped.append(cid) or {
             "status": "success", "soft_stop_requested": True,
