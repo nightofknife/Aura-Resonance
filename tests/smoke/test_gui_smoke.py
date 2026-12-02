@@ -127,3 +127,16 @@ class Host {
     commands = trace.read_text(encoding="utf-8-sig").splitlines()
     assert commands[0] == "get_state"
     assert commands[-2:] == ["history", "shutdown"]
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WPF controls require a Windows desktop")
+def test_workflow_setup_progress_and_stop_through_wpf_controls(tmp_path):
+    dotnet = shutil.which("dotnet") or ROOT / ".runtime-tools/dotnet-wpf/dotnet.exe"
+    if not Path(dotnet).is_file():
+        pytest.skip("The .NET 10 SDK is needed for the WPF controls check")
+    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), TMPDIR=str(tmp_path),
+               DOTNET_CLI_HOME=str(tmp_path), DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    project = ROOT / "tests/smoke/DesktopParityChecks/DesktopParityChecks.csproj"
+    subprocess.run([str(dotnet), "build", str(project), "--artifacts-path", str(tmp_path / "build")],
+                   cwd=ROOT, env=env, check=True, timeout=180)
+    entry = tmp_path / "build/bin/DesktopParityChecks/debug/DesktopParityChecks.exe"
+    subprocess.run([str(entry)], cwd=ROOT, env=env, check=True, timeout=90)
