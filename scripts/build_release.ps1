@@ -337,7 +337,6 @@ function Build-GuiRootLauncher {
     New-Item -ItemType Directory -Force -Path $DistPath | Out-Null
 
     # The Windows .NET Framework compiler builds a small WinExe with no private runtime.
-    # Both historical launcher names run the same code and can be replaced after dispatch.
     $compiler = Join-Path $env:WINDIR "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     Assert-PathExists -PathValue $compiler -Label "Windows .NET Framework C# compiler"
     $destination = Join-Path $DistPath "AuraResonanceGui.exe"
@@ -583,7 +582,6 @@ $WpfDistPath = Join-Path $RuntimeRootPath "wpf-dist"
 $WpfWorkPath = Join-Path $RuntimeRootPath "build\\wpf"
 $ReleaseRoot = Join-Path $RuntimeRootPath "release\\$ReleaseName"
 $BuiltRuntimeDir = Join-Path $DistPath "aura"
-$BuiltGuiRuntimeExe = Join-Path $BuiltRuntimeDir "AuraResonanceRuntime.exe"
 $BuiltDesktopHostExe = Join-Path $BuiltRuntimeDir "AuraDesktopHost.exe"
 $BuiltWpfExe = Join-Path $WpfDistPath "Aura.Wpf.exe"
 $BuiltGuiLauncherExe = Join-Path $LauncherDistPath "AuraResonanceGui.exe"
@@ -710,7 +708,6 @@ if (-not $SkipBuild) {
             -IconPath $GuiIconPath `
             -DistPath $LauncherDistPath
         Assert-PathExists -PathValue $BuiltGuiLauncherExe -Label "Built AuraResonanceGui root launcher executable"
-        Copy-Item -LiteralPath $BuiltGuiLauncherExe -Destination $BuiltGuiRuntimeExe -Force
         Build-PortableUpdater `
             -PythonPath $VenvPythonPath `
             -RepositoryRoot $RepoRoot `
@@ -727,7 +724,7 @@ if (-not $SkipBuild) {
         $builtExecutables += $BuiltDesktopHostExe
     }
     if ($IncludeGui) {
-        $builtExecutables += @($BuiltGuiRuntimeExe, $BuiltGuiLauncherExe, $BuiltUpdaterExe)
+        $builtExecutables += @($BuiltGuiLauncherExe, $BuiltUpdaterExe)
     }
     & $VenvPythonPath $ExecutionLevelValidator `
         --expected-level asInvoker `
@@ -739,7 +736,6 @@ if (-not $SkipBuild) {
         & $VenvPythonPath $ExecutionLevelValidator `
             --expected-level asInvoker `
             --require-icon `
-            $BuiltGuiRuntimeExe `
             $BuiltGuiLauncherExe `
             $BuiltUpdaterExe
         if ($LASTEXITCODE -ne 0) {
@@ -755,7 +751,6 @@ if (-not $SkipAssemble) {
         Assert-PathExists -PathValue $BuiltWpfExe -Label 'Built WPF frontend executable'
     }
     if ($IncludeGui) {
-        Assert-PathExists -PathValue $BuiltGuiRuntimeExe -Label "WPF compatibility launcher"
         Assert-PathExists -PathValue $BuiltGuiLauncherExe -Label "Built AuraResonanceGui root launcher executable"
         Assert-PathExists -PathValue $BuiltUpdaterExe -Label "Built portable updater executable"
     }
