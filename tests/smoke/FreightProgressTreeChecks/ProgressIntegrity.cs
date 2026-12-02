@@ -12,6 +12,16 @@ internal static class ProgressIntegrity
             .Select(message => message["data"]!.AsObject())
             .Where(envelope => Str(envelope["payload"], "schema") == "resonance_pc.trade_progress.v1")
             .ToList();
+        // The plan's default is freight only. Missing historical settings do not imply passenger work.
+        var taskStart = events.First(e => Is(e, "task", "started"));
+        foreach (bool attached in new[] { false, true })
+        {
+            var initial = new FreightProgress(attached ? new JsonObject { ["auto_passenger"] = true } : new());
+            Require(initial.Apply(taskStart.DeepClone().AsObject(), false), "task start rejected");
+            var prep = Node(initial, "freight/preparation");
+            Require(prep.Children.Any(n => n.Id.EndsWith("/passenger_startup", StringComparison.Ordinal)) == attached,
+                "forecasted a passenger check for the wrong configuration");
+        }
         var plans = events.Where(e => Is(e, "planning", "completed")).ToArray();
         var arrivals = events.Where(e => Is(e, "arrival", "completed")).ToArray();
         Require(plans.Length >= 2 && arrivals.Length == 2, "expected two planned revisions and a round trip");

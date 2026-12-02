@@ -19,10 +19,10 @@ internal partial class ProgressTreeView : UserControl
     public static Brush? GetDepthTint(DependencyObject element) => (Brush?)element.GetValue(DepthTintProperty);
     public static void SetDepthTint(DependencyObject element, Brush value) => element.SetValue(DepthTintProperty, value);
 
-    private readonly record struct LayoutKey(string Id, int Depth, bool HasChildren, bool Expanded);
+    private readonly record struct LayoutKey(string Id, int Depth, bool HasChildren, bool Expanded, int Ordinal);
     private sealed record NodeFace(string Label, string Status, string Glyph, string Chevron, string Depth,
-        string Detail, string BranchCaption, string ChildrenCaption, string Tone, bool Current);
-    private sealed record Edge(Border Line, string From, string To, bool IsStem);
+        string Detail, string BranchCaption, string ChildrenCaption, string Tone, bool Current, string Number);
+    private sealed record Edge(Border Line, string From, string To, bool IsStem, System.Windows.Shapes.Path? Arrow = null);
 
     private readonly Dictionary<string, bool> _branchChoices = new();
     private readonly string _nodeAutomationPrefix;
@@ -33,7 +33,6 @@ internal partial class ProgressTreeView : UserControl
     private IReadOnlyList<ProgressTreeNode> _nodes = [];
     private List<LayoutKey> _layout = [];
     private List<ProgressTreeNode> _targetPath = [];
-    private string _alignmentTarget = "";
     private bool _pendingReveal;
     private bool _revealQueued;
 
@@ -62,6 +61,8 @@ internal partial class ProgressTreeView : UserControl
         };
         Unloaded += (_, _) => _cameraTimer.Stop();
         Diagram.SizeChanged += (_, _) => RequestCameraFrame();
+        if (_keepAncestorsVisible)
+            Diagram.ScrollChanged += (_, _) => UpdateSequenceContexts();
     }
 
     internal void SetNodes(IReadOnlyList<ProgressTreeNode> nodes, string activeNodeId = "")
@@ -153,16 +154,14 @@ internal partial class ProgressTreeView : UserControl
             _layout = nextLayout;
             _cards.Clear();
             _edges.Clear();
-            var scene = _nodes.Count == 0 ? null : BuildLane(_nodes);
+            _sequenceContexts.Clear();
+            var scene = _nodes.Count == 0 ? null : _keepAncestorsVisible ? BuildSequence(_nodes) : BuildLane(_nodes);
             if (scene != null) scene.LayoutTransform = (Transform)FindResource("TreeDiagramScale");
             Diagram.Content = scene == null ? null : new Border { Padding = new Thickness(8), Child = scene };
+            if (_keepAncestorsVisible && scene != null)
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, UpdateSequenceContexts);
             if (focusedId != null && _cards.TryGetValue(focusedId, out var focused))
                 focused.Focus();
-        }
-        if (_keepAncestorsVisible)
-        {
-            if (IsFollowing) _alignmentTarget = _targetPath.LastOrDefault()?.Id ?? "";
-            AlignBranches();
         }
         for (var index = 0; index < visible.Count; index++)
             UpdateFace(_cards[visible[index].Id], visible[index], nextLayout[index]);
@@ -170,61 +169,15 @@ internal partial class ProgressTreeView : UserControl
 
         void CollectVisible(IReadOnlyList<ProgressTreeNode> lane, int depth)
         {
+            int ordinal = 0;
             foreach (var node in lane)
             {
                 bool expanded = IsExpanded(node);
-                nextLayout.Add(new(node.Id, depth, node.Children.Count > 0, expanded));
+                nextLayout.Add(new(node.Id, depth, node.Children.Count > 0, expanded, ++ordinal));
                 visible.Add(node);
                 if (expanded)
                     CollectVisible(node.Children, depth + 1);
             }
-        }
-    }
-
-    // Each lane uses fixed-width cards and reserves the full width of any expanded child lane.
-    // Put the station above the action being followed, even for a late stop in a long lane.
-    // The transforms keep the other visits' layout and the scroll camera's coordinate system stable.
-    private void AlignBranches()
-    {
-        var shifts = new Dictionary<string, (double Offset, double Width)>();
-        (double Width, double? Anchor) MeasureLane(IReadOnlyList<ProgressTreeNode> lane)
-        {
-            double x = 0;
-            double? anchor = null;
-            foreach (var node in lane)
-            {
-                var child = IsExpanded(node) ? MeasureLane(node.Children) : (Width: NodeWidth, Anchor: (double?)null);
-                double offset = child.Anchor ?? 0;
-                var card = _cards[node.Id];
-                shifts[node.Id] = (offset, child.Width);
-                Translate(card, offset);
-                if (node.Id == _alignmentTarget || child.Anchor.HasValue)
-                    anchor = x + offset;
-                x += child.Width + ColumnGap;
-            }
-            return (Math.Max(NodeWidth, x - ColumnGap), anchor);
-        }
-
-        MeasureLane(_nodes);
-        foreach (var edge in _edges)
-        {
-            var from = shifts[edge.From];
-            if (edge.IsStem)
-            {
-                Translate(edge.Line, from.Offset);
-                continue;
-            }
-            double span = from.Width - NodeWidth + ColumnGap;
-            double scale = (span + shifts[edge.To].Offset - from.Offset) / span;
-            var matrix = new Matrix(scale, 0, 0, 1, from.Offset, 0);
-            if (edge.Line.RenderTransform.Value != matrix)
-                edge.Line.RenderTransform = new MatrixTransform(matrix);
-        }
-
-        static void Translate(UIElement element, double x)
-        {
-            if (element.RenderTransform.Value.OffsetX != x)
-                element.RenderTransform = x == 0 ? Transform.Identity : new TranslateTransform(x, 0);
         }
     }
 
@@ -248,6 +201,10 @@ internal partial class ProgressTreeView : UserControl
         }
         var lead = target is null ? "" : target.State == "failed" ? "失败位置　" : "当前位置　";
         var fullPath = lead + string.Join(" › ", path);
+        var next = _keepAncestorsVisible ? NextInSequence() : null;
+        NextCaption.Text = next == null ? "" : "后续　" + next.Label;
+        NextCaption.ToolTip = next?.Label;
+        NextCaption.Visibility = next == null ? Visibility.Collapsed : Visibility.Visible;
         if (Equals(PathCaption.ToolTip, fullPath)) return;
         PathCaption.Text = path.Length > 5
             ? $"{lead}{path[0]} › {path[1]} › … › {path[^2]} › {path[^1]}" : fullPath;
@@ -279,29 +236,9 @@ internal partial class ProgressTreeView : UserControl
                 _edges.Add(new(link, node.Id, lane[index + 1].Id, IsStem: false));
             }
 
-            ContentControl card;
-            if (node.Children.Count > 0)
-            {
-                var branch = new Button { Tag = node.Id, Cursor = Cursors.Hand };
-                branch.Click += (_, _) =>
-                {
-                    BrowseManually();
-                    _branchChoices[node.Id] = !_layout.First(key => key.Id == node.Id).Expanded;
-                    RefreshDiagram();
-                };
-                card = branch;
-            }
-            else
-                card = new Label { Focusable = false };
-
-            card.Width = NodeWidth;
-            card.HorizontalAlignment = HorizontalAlignment.Left;
-            card.SetResourceReference(StyleProperty, "TreeNodeStyle");
-            card.SetResourceReference(ContentControl.ContentTemplateProperty, "TreeNodeFace");
-            AutomationProperties.SetAutomationId(card, _nodeAutomationPrefix + node.Id);
+            var card = CreateCard(node);
             Grid.SetColumn(card, column);
             group.Children.Add(card);
-            _cards.Add(node.Id, card);
 
             if (IsExpanded(node))
             {
@@ -320,6 +257,32 @@ internal partial class ProgressTreeView : UserControl
             }
         }
         return group;
+    }
+
+    private ContentControl CreateCard(ProgressTreeNode node)
+    {
+        ContentControl card;
+        if (node.Children.Count > 0)
+        {
+            var branch = new Button { Tag = node.Id, Cursor = Cursors.Hand };
+            branch.Click += (_, _) =>
+            {
+                BrowseManually();
+                _branchChoices[node.Id] = !_layout.First(key => key.Id == node.Id).Expanded;
+                RefreshDiagram();
+            };
+            card = branch;
+        }
+        else
+            card = new Label { Focusable = false };
+
+        card.Width = NodeWidth;
+        card.HorizontalAlignment = HorizontalAlignment.Left;
+        card.SetResourceReference(StyleProperty, "TreeNodeStyle");
+        card.SetResourceReference(ContentControl.ContentTemplateProperty, "TreeNodeFace");
+        AutomationProperties.SetAutomationId(card, _nodeAutomationPrefix + node.Id);
+        _cards.Add(node.Id, card);
+        return card;
     }
 
     private bool IsExpanded(ProgressTreeNode node) =>
@@ -405,7 +368,7 @@ internal partial class ProgressTreeView : UserControl
         foreach (var edge in _edges)
         {
             var from = byId[edge.From];
-            var to = edge.IsStem ? ObservedChild(from) : byId[edge.To];
+            var to = edge.IsStem && edge.From == edge.To ? ObservedChild(from) : byId[edge.To];
             bool traversed = to is not null && WasVisited(from) && WasVisited(to);
             var brush = !traversed ? "BattleLinkBrush" :
                 to!.State == "running" && _autoExpanded.Contains(to.Id) ? "BattleActivePathBrush" :
@@ -413,6 +376,7 @@ internal partial class ProgressTreeView : UserControl
             if (Equals(edge.Line.Tag, brush)) continue;
             edge.Line.Tag = brush;
             edge.Line.SetResourceReference(Border.BackgroundProperty, brush);
+            edge.Arrow?.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brush);
             if (edge.IsStem) edge.Line.Width = traversed ? 2.5 : 1;
             else edge.Line.Height = traversed ? 2.5 : 1;
         }
@@ -422,6 +386,7 @@ internal partial class ProgressTreeView : UserControl
     {
         var (status, tone, glyph) = Presentation(node.State);
         var depth = $"第 {layout.Depth + 1} 层";
+        if (_keepAncestorsVisible && node.State == "waiting") status = "待执行";
         string choice = node.Branch switch
         {
             null => "",
@@ -436,7 +401,8 @@ internal partial class ProgressTreeView : UserControl
             children += seen.State is "running" or "stopping" ? $" · 当前 {seen.Label}" : $" · 已走 {seen.Label}";
 
         var face = new NodeFace(node.Label, status, glyph, layout.HasChildren ? (layout.Expanded ? "\uE70E" : "\uE76C") : "",
-            depth, node.Detail, choice, children, tone, node.Id == _targetPath.LastOrDefault()?.Id);
+            depth, node.Detail, choice, children, tone, node.Id == _targetPath.LastOrDefault()?.Id,
+            _keepAncestorsVisible ? $"{layout.Ordinal:00}  " : "");
         if (Equals(card.Content, face)) return;
         card.Content = face;
         card.SetResourceReference(ForegroundProperty, $"Battle{tone}Brush");

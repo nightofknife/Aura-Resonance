@@ -357,6 +357,11 @@ internal sealed partial class FreightProgress(JsonObject inputs)
                 return true;
             case "task":
                 if (state == "completed") Complete();
+                else if (!HasPlan && state == "running" && Preparation.State == "waiting")
+                {
+                    Preparation.State = "running";
+                    Preparation.Detail = "等待准备步骤回执";
+                }
                 return true;
         }
 

@@ -6,7 +6,11 @@ namespace Aura.Wpf;
 
 internal sealed partial class FreightProgress
 {
-    private const string PreparationId = "freight/preparation", RepositionId = "freight/reposition", FinishId = "freight/finish";
+    private const string PreparationId = "freight/preparation", PendingRouteId = "freight/route",
+        RepositionId = "freight/reposition", FinishId = "freight/finish";
+    private const string TargetId = PreparationId + "/target", CityReadId = PreparationId + "/city";
+    private static readonly string[] RunPreparation = ["passenger_startup", "target", "city", "market", "planning"];
+    private static readonly string[] PreviewPreparation = ["market", "planning"];
     private sealed record TreeFact(string Id, string Parent, string Label, string State, string Detail, string? Branch, long FirstSequence);
     private readonly Dictionary<string, TreeFact> treeFacts = new();
     private string treeFocus = PreparationId;
@@ -28,7 +32,9 @@ internal sealed partial class FreightProgress
         {
             bool onPath = Below(focus, id);
             if (frozen && onPath && state is not ("completed" or "skipped")) state = runtime;
-            if (state == "running" && !onPath && (done || frozen || treeFacts.ContainsKey(id))) return "unconfirmed";
+            // The runner starts both target and city before either read has returned.
+            bool parallelRead = id is TargetId or CityReadId && focus is TargetId or CityReadId;
+            if (state == "running" && !onPath && (done || frozen || treeFacts.ContainsKey(id) && !parallelRead)) return "unconfirmed";
             if (state == "waiting" && (done || frozen)) return "not_started";
             return state;
         }
@@ -39,8 +45,74 @@ internal sealed partial class FreightProgress
         ProgressTreeNode FromFact(TreeFact fact) => Node(fact.Id, fact.Label, fact.State, fact.Detail,
             factsByParent[fact.Id].Select(FromFact).ToArray(), fact.Branch);
 
-        nodes.Add(Node(PreparationId, "准备与路线规划", Preparation.State, Preparation.Detail,
-            factsByParent[PreparationId].Select(FromFact).ToArray()));
+        var passengerItinerary = PlannedPassengerPhases();
+        IReadOnlyList<ProgressTreeNode> StationSteps(string id, Phase phase, string phaseState, TreeFact? observation)
+        {
+            var receipts = factsByParent[id].Select(FromFact).ToList();
+            // The backend includes a conditional passenger check at each eligible stop. Only a trip
+            // in the itinerary, an onboard destination or a live action makes its steps foreseeable.
+            if (phase.Key is not ("passenger_recruit" or "passenger_settlement") || phaseState == "skipped" ||
+                !(phase.PassengerScheduled || passengerItinerary.Contains(id) || observation != null)) return receipts;
+            bool receiptOnly = receipts.Any(n => n.Id == id + "/receipt");
+            var steps = new List<ProgressTreeNode>();
+            void AddStep(string key, string label, string note)
+            {
+                string stepId = id + "/" + key;
+                int index = receipts.FindIndex(n => n.Id == stepId);
+                if (index >= 0) { steps.Add(receipts[index]); receipts.RemoveAt(index); return; }
+                bool missing = phaseState is "completed" or "unconfirmed" || key == "submit" && receiptOnly;
+                steps.Add(Node(stepId, label, missing ? "unconfirmed" : phaseState == "preview" ? "preview" : "waiting",
+                    missing ? "未收到本步回执" : note, []));
+            }
+            if (phase.Key == "passenger_recruit")
+            {
+                AddStep("submit", "提交揽客", "本站安排揽客，等待提交");
+                AddStep("receipt", "核实传单扣除", "提交后核对传单余额");
+            }
+            else AddStep("receipt", "确认客运结算", "到达乘客目的地后核对结算结果");
+            steps.AddRange(receipts);
+            return steps;
+        }
+
+        bool previewOnly = Text(Summary["request_kind"]) == "preview" || Yes(Summary["preview"]);
+        var expected = (previewOnly ? PreviewPreparation : RunPreparation).Where(key =>
+            key != "passenger_startup" || treeFacts.ContainsKey(PreparationId + "/" + key) ||
+            Text(Summary["trade_mode"] ?? inputs["trade_mode"]) != "fixed" &&
+            Flag(inputs["auto_passenger"] ?? Summary["auto_passenger"])).ToArray();
+        var preparation = new List<ProgressTreeNode>();
+        var preparationFacts = factsByParent[PreparationId].ToDictionary(f => f.Id);
+        int latest = System.Array.FindLastIndex(expected, key => preparationFacts.ContainsKey(PreparationId + "/" + key));
+        for (int i = 0; i < expected.Length; i++)
+        {
+            string key = expected[i], id = PreparationId + "/" + key;
+            if (preparationFacts.Remove(id, out var fact)) { preparation.Add(FromFact(fact)); continue; }
+            bool past = i < latest || HasPlan || done;
+            string detail = past ? "未收到本步回执" : key switch
+            {
+                "passenger_startup" => "若启用附加客运，核对客舱和传单",
+                "target" => "等待准备游戏窗口",
+                "city" => "等待读取当前城市",
+                "market" => "等待刷新商品行情",
+                _ => "等待根据行情计算路线"
+            };
+            preparation.Add(Node(id, StageLabel(key), past ? "unconfirmed" : "waiting", detail, [],
+                key == "passenger_startup" ? "" : null));
+        }
+        // Retain extra steps from historical or newer runners in their observed order.
+        preparation.AddRange(preparationFacts.Values.OrderBy(f => f.FirstSequence).Select(FromFact));
+        string reason = Text(Summary["planning_status"] ?? Summary["status"]);
+        bool noRoute = reason is "no_plan" or "no_positive_profit_route" or "no_profitable_route" or
+            "arrival_requirements_unmet" or "rubbish_recycling_unreachable";
+        bool missingPlan = Cities.Count == 0 && !noRoute && treeFacts.GetValueOrDefault(PreparationId + "/planning")?.State != "completed";
+        string preparationState = done && missingPlan && Preparation.State == "completed" ? "unconfirmed" : Preparation.State;
+        nodes.Add(Node(PreparationId, "准备与路线规划", preparationState,
+            preparationState == "unconfirmed" ? "未收到路线规划结果" : Preparation.Detail, preparation));
+        if (Cities.Count == 0)
+        {
+            nodes.Add(Node(PendingRouteId, noRoute ? "没有可执行路线" : done ? "货运路线" : "等待路线确定",
+                noRoute ? "skipped" : done ? "unconfirmed" : "waiting",
+                noRoute ? RuntimeText(reason) : done ? "未收到具体路线" : "等待规划确定站点和区间", []));
+        }
         var transfer = Objects(Reposition["route"]).ToArray();
         if (transfer.Length > 0 || Yes(Reposition["required"]) || factsByParent[RepositionId].Any())
         {
@@ -79,7 +151,7 @@ internal sealed partial class FreightProgress
                 if (phaseState == "waiting" && preview) phaseState = "preview";
                 var branch = fact?.Branch ?? (ConditionalPhase(phase.Key) ? phaseState == "skipped" ? "跳过" : "" : null);
                 children.Add(Node(phaseId, phase.Label, phaseState, First(fact?.Detail ?? "", phase.Detail, phase.EventReason, phase.PlanDetail),
-                    factsByParent[phaseId].Select(FromFact).ToArray(), branch));
+                    StationSteps(phaseId, phase, phaseState, fact), branch));
             }
             foreach (var extra in factsByParent[id].Where(fact => !added.Contains(fact.Id)))
             {
@@ -108,6 +180,26 @@ internal sealed partial class FreightProgress
     }
 
     private static string ReadableTreeDetail(string text) => string.Join(" · ", text.Split(" · ").Select(part => First(RuntimeText(part), part)));
+
+    private HashSet<string> PlannedPassengerPhases()
+    {
+        var phases = new HashSet<string>();
+        var passenger = Object(Summary["passenger"]);
+        foreach (var trip in Objects(Object(passenger["plan"])["trips"] ?? passenger["planned_trips"]))
+        {
+            Add(trip["from_index"], trip["from_city"], "passenger_recruit");
+            Add(trip["to_index"], trip["to_city"], "passenger_settlement");
+        }
+        var loaded = Object(passenger["loaded_destination"]);
+        if (Text(loaded["state"]) == "onboard") Add(loaded["city_index"], loaded["city_name"], "passenger_settlement");
+        return phases;
+
+        void Add(JsonNode? index, JsonNode? name, string phase)
+        {
+            if (Integer(index) is { } visit && Cities.Find(c => c.Index == visit && MatchesCity(name, c.Name)) is { } city)
+                phases.Add(VisitId(city) + "/" + phase);
+        }
+    }
 
     private static List<ProgressTreeNode> GroupSkipped(List<ProgressTreeNode> phases)
     {
@@ -209,8 +301,16 @@ internal sealed partial class FreightProgress
                 if (state == "running" || Failure(state) || treeFocus == PreparationId) treeFocus = station + "/" + stage;
                 return;
             }
-            WriteFact(PreparationId, stage, StageLabel(stage), state, TreeDescription(data, detail));
-            if (state != "skipped") treeFocus = PreparationId + "/" + stage;
+            string note = TreeDescription(data, detail);
+            if (stage == "city" && state == "completed") note = First(Text(payload["current_city"]), note);
+            if (stage == "passenger_startup" && state == "skipped") note = First(PassengerReason(Text(Object(data["passenger"])["stop_reason"])), note);
+            string? branch = stage == "passenger_startup" ? state switch
+            {
+                "skipped" => "跳过", "completed" => "附加客运", "running" => "检查客舱与传单", _ => ""
+            } : null;
+            WriteFact(PreparationId, stage, StageLabel(stage), state, note, branch);
+            if (state != "skipped" && !(stage == "target" && state == "completed" &&
+                treeFacts.GetValueOrDefault(CityReadId)?.State == "running")) treeFocus = PreparationId + "/" + stage;
             return;
         }
         if (HasPlan && plannedRevision != Revision) return;
@@ -279,7 +379,13 @@ internal sealed partial class FreightProgress
                 return;
             }
             WriteFact(station, phase, StageLabel(phase), phaseState, TreeDescription(data, detail), branch);
-            if (phaseState == "skipped") return;
+            if (phaseState == "skipped")
+            {
+                // A quote can fail its guard after recruitment started but before submission.
+                if (stage == "passenger_recruit" && treeFacts.TryGetValue(group + "/submit", out var submit) &&
+                    submit.State == "running") treeFacts[submit.Id] = submit with { State = "skipped", Detail = TreeDescription(data, detail) };
+                return;
+            }
         }
 
         if (ObserveTreeReceipt(group, stage, raw, state, key, data, detail)) return;

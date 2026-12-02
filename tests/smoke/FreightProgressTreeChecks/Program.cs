@@ -58,17 +58,28 @@ internal static partial class Program
             return id.Length > 0 && (target == id || target.StartsWith(id + "/", StringComparison.Ordinal));
         }).ToList();
         Require(path.Count >= 3, "the station or operation is missing from the focused path");
-        foreach (var card in path)
+        var breadcrumb = (string)view.PathCaption.ToolTip;
+        var framing = Bounds(CheckFocused(view, tree.ActiveNodeId), diagram);
+        var nextLabel = view.NextCaption.ToolTip as string;
+        var candidates = Flatten(tree.Nodes).Where(node => node.Label == nextLabel &&
+            node.State is "waiting" or "preview" or "starting").Select(node => FreightCard(view, node.Id))
+            .OfType<ContentControl>().Select(card => Bounds(card, diagram));
+        var next = candidates.OrderBy(bounds => Math.Abs(CenterX(bounds) - CenterX(framing))).FirstOrDefault();
+        bool Fits(Rect span) => span.Width + 12 <= diagram.ViewportWidth && span.Height + 12 <= diagram.ViewportHeight;
+        if (next.Width > 0 && Fits(Rect.Union(framing, next))) framing.Union(next);
+        foreach (var card in path.OrderByDescending(c => AutomationProperties.GetAutomationId(c).Length))
         {
-            var bounds = card.TransformToAncestor(diagram).TransformBounds(new Rect(card.RenderSize));
-            Require(bounds.Left >= -2 && bounds.Right <= diagram.ViewportWidth + 2 &&
-                    bounds.Top >= -2 && bounds.Bottom <= diagram.ViewportHeight + 2,
-                $"focused path card offscreen: {AutomationProperties.GetName(card)} {bounds}");
+            var caption = AutomationProperties.GetName(card).Split('，')[0];
+            Require(breadcrumb.Contains(caption, StringComparison.Ordinal), "lost ancestor in current path: " + caption);
+            var span = Rect.Union(framing, Bounds(card, diagram));
+            if (!Fits(span)) continue;
+            RequireInViewport(card, diagram);
+            framing = span;
         }
         return new Point(diagram.HorizontalOffset, diagram.VerticalOffset);
     }
 
-    private static void Replay(string file, bool fail)
+    private static void Replay(string file, bool fail, string? screenshots)
     {
         var session = new DesktopSession(Directory.GetCurrentDirectory(), Dispatcher.CurrentDispatcher);
         var errors = new List<string>();
@@ -84,7 +95,7 @@ internal static partial class Program
         string? drinkId = null, failedId = null;
         var cups = new List<int>();
         Point? firstCupPose = null;
-        bool recruited = false, settled = false, driving = false, consumedWater = false;
+        bool recruited = false, settled = false, driving = false, consumedWater = false, marketSeen = false;
         try
         {
             foreach (var line in File.ReadLines(file))
@@ -113,12 +124,52 @@ internal static partial class Program
                 var opState = operation?["state"]?.ToString();
                 switch (payload["stage"]?.ToString())
                 {
+                    case "task" when state == "started":
+                        CheckPreparationPreview(snapshot);
+                        break;
+                    case "market" when state == "started":
+                        if (!fail) CheckMarketSequence(window, page, view, snapshot, screenshots);
+                        marketSeen = true;
+                        break;
+                    case "market" when state == "completed":
+                        Require(nodes["freight/preparation/market"].State == "completed" &&
+                            nodes["freight/preparation/planning"].State == "waiting",
+                            "a market receipt advanced the route planner");
+                        break;
+                    case "planning" when state == "started" && !freight.HasPlan:
+                        Require(target?.Id == "freight/preparation/planning" && target.State == "running" &&
+                            nodes["freight/preparation/market"].State == "completed",
+                            "the initial planner did not take over after the market receipt");
+                        break;
+                    case "planning" when state == "completed" && freight.Cities.Count > 0:
+                        Require(!nodes.ContainsKey("freight/route") && nodes.Keys.Any(id =>
+                                id.StartsWith("freight/visit/", StringComparison.Ordinal)),
+                            "received a route but kept the unknown-route placeholder");
+                        break;
+                    case "passenger_recruit" when state is "started" or "submitted":
+                        var phase = nodes.Values.Single(n => n.Id.EndsWith("/passenger_recruit", StringComparison.Ordinal) &&
+                            n.Children.Any(c => c.Id == n.Id + "/submit") && n.State == "running");
+                        var receipt = nodes[phase.Id + "/receipt"].State;
+                        var submission = nodes[phase.Id + "/submit"].State;
+                        Require(receipt == "waiting" && submission == (state == "submitted" ? "completed" : "running"),
+                            $"during {state}, flyer submission was {submission} and its debit receipt was {receipt}");
+                        break;
                     case "passenger_recruit" when state == "completed":
                         var used = data?["recruitment"]?["flyers_used"]?.ToString();
                         Require(!string.IsNullOrEmpty(used) && nodes.Values.Any(n => n.State == "completed" &&
                             (n.Label + n.Detail).Contains(used)), "missing confirmed flyer usage");
                         recruited = true;
-                        if (!fail) CheckRecruitmentLayout(window, page, view, snapshot.ActiveNodeId);
+                        if (!fail)
+                        {
+                            CheckRecruitmentLayout(window, page, view, snapshot.ActiveNodeId);
+                            Require(CheckLaneContext(view, snapshot) > 0,
+                                "the long recruitment lane did not exercise the offscreen-station label");
+                            if (screenshots != null)
+                            {
+                                SettleLayout(window);
+                                SaveRegion(page.FreightHost, screenshots, "freight-recruitment.png", view);
+                            }
+                        }
                         CheckBrowsing(view, snapshot.Nodes, snapshot.ActiveNodeId);
                         break;
                     case "travel" when opKey == "travel.road_visible":
@@ -138,6 +189,7 @@ internal static partial class Program
                         Require(drinkId == target!.Id, "each cup created a separate camera target");
                         if (!fail && number == 1) CheckWaterLayout(window, page, view, snapshot.ActiveNodeId);
                         var pose = CheckCupFraming(view, snapshot);
+                        CheckLaneContext(view, snapshot);
                         firstCupPose ??= pose;
                         Require((pose - firstCupPose.Value).Length < 2, "the camera moved between cups at the same node");
                         cups.Add(number);
@@ -152,7 +204,7 @@ internal static partial class Program
                 }
             }
             Require(errors.Count == 0, string.Join(Environment.NewLine, errors));
-            Require(settled && cups.Count > 0 && cups.SequenceEqual(Enumerable.Range(1, cups.Count)), "out-of-order action evidence");
+            Require(marketSeen && settled && cups.Count > 0 && cups.SequenceEqual(Enumerable.Range(1, cups.Count)), "out-of-order action evidence");
             Require(fail ? failedId != null && !consumedWater : consumedWater && cups.Count == 3, "wrong water outcome");
             Require(model.Current.State == (fail ? "failed" : "completed"), "wrong terminal workflow state");
         }
@@ -162,7 +214,9 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args.Length != 2) throw new ArgumentException("Expected success.jsonl and failure.jsonl from the desktop progress test");
+        if (args.Length != 2 && !(args.Length == 4 && args[2] == "--screenshots"))
+            throw new ArgumentException("Expected success.jsonl failure.jsonl [--screenshots directory]");
+        string? screenshots = args.Length == 4 ? Directory.CreateDirectory(args[3]).FullName : null;
 #pragma warning disable WPF0001
         var app = new Application { ThemeMode = ThemeMode.Light, ShutdownMode = ShutdownMode.OnExplicitShutdown };
 #pragma warning restore WPF0001
@@ -171,8 +225,9 @@ internal static partial class Program
         AppearanceTypography.Apply(14);
         using var palette = new FluentPalette(app);
         ProgressIntegrity.Check(args[0]);
-        Replay(args[0], false);
-        Replay(args[1], true);
+        Replay(args[0], false, screenshots);
+        Replay(args[1], true, null);
+        CheckNestedSequence(screenshots);
         Console.WriteLine("Both desktop freight tree replays passed.");
     }
 }

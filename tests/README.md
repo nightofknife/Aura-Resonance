@@ -33,5 +33,5 @@ $traces = '.pytest_tmp/freight-tree-check/protocol'
 python -m pytest -q tests/unit/test_freight_desktop_progress.py --basetemp=$traces
 $success = (Get-ChildItem $traces -Recurse -Filter runner.jsonl).FullName
 $failure = (Get-ChildItem $traces -Recurse -Filter failure.jsonl).FullName
-dotnet run --project tests/smoke/FreightProgressTreeChecks -- $success $failure
+dotnet run --project tests/smoke/FreightProgressTreeChecks -- $success $failure --screenshots .pytest_tmp/freight-tree-check/screenshots
 ```
