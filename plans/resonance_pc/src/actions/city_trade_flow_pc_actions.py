@@ -3863,6 +3863,8 @@ async def resonance_pc_auto_cycle_trade_flow(
     if (auto_sparkling_water or plan_sparkling_water or auto_bento) and (context is None or engine is None):
         raise RuntimeError("Automatic recovery requires the current execution context and engine")
     if auto_sparkling_water or plan_sparkling_water:
+        if startup_refresh is None:
+            recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
         if persistent_data is None:
             raise RuntimeError("Automatic sparkling water requires persistent_data")
     if isinstance(negotiation_max_attempts, bool) or not isinstance(
@@ -3924,7 +3926,7 @@ async def resonance_pc_auto_cycle_trade_flow(
         request["city_prestige"] = resonance_pc_trade_planner.resolve_city_prestige_from_points(
             request["city_prestige"], recovery_snapshot["status"]["city_reputation"],
         )
-    if auto_sparkling_water or plan_sparkling_water:
+    if startup_refresh is not None and (auto_sparkling_water or plan_sparkling_water):
         recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
 
     carriage_snapshot = preflight_carriage_snapshot
@@ -3980,6 +3982,7 @@ async def resonance_pc_auto_cycle_trade_flow(
             data={"message": f"已占座位 {passenger_startup['occupied_seats']}/{passenger_startup['seat_capacity']}"},
         )
 
+    stock = None
     occupied = passenger_startup is not None and passenger_startup["occupied_seats"] > 0
     if carriage_snapshot is None and ((carriage_pool and not occupied) or "carriages" in selected_startup):
         if context is None or engine is None:
@@ -3996,7 +3999,6 @@ async def resonance_pc_auto_cycle_trade_flow(
             await reporter.emit("carriages", "completed", data={
                 "message": f"已挂 {carriage_snapshot['total_carriages']} 节，车库 {carriage_snapshot['garage_used']}/{carriage_snapshot['garage_capacity']} 节",
             })
-    stock = None
 
     # The only market refresh for this task happens after current-city recognition
     # and before the exact full-route plan is built.
