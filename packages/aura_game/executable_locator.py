@@ -2,8 +2,42 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+
+def normalize_windows_executable_path(value: Any) -> str | None:
+    """Return a normalized, fully qualified Windows EXE path, preserving its case."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("/", "\\")
+    if not text:
+        return None
+    # Win32 may report an extended-length prefix for the same DOS or UNC path.
+    if text.lower().startswith("\\\\?\\unc\\"):
+        text = "\\\\" + text[8:]
+    elif text.startswith("\\\\?\\"):
+        text = text[4:]
+    if text.startswith("\\\\.\\") or text.endswith("\\"):
+        return None
+    drive, tail = ntpath.splitdrive(text)
+    colonless_path = text if drive.startswith("\\\\") else tail
+    if any(ord(char) < 32 or char in '<>:"|?*' for char in colonless_path):
+        return None
+    path = PureWindowsPath(ntpath.normpath(text))
+    if not path.is_absolute() or path.suffix.lower() != ".exe":
+        return None
+    if not drive.startswith("\\\\") and (len(drive) != 2 or not drive[0].isascii() or not drive[0].isalpha()):
+        return None
+    return str(path)
+
+
+def windows_executable_paths_match(actual: Any, expected: Any) -> bool:
+    actual_path = normalize_windows_executable_path(actual)
+    expected_path = normalize_windows_executable_path(expected)
+    return bool(actual_path and expected_path and ntpath.normcase(actual_path) == ntpath.normcase(expected_path))
 
 
 def validate_executable_path(value: str | Path | None, *, executable_name: str) -> Path | None:
@@ -70,4 +104,9 @@ def find_registry_executables(
     return tuple(matches.values())
 
 
-__all__ = ["find_registry_executables", "validate_executable_path"]
+__all__ = [
+    "find_registry_executables",
+    "normalize_windows_executable_path",
+    "validate_executable_path",
+    "windows_executable_paths_match",
+]

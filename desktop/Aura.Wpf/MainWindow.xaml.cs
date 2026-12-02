@@ -632,8 +632,11 @@ public partial class MainWindow : Window
         var ready = ShellJson.Flag(data, "ok") && target is not null && ShellJson.Flag(target, "visible", true);
         var title = ShellJson.Text(target, "title");
         var error = ShellJson.Text(data, "error");
+        var executable = ShellJson.Text(data, "target_executable_path");
         if (ready)
-            SetTargetStatus(title.Length > 0 ? $"已连接：{title}" : "已连接窗口", "SuccessBrush");
+            SetTargetStatus(title.Length > 0 ? $"已连接：{title}" : "已连接窗口", "SuccessBrush", executable);
+        else if (executable.Length > 0)
+            SetTargetStatus("等待指定游戏", "WarningBrush", error.Length > 0 ? $"{executable}\n{error}" : executable);
         else if (error.Length > 0)
             SetTargetStatus($"窗口检测失败：{FirstLine(error)}", "ErrorBrush", error);
         else

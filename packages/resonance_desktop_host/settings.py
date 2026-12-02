@@ -152,8 +152,12 @@ class Settings:
 
     def _game(self) -> dict[str, Any]:
         values = self._lifecycle()
+        values["target_executable_path"] = self.target_executable_path()
         values["arrival_timeout_seconds"] = self.repository.load_trade_inputs()["arrival_timeout_seconds"]
         return values
+
+    def target_executable_path(self) -> str:
+        return str(self.storage.value(config.TARGET_EXECUTABLE_PATH_KEY, "") or "")
 
     def input_bridge_enabled(self) -> bool:
         return bool_setting(self.storage.value("game/use_input_bridge", False))
@@ -283,6 +287,10 @@ class Settings:
 
     def _save_game_settings(self, patch: dict[str, Any], *, include_preferences: bool) -> None:
         updates: dict[str, Any] = {}
+        if "target_executable_path" in patch:
+            updates[config.TARGET_EXECUTABLE_PATH_KEY] = config.normalize_target_executable_path(
+                patch["target_executable_path"],
+            )
         for key, default in GAME_DEFAULTS.items():
             if key not in patch:
                 continue

@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import asdict, dataclass, field
 from functools import cache
 from typing import Any, Mapping
+
+from packages.aura_core.context.plan import current_plan_name
+from packages.aura_game.executable_locator import normalize_windows_executable_path
 
 from .contracts import TargetRuntimeError
 
@@ -61,6 +65,7 @@ class RuntimeTargetConfig:
     visibility_recovery: RuntimeVisibilityRecoveryConfig = field(
         default_factory=RuntimeVisibilityRecoveryConfig
     )
+    exe_path_exact: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -258,6 +263,12 @@ def resolve_runtime_config(config: Any) -> ResolvedRuntimeConfig:
         )
 
     target_data = _coerce_dict(runtime.get("target", {}))
+    selected_executable = os.environ.get("AURA_GUI_TARGET_EXE", "").strip()
+    if selected_executable and current_plan_name.get() == "resonance_pc":
+        target_data.update(
+            mode="process", hwnd=None, pid=None, process_name=None,
+            exe_path_contains=None, exe_path_exact=selected_executable,
+        )
     capture_data = _coerce_dict(runtime.get("capture", {}))
     input_data = _coerce_dict(runtime.get("input", {}))
     rebind_data = _coerce_dict(runtime.get("rebind", {}))
@@ -312,6 +323,13 @@ def _resolve_target_config(provider: str, target_data: Mapping[str, Any]) -> Run
     pid = _coerce_int(target_data.get("pid"))
     process_name = _coerce_text(target_data.get("process_name"))
     exe_path_contains = _coerce_text(target_data.get("exe_path_contains"))
+    raw_exact_path = target_data.get("exe_path_exact")
+    exe_path_exact = normalize_windows_executable_path(raw_exact_path)
+    if raw_exact_path not in (None, "") and exe_path_exact is None:
+        raise TargetRuntimeError(
+            "target_config_invalid",
+            "runtime.target.exe_path_exact requires a fully qualified Windows EXE path.",
+        )
     title = _coerce_text(target_data.get("title"))
     title_regex = _coerce_text(target_data.get("title_regex"))
     class_name = _coerce_text(target_data.get("class_name"))
@@ -321,7 +339,7 @@ def _resolve_target_config(provider: str, target_data: Mapping[str, Any]) -> Run
         if provider == WINDOWS_PROVIDER:
             if hwnd is not None:
                 mode = "hwnd"
-            elif process_name or pid is not None or exe_path_contains or class_name or class_regex:
+            elif process_name or pid is not None or exe_path_contains or exe_path_exact or class_name or class_regex:
                 mode = "process"
             elif title or title_regex:
                 mode = "title"
@@ -340,6 +358,7 @@ def _resolve_target_config(provider: str, target_data: Mapping[str, Any]) -> Run
         pid=pid,
         process_name=process_name,
         exe_path_contains=exe_path_contains,
+        exe_path_exact=exe_path_exact,
         title=title,
         title_exact=bool(target_data.get("title_exact", False)),
         title_regex=title_regex,
@@ -605,13 +624,14 @@ def _validate_target_config(provider: str, target: RuntimeTargetConfig) -> None:
                 target.process_name,
                 target.pid is not None,
                 target.exe_path_contains,
+                target.exe_path_exact,
                 target.class_name,
                 target.class_regex,
             )
         ):
             raise TargetRuntimeError(
                 "target_config_invalid",
-                "Windows target.mode='process' requires process_name, pid, exe_path_contains, class_name, or class_regex.",
+                "Windows target.mode='process' requires process_name, pid, an executable path, class_name, or class_regex.",
             )
         if target.mode == "title" and not (target.title or target.title_regex):
             raise TargetRuntimeError(

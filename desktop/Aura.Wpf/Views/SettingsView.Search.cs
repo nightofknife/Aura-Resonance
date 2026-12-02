@@ -17,9 +17,10 @@ public partial class SettingsView
     {
         _settingMatches =
         [
-            new("游戏程序路径", GameCategory, "游戏程序", GamePath, "安装位置 exe 可执行文件"),
-            new("检测游戏程序", GameCategory, "游戏程序", DetectButton, "自动查找 注册表 安装路径"),
-            new("浏览游戏程序", GameCategory, "游戏程序", BrowseButton, "选择文件 安装路径"),
+            new("自动启动游戏路径", GameCategory, "游戏与启动", GamePath, "游戏程序路径 安装位置 exe 可执行文件"),
+            new("检测游戏程序", GameCategory, "自动启动游戏路径", DetectButton, "自动查找 注册表 安装路径"),
+            new("浏览游戏程序", GameCategory, "自动启动游戏路径", BrowseButton, "选择文件 安装路径"),
+            new("指定连接目标", GameCategory, "游戏与启动", TargetExecutablePath, "游戏进程 双开 可执行文件 exe"),
             new("自动启动游戏", GameCategory, "启动行为", LaunchIfNeeded, "未运行 打开"),
             new("关闭方式", GameCategory, "关闭游戏", CloseMode, "超时 结束进程 强制 正常退出"),
             new("等待退出时间", GameCategory, "关闭游戏", CloseTimeout, "关闭 超时 秒"),

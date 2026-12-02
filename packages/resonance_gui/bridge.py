@@ -89,6 +89,8 @@ class RunnerBridge(QObject):
         self._runner: Any | None = None
         self._use_input_bridge = False
         self._runner_input_bridge = False
+        self._target_executable_path = ""
+        self._runner_target_executable_path = ""
         self._shutdown_requested = threading.Event()
         self._closed = False
         self._busy = False
@@ -158,13 +160,21 @@ class RunnerBridge(QObject):
     def _runner_instance(self) -> Any:
         if self._shutdown_requested.is_set():
             raise RuntimeError("GUI runner is shutting down")
+        if not self._busy and (
+            isinstance(self._runner, SubprocessGameRunner)
+            and self._runner_target_executable_path != self._target_executable_path
+        ):
+            self._runner.close()
+            self._runner = None
         if self._runner is None:
             self._runner = self._runner_factory()
             if isinstance(self._runner, SubprocessGameRunner):
                 self._runner.env_overrides["AURA_GUI_INPUT_BRIDGE"] = (
                     "1" if self._use_input_bridge else "0"
                 )
+                self._runner.env_overrides["AURA_GUI_TARGET_EXE"] = self._target_executable_path
             self._runner_input_bridge = self._use_input_bridge
+            self._runner_target_executable_path = self._target_executable_path
         if self._shutdown_requested.is_set():
             if isinstance(self._runner, SubprocessGameRunner):
                 self._runner.request_shutdown()
@@ -176,11 +186,18 @@ class RunnerBridge(QObject):
         """Save the desired mode; an active task keeps its existing worker."""
         self._use_input_bridge = bool(enabled)
 
+    @Slot(str)
+    def set_target_executable_path(self, path: str) -> None:
+        self._target_executable_path = path
+
     def _task_runner_instance(self) -> Any:
         # Rebuild only between tasks so no gesture or held button changes backend.
         if (
             isinstance(self._runner, SubprocessGameRunner)
-            and self._runner_input_bridge != self._use_input_bridge
+            and (
+                self._runner_input_bridge != self._use_input_bridge
+                or self._runner_target_executable_path != self._target_executable_path
+            )
         ):
             self._runner.close()
             self._runner = None
@@ -230,7 +247,11 @@ class RunnerBridge(QObject):
             payload = self._runner_instance().target_status(game_name=PC_GAME_NAME)
         except Exception as exc:  # noqa: BLE001
             payload = {"ok": False, "game_name": PC_GAME_NAME, "error": str(exc)}
-        self.targetStatusChanged.emit(dict(payload or {}))
+        payload = dict(payload or {})
+        payload["target_executable_path"] = (
+            self._runner_target_executable_path if self._busy else self._target_executable_path
+        )
+        self.targetStatusChanged.emit(payload)
 
     @Slot()
     def refresh_input_bridge(self) -> None:

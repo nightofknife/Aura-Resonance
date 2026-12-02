@@ -7,7 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from packages.resonance_gui.config_repository import ResonanceConfigRepository
+from packages.resonance_gui.config_repository import (
+    ResonanceConfigRepository,
+    TARGET_EXECUTABLE_PATH_KEY,
+)
 from packages.resonance_gui.widgets import settings_hub_page
 from packages.resonance_gui.widgets.settings_hub_page import SettingsHubPage
 
@@ -109,3 +112,41 @@ def test_saving_empty_path_notifies_the_saved_clear(page, fake_executable):
     assert saved == [("", "")]
     assert settings_saved == [True]
     assert page.save_result.text() == "设置已保存"
+
+
+def test_target_path_is_saved_separately_and_can_return_to_auto(page, fake_executable, monkeypatch):
+    target = fake_executable.parent / "脚本客户端.exe"
+    monkeypatch.setattr(
+        settings_hub_page.QFileDialog, "getOpenFileName",
+        lambda *_: (target.as_posix(), "程序 (*.exe)"),
+    )
+    page._settings.set_value("game/executable_path", str(fake_executable))
+    page.load_values()
+    saved = []
+    page.targetExecutablePathSaved.connect(saved.append)
+
+    page._browse_target_executable()
+    assert page._settings.value(TARGET_EXECUTABLE_PATH_KEY, "") == ""
+    page.save_values()
+
+    assert saved == [str(target)]
+    assert page._settings.value("game/executable_path") == str(fake_executable)
+    page.load_values()
+    assert page.target_executable_path.text() == str(target)
+
+    page.target_executable_path.clear()
+    page.save_values()
+    assert saved == [str(target), ""]
+    assert page._settings.value(TARGET_EXECUTABLE_PATH_KEY) == ""
+
+
+def test_relative_or_busy_target_change_does_not_replace_preference(page, fake_executable):
+    page._settings.set_value(TARGET_EXECUTABLE_PATH_KEY, str(fake_executable))
+    page.target_executable_path.setText("game.exe")
+    page.save_values()
+    assert page._settings.value(TARGET_EXECUTABLE_PATH_KEY) == str(fake_executable)
+
+    page.target_executable_path.clear()
+    page.set_input_bridge_task_active(True)
+    page.save_values()
+    assert page._settings.value(TARGET_EXECUTABLE_PATH_KEY) == str(fake_executable)

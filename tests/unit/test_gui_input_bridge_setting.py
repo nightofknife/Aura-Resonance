@@ -296,6 +296,34 @@ def test_runner_explicit_opt_in_rebuilds_only_between_tasks(repository):
     third.close()
 
 
+def test_target_refresh_keeps_the_active_worker_and_applies_the_saved_path_when_idle(repository):
+    first = SubprocessGameRunner()
+    second = SubprocessGameRunner()
+    first.close = Mock()
+    first.target_status = Mock(return_value={"ok": True, "target": {"pid": 10}})
+    second.target_status = Mock(side_effect=RuntimeError("指定窗口未启动"))
+    bridge = RunnerBridge(runner_factory=Mock(side_effect=[first, second]))
+    statuses = []
+    bridge.targetStatusChanged.connect(statuses.append)
+    selected = r"D:\Games\自动化\雷索纳斯.exe"
+    assert bridge._runner_instance().env_overrides["AURA_GUI_TARGET_EXE"] == ""
+
+    bridge._set_busy(True)
+    bridge.set_target_executable_path(selected)
+    bridge.refresh_target()
+    assert statuses[-1]["target_executable_path"] == ""
+    assert statuses[-1]["target"]["pid"] == 10
+    first.close.assert_not_called()
+
+    bridge._set_busy(False)
+    bridge.refresh_target()
+    first.close.assert_called_once()
+    assert second.env_overrides["AURA_GUI_TARGET_EXE"] == selected
+    assert not statuses[-1]["ok"]
+    assert statuses[-1]["target_executable_path"] == selected
+    second.close()
+
+
 @pytest.mark.parametrize("config,override,expected", [
     ("system", None, False), ("bridge", None, True),
     ("bridge", "0", False), ("system", "1", True),

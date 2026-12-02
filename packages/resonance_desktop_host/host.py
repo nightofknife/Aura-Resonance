@@ -39,6 +39,7 @@ class DesktopHost(QObject):
         self._settings = Settings(root)
         self._bridge = RunnerBridge(parent=self)
         self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
+        self._bridge.set_target_executable_path(self._settings.target_executable_path())
         self._progress = IndependentProgressController(self._inspector)
         self._tasks: list[dict[str, Any]] | None = None
         self._history: list[dict[str, Any]] = []
@@ -210,6 +211,11 @@ class DesktopHost(QObject):
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
         section = str(args.get("section") or "")
         value = object_value(args.get("value"), "配置")
+        previous_target = None
+        if section in {"game", "settings"} and "target_executable_path" in value:
+            previous_target = self._settings.target_executable_path()
+            if value["target_executable_path"] != previous_target:
+                self._require_idle("请先停止正在运行的任务，再切换游戏连接目标。")
         if section in {"game", "settings"} and "use_input_bridge" in value:
             enabled = self._settings.input_bridge_enabled()
             if value["use_input_bridge"] != enabled:
@@ -217,6 +223,9 @@ class DesktopHost(QObject):
         result = self._settings.save(section, value, str(args.get("task_id") or ""))
         if section in {"game", "settings"}:
             self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
+        if previous_target is not None and result["target_executable_path"] != previous_target:
+            self._bridge.set_target_executable_path(result["target_executable_path"])
+            self._bridge.refresh_target()
         return {"value": result}
 
     def _get_history(self, _args: dict[str, Any]) -> dict[str, Any]:
@@ -277,7 +286,10 @@ class DesktopHost(QObject):
     def _run_workflow(self, args: dict[str, Any]) -> dict[str, Any]:
         self._require_idle()
         options = object_value(args.get("options", {}), "流程选项")
-        requests, close_on_failure = prepare_workflow(self._settings, args.get("steps"), options)
+        requests, close_on_failure = prepare_workflow(
+            self._settings, args.get("steps"), options,
+            target_executable_path=self._settings.target_executable_path(),
+        )
         self._workflow_id = uuid4().hex
         self._workflow_active = True
         self._workflow_error = ""

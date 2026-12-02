@@ -1,4 +1,6 @@
 # packages/aura_base/services/process_manager_service.py
+import hashlib
+import ntpath
 import os
 import platform
 import subprocess
@@ -12,6 +14,7 @@ import psutil
 from packages.aura_core.api import service_info
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.context.persistence.store_service import StateStoreService
+from packages.aura_game.executable_locator import normalize_windows_executable_path, windows_executable_paths_match
 from .config_service import ConfigService
 
 DETACHED_PROCESS = 0x00000008
@@ -64,18 +67,36 @@ class ProcessManagerService:
         args: Optional[List[str]] = None,
         cwd: Optional[str] = None,
         env: Optional[Dict[str, str]] = None,
+        *,
+        strict_executable: bool = False,
     ) -> Dict[str, Any]:
         if not identifier or not str(identifier).strip():
             return {"status": "error", "message": "identifier 不能为空。"}
         logger.info(f"[Process] 请求启动: identifier={identifier!r}, exe_in={executable_path!r}")
 
+        record_key = identifier
+        if strict_executable:
+            executable_path = normalize_windows_executable_path(executable_path)
+            if executable_path is None:
+                return {"status": "error", "message": "需要指定游戏 EXE 的完整路径。"}
+            path_key = hashlib.sha256(ntpath.normcase(executable_path).encode("utf-8")).hexdigest()
+            record_key = f"{identifier}:{path_key}"
+
         self._ensure_loaded()
 
         # 若已记录并且仍在运行 -> 幂等返回
-        rec = self._records.get(identifier)
-        if rec and rec.pid and self._pid_alive(rec.pid, expect_exe=rec.executable):
-            logger.info(f"[Process] '{identifier}' 已在运行 (pid={rec.pid})。")
-            return {"status": "already_running", "pid": rec.pid}
+        rec = self._records.get(record_key)
+        if rec and rec.pid:
+            if strict_executable:
+                process = self._get_ps(rec.pid, expect_exe=None)
+                running = process is not None and windows_executable_paths_match(
+                    self._safe_proc_exe(process), executable_path
+                )
+            else:
+                running = self._pid_alive(rec.pid, expect_exe=rec.executable)
+            if running:
+                logger.info(f"[Process] '{identifier}' 已在运行 (pid={rec.pid})。")
+                return {"status": "already_running", "pid": rec.pid}
 
         # 从配置解析（全部在 Server 内完成，Action 无状态）
         exe, final_args, final_cwd, final_env = self._resolve_from_config(
@@ -86,15 +107,16 @@ class ProcessManagerService:
 
         try:
             popen = self._spawn_detached(exe, final_args, final_cwd, final_env)
-            popen = self._maybe_follow_successor(identifier, popen, expect_exe=exe)
+            if not strict_executable:
+                popen = self._maybe_follow_successor(identifier, popen, expect_exe=exe)
 
         except Exception as e:
             logger.error(f"[Process] 启动失败: {e}", exc_info=True)
             return {"status": "error", "message": str(e)}
 
         pid = popen.pid
-        self._records[identifier] = ProcRecord(
-            identifier=identifier,
+        self._records[record_key] = ProcRecord(
+            identifier=record_key,
             pid=pid,
             executable=exe,
             args=final_args,

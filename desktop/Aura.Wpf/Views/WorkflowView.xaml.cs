@@ -242,7 +242,7 @@ public partial class WorkflowView : UserControl
     private void ApplyGameConfig()
     {
         gamePath = Text(game["executable_path"]);
-        gamePathLabel.Text = gamePath.Length > 0 ? gamePath : "未设置游戏路径";
+        gamePathLabel.Text = ShellJson.First(Text(game["target_executable_path"]), gamePath, "未设置游戏路径");
         autoLaunch.IsChecked = Flag(game["launch_if_not_running"], true);
         windowTimeout.Text = Int(game["window_timeout_sec"], 90).ToString();
         settleRounds.Text = Int(game["max_settle_rounds"], 300).ToString();
@@ -636,7 +636,7 @@ public partial class WorkflowView : UserControl
                         break;
                     case "startup":
                         inputs = Startup();
-                        if (Flag(inputs["launch_if_not_running"]))
+                        if (Flag(inputs["launch_if_not_running"]) && Text(game["target_executable_path"]).Length == 0)
                         {
                             if (gamePath.Trim().Length == 0) throw new InvalidOperationException("游戏路径为空，请到设置中填写或点击检测。");
                             var validated = await session.CallAsync("validate_executable", new { path = gamePath });

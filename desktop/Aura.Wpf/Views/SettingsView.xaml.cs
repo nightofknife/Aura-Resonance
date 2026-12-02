@@ -57,6 +57,7 @@ public partial class SettingsView : UserControl
             ShowDetection("");
             DraftChanged();
         };
+        TargetExecutablePath.TextChanged += (_, _) => DraftChanged();
         foreach (var field in new[] { WindowTimeout, SettleRounds, CloseTimeout, TradeTimeout })
             field.Edited += DraftChanged;
         foreach (var toggle in new[] { LaunchIfNeeded, CloseOnFailure })
@@ -244,7 +245,8 @@ public partial class SettingsView : UserControl
     }
 
     private SettingsForm FormValues() => new(
-        GamePath.Text.Trim(), LaunchIfNeeded.IsChecked == true, WindowTimeout.ValueText, SettleRounds.ValueText,
+        GamePath.Text.Trim(), TargetExecutablePath.Text.Trim(), LaunchIfNeeded.IsChecked == true,
+        WindowTimeout.ValueText, SettleRounds.ValueText,
         CloseMode.SelectedIndex == 0, CloseTimeout.ValueText, CloseOnFailure.IsChecked == true,
         TradeTimeout.ValueText, StartShortcut.Shortcut, StopShortcut.Shortcut);
 
@@ -264,6 +266,8 @@ public partial class SettingsView : UserControl
         {
             if (GamePath.Text.Trim() != form.GamePath)
                 GamePath.Text = form.GamePath;
+            if (TargetExecutablePath.Text.Trim() != form.TargetExecutablePath)
+                TargetExecutablePath.Text = form.TargetExecutablePath;
             LaunchIfNeeded.IsChecked = form.LaunchIfNeeded;
             WindowTimeout.SetText(form.WindowTimeout);
             SettleRounds.SetText(form.SettleRounds);
@@ -527,6 +531,26 @@ public partial class SettingsView : UserControl
         }
     }
 
+    private void TargetBrowseClicked(object sender, RoutedEventArgs e)
+    {
+        if (!TargetBrowseButton.IsEnabled)
+            return;
+        var browse = new OpenFileDialog
+        {
+            Title = "选择要连接的游戏程序", Filter = "程序 (*.exe)|*.exe", CheckFileExists = true
+        };
+        try
+        {
+            browse.InitialDirectory = Path.GetDirectoryName(TargetExecutablePath.Text.Trim().Trim('"')) ?? "";
+            if (browse.ShowDialog(Window.GetWindow(this)) == true)
+                TargetExecutablePath.Text = browse.FileName;
+        }
+        catch (Exception error)
+        {
+            ShowSettingsNotice($"无法选择连接目标：{error.Message}", "ErrorBrush");
+        }
+    }
+
     private async void DetectClicked(object sender, RoutedEventArgs e) => await DetectPathAsync();
 
     private async Task DetectPathAsync()
@@ -602,17 +626,20 @@ public partial class SettingsView : UserControl
     {
         var pending = PendingChanges > 0;
         var canEdit = _savedForm is not null && !_saving;
+        var state = _session.LastState;
+        var active = ShellJson.Flag(state, "busy") || ShellJson.Flag(state, "workflow_active");
+        var targetChangeBlocked = active && _savedForm?.TargetExecutablePath != TargetExecutablePath.Text.Trim();
         GamePage.IsEnabled = canEdit;
         ExecutionPage.IsEnabled = canEdit;
         BrowseButton.IsEnabled = DetectButton.IsEnabled = canEdit && !_locating;
-        SaveButton.IsEnabled = canEdit && pending && !_readingSettings && !_updatingBridge && !_locating && !IsRecording;
+        TargetExecutablePath.IsEnabled = TargetBrowseButton.IsEnabled = canEdit && !active;
+        SaveButton.IsEnabled = canEdit && pending && !_readingSettings && !_updatingBridge && !_locating &&
+                               !IsRecording && !targetChangeBlocked;
         DiscardButton.IsEnabled = canEdit && pending && !_locating && !IsRecording;
         ReloadButton.Visibility = _settingsReadFailed ? Visibility.Visible : Visibility.Collapsed;
         ReloadButton.IsEnabled = !_readingSettings && !_saving && !_updatingBridge;
         SaveBar.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
 
-        var state = _session.LastState;
-        var active = ShellJson.Flag(state, "busy") || ShellJson.Flag(state, "workflow_active");
         UseBridge.IsEnabled = _savedForm is not null && !active && !_readingSettings && !_saving &&
                               !_reinstallingBridge && !_updatingBridge;
         BridgeReinstall.IsEnabled = UseBridge.IsEnabled;
@@ -778,8 +805,8 @@ public partial class SettingsView : UserControl
             UIElementAutomationPeer.CreatePeerForElement(block)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    private sealed record SettingsForm(string GamePath, bool LaunchIfNeeded, string WindowTimeout, string SettleRounds,
-        bool ForceAfterTimeout, string CloseTimeout, bool CloseOnFailure, string TradeTimeout,
+    private sealed record SettingsForm(string GamePath, string TargetExecutablePath, bool LaunchIfNeeded,
+        string WindowTimeout, string SettleRounds, bool ForceAfterTimeout, string CloseTimeout, bool CloseOnFailure, string TradeTimeout,
         string StartShortcut, string StopShortcut)
     {
         internal static SettingsForm From(JsonObject values)
@@ -787,6 +814,7 @@ public partial class SettingsView : UserControl
             var hotkeys = values["hotkeys"] as JsonObject;
             return new(
                 ShellJson.Text(values, "executable_path"),
+                ShellJson.Text(values, "target_executable_path"),
                 ShellJson.Flag(values, "launch_if_not_running", true),
                 Number(ShellJson.Integer(values, "window_timeout_sec", 90), 1, 600),
                 Number(ShellJson.Integer(values, "max_settle_rounds", 300), 1, 3600),
@@ -809,6 +837,7 @@ public partial class SettingsView : UserControl
 
         internal SettingsForm Rebase(SettingsForm baseline, SettingsForm latest) => new(
             GamePath == baseline.GamePath ? latest.GamePath : GamePath,
+            TargetExecutablePath == baseline.TargetExecutablePath ? latest.TargetExecutablePath : TargetExecutablePath,
             LaunchIfNeeded == baseline.LaunchIfNeeded ? latest.LaunchIfNeeded : LaunchIfNeeded,
             WindowTimeout == baseline.WindowTimeout ? latest.WindowTimeout : WindowTimeout,
             SettleRounds == baseline.SettleRounds ? latest.SettleRounds : SettleRounds,
@@ -823,6 +852,7 @@ public partial class SettingsView : UserControl
         {
             var patch = new JsonObject();
             if (GamePath != baseline.GamePath) patch["executable_path"] = GamePath;
+            if (TargetExecutablePath != baseline.TargetExecutablePath) patch["target_executable_path"] = TargetExecutablePath;
             if (LaunchIfNeeded != baseline.LaunchIfNeeded) patch["launch_if_not_running"] = LaunchIfNeeded;
             if (WindowTimeout != baseline.WindowTimeout) patch["window_timeout_sec"] = WindowTimeout;
             if (SettleRounds != baseline.SettleRounds) patch["max_settle_rounds"] = SettleRounds;
