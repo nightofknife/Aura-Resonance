@@ -3863,6 +3863,8 @@ async def resonance_pc_auto_cycle_trade_flow(
     if (auto_sparkling_water or plan_sparkling_water or auto_bento) and (context is None or engine is None):
         raise RuntimeError("Automatic recovery requires the current execution context and engine")
     if auto_sparkling_water or plan_sparkling_water:
+        if startup_refresh is None:
+            recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
         if persistent_data is None:
             raise RuntimeError("Automatic sparkling water requires persistent_data")
     if isinstance(negotiation_max_attempts, bool) or not isinstance(
@@ -3924,7 +3926,7 @@ async def resonance_pc_auto_cycle_trade_flow(
         request["city_prestige"] = resonance_pc_trade_planner.resolve_city_prestige_from_points(
             request["city_prestige"], recovery_snapshot["status"]["city_reputation"],
         )
-    if auto_sparkling_water or plan_sparkling_water:
+    if startup_refresh is not None and (auto_sparkling_water or plan_sparkling_water):
         recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
 
     carriage_snapshot = preflight_carriage_snapshot
