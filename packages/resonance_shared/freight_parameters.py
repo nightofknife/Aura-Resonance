@@ -93,10 +93,19 @@ def normalize_fatigue_medicine_limits(value: Any) -> dict[str, int]:
     return limits
 
 
+def validate_fixed_end_city(city_id: Any, route: list[str] | tuple[str, ...]) -> str | None:
+    if city_id is None:
+        return None
+    normalized = str(city_id).strip() if type(city_id) in (str, int) else ""
+    if normalized not in route:
+        raise ValueError("固定线路终点必须从线路中已有的城市选择。")
+    return normalized
+
+
 FREIGHT_PLANNING_KEYS = (
     "trade_mode", "fatigue_budget", "cargo_capacity", "book_budget", "book_limit_per_stop",
     "book_profit_threshold", "book_waste_limit", "book_policy", "negotiation_policy", "negotiation_max_attempts",
-    "fixed_route_city_ids", "reposition_to_route", "target_profit",
+    "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route", "target_profit",
     "available_city_ids", "required_end_city_ids", "city_prestige", "city_tax_rates_bps",
     "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling",
     "product_unlocks", "bargain_success_rates_bps", "bargain_step_bps",
@@ -124,7 +133,7 @@ def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
                     "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling"):
             result.pop(key, None)
     else:
-        for key in ("fixed_route_city_ids", "reposition_to_route"):
+        for key in ("fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route"):
             result.pop(key, None)
         if result.get("target_profit_enabled") is False or result.get("target_profit") is None:
             result.pop("target_profit", None)

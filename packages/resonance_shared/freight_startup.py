@@ -21,7 +21,7 @@ FREIGHT_STARTUP_FIELDS = {
     **PROFILE_DETAIL_LABELS,
     "sparkling_water": "气泡水剩余次数",
     "bento_count": "便当总数",
-    "carriages": "已挂车厢",
+    "carriages": "列车和车库",
     "passenger": "客运信息",
 }
 PROFILE_REFRESH_FIELDS = ("cargo", "fatigue", *PROFILE_DETAIL_LABELS, "sparkling_water", "bento_count")
@@ -55,7 +55,7 @@ def required_startup_refresh(inputs: Mapping[str, Any]) -> set[str]:
             ("fatigue", water or bento or inputs.get("use_fatigue_medicine")),
             ("sparkling_water", water),
             ("bento_count", bento),
-            ("carriages", passenger or inputs.get("carriage_pool")),
+            ("carriages", True),
             ("passenger", passenger and passenger_startup_skip_reason(inputs.get("passenger_options") or {}) is None),
         ) if required
     }

@@ -11,12 +11,40 @@ from packages.aura_core.scheduler.operation_scope import OperationScope, current
 from packages.aura_core.utils.exceptions import StopTaskException
 
 from . import city_trade_flow_pc_actions
-from ._train_formation_vision import TrainFormationVision
+from ._train_carriage_catalog import CARRIAGE_NAMES
+from ._train_formation_vision import GARAGE_CARD_X_RANGE, TrainFormationVision
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 
 
 VIEW = "formation_view"
 EDIT = "formation_edit"
+_GARAGE_DRAG = 88
+_GARAGE_MAX_SHIFT = 125
+
+
+def _garage_alignment(before, after, direction):
+    """Align overlapping card slots using a drag shorter than one card pitch."""
+    low, high = GARAGE_CARD_X_RANGE
+    alignments = {}
+    for left, (x, _) in enumerate(before):
+        for right, (new_x, _) in enumerate(after):
+            shift = new_x - x
+            if not -2 <= shift * direction <= _GARAGE_MAX_SHIFT:
+                continue
+            offset = left - right
+            # All slots whose predicted centers remain in view must be represented.
+            if any(low + 4 <= old_x + shift <= high - 4 and not 0 <= i - offset < len(after)
+                   for i, (old_x, _) in enumerate(before)):
+                continue
+            if any(low + 4 <= observed_x - shift <= high - 4 and not 0 <= j + offset < len(before)
+                   for j, (observed_x, _) in enumerate(after)):
+                continue
+            if all(abs(after[i - offset][0] - old_x - shift) <= 3
+                   for i, (old_x, _) in enumerate(before) if 0 <= i - offset < len(after)):
+                alignments[offset] = shift
+    if len(alignments) == 1:
+        return next(iter(alignments.items()))
+    return None
 
 
 def _change_result(unload_type, unloaded_count, install_type, installed_count, *,
@@ -42,6 +70,7 @@ class TrainFormationBrowser:
         self.capacity = None
         self.frame = {}
         self.left_station = False
+        self.reading_garage = False
 
     def fail(self, message):
         raise StopTaskException(message, success=False, details={
@@ -49,7 +78,8 @@ class TrainFormationBrowser:
         })
 
     def observe(self, contents):
-        self.frame = self.reader.observe(read_cars=contents, view_only=True)
+        self.frame = self.reader.observe(read_cars=contents and not self.reading_garage, view_only=True,
+                                         read_garage=self.reading_garage)
 
     def wait(self, message, key, *, contents=False):
         """Accept the same positive observation on two successive captures."""
@@ -123,8 +153,9 @@ class TrainFormationBrowser:
         if check_length and self.frame["train_length"] != self.length:
             self.fail(f"编组浏览期间的列车节数不一致，先后读到 {self.length} 和 {self.frame['train_length']} 节。")
 
-    def pan(self, y, delta, *, duration=.25, hold=.04):
+    def pan(self, y, delta, *, duration=.25, hold=.30):
         # A moving gesture in the scroll area avoids holding a carriage to reorder it.
+        # Pause at the endpoint before releasing to stop the carousel's inertia.
         self.scope.checkpoint()
         self.app.drag(640 - delta // 2, y, 640 + delta // 2, y,
                       duration=duration, hold_before_release_sec=hold)
@@ -184,6 +215,69 @@ class TrainFormationBrowser:
         self.length = self.frame["train_length"]
         self.capacity = self.frame.get("train_capacity")
         return self.read_formation(VIEW, check_length=True, first_view_ready=True)
+
+    def show_all_cards(self, page):
+        if not self.frame["all_selected"]:
+            self.click_button(page, "garage_all")
+            self.wait("无法切到全部车厢。", lambda f: True if f["page"] == page and f["all_selected"] else None)
+
+    def _garage_view(self, expected_size=None):
+        def inventory(f):
+            size = f["garage_used"], f["garage_capacity"]
+            cards = tuple((c["point"][0], c["name"] if c["name"] in CARRIAGE_NAMES else None) for c in f["garage"])
+            if (f["page"] == VIEW and f["all_selected"] and None not in size
+                    and len(cards) <= size[0] and (cards or size[0] == 0)
+                    and (expected_size is None or size == expected_size)):
+                return size, cards
+            return None
+
+        self.wait("无法稳定读取全部车厢列表或车库容量。", inventory, contents=True)
+        return inventory(self.frame)
+
+    def read_garage(self):
+        self.reading_garage = True
+        try:
+            self.observe(True)
+            self.show_all_cards(VIEW)
+            size, cards = self._garage_view()
+            used, capacity = size
+            slots = {}
+            start = 0
+
+            def record():
+                for index, (_, name) in enumerate(cards, start):
+                    previous = slots.setdefault(index, name)
+                    if previous and name and previous != name:
+                        self.fail("相邻车库视口对同一位置的车型识别有冲突。")
+                    if name:
+                        slots[index] = name
+                if len(slots) > used:
+                    self.fail("读到的车库位置数超过界面显示的车厢数量。")
+                return len(slots) == used and all(slots.values())
+
+            if record():
+                return list(slots.values()), used, capacity
+            for direction in (-1, 1):
+                stationary = 0
+                for _ in range(used * 5 + 4):
+                    self.pan(601, direction * _GARAGE_DRAG, duration=.36, hold=.18)
+                    self.scope.sleep(.25)
+                    _, visible = self._garage_view(size)
+                    alignment = _garage_alignment(cards, visible, direction)
+                    if alignment is None:
+                        self.fail("无法确认相邻车库视口的重叠位置。")
+                    offset, shift = alignment
+                    start += offset
+                    cards = visible
+                    if record():
+                        return list(slots.values()), used, capacity
+                    stationary = stationary + 1 if abs(shift) <= 2 else 0
+                    if stationary == 2:
+                        break
+            recognized = sum(name is not None for name in slots.values())
+            self.fail(f"车库显示 {used} 节，仅确认了 {recognized} 节的车型。")
+        finally:
+            self.reading_garage = False
 
 
 class _CarriageChange(TrainFormationBrowser):
@@ -273,11 +367,6 @@ class _CarriageChange(TrainFormationBrowser):
             return (f["garage_used"], f["garage_capacity"], f["all_selected"],
                     [(c["name"], c["point"]) for c in f["garage"]])
         self.wait("未确认车库数量或车厢装卸结果。", inventory, contents=True)
-
-    def show_all_cards(self, page):
-        if not self.frame["all_selected"]:
-            self.click_button(page, "garage_all")
-            self.wait("无法切到全部车厢。", lambda f: True if f["page"] == page and f["all_selected"] else None)
 
     def find_card(self, page, used, expected_cards):
         self.show_all_cards(page)

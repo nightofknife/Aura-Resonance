@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Any
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS, cape_island_phase,
+    validate_fixed_end_city,
 )
 
 from ..services.resonance_pc_freight_parameters import (
@@ -76,6 +77,9 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
     if mode == "fixed":
         result["fixed_route_city_ids"] = _city_ids(
             "fixed_route_city_ids", result.get("fixed_route_city_ids"), minimum=2, ordered=True,
+        )
+        result["fixed_end_city_id"] = validate_fixed_end_city(
+            result.get("fixed_end_city_id"), result["fixed_route_city_ids"],
         )
         if type(result.get("reposition_to_route", False)) is not bool:
             raise ValueError("reposition_to_route must be a boolean")

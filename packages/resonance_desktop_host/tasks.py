@@ -15,7 +15,7 @@ from packages.resonance_desktop.config_repository import (
     normalize_target_executable_path,
 )
 from packages.resonance_desktop.run_failure import present_run_failure
-from packages.resonance_shared.freight_parameters import validate_freight_recovery_thresholds
+from packages.resonance_shared.freight_parameters import validate_fixed_end_city, validate_freight_recovery_thresholds
 from packages.resonance_shared.freight_startup import startup_profile_sections
 
 from .settings import (
@@ -102,6 +102,7 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
             raise ValueError("固定线路至少需要两个城市。")
         if any(a == b for a, b in zip(cities, cities[1:])):
             raise ValueError("固定线路不能连续选择相同城市。")
+        validate_fixed_end_city(values.get("fixed_end_city_id"), cities)
         values["auto_passenger"] = False
     else:
         cities = values["available_city_ids"]

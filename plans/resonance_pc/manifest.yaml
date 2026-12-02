@@ -1351,6 +1351,10 @@ exports:
       type: Any
       required: false
       default: false
+    - name: fixed_end_city_id
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.auto_cycle_trade_flow
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_auto_cycle_trade_flow
@@ -1614,6 +1618,10 @@ exports:
       required: false
       default: null
     - name: startup_refresh
+      type: Any
+      required: false
+      default: null
+    - name: fixed_end_city_id
       type: Any
       required: false
       default: null
@@ -3770,6 +3778,10 @@ exports:
       type: Any
       required: false
       default: true
+    - name: fixed_end_city_id
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.trade_route_execution_init
     module: plans.resonance_pc.src.actions.trade_planner_pc_actions
     function: resonance_pc_trade_route_execution_init
@@ -3881,7 +3893,7 @@ exports:
     public: true
     read_only: false
     timeout: null
-    description: 从站场主界面进入编组浏览页，统计全列已挂载车型并确认回站。
+    description: 从站场主界面进入编组浏览页，按车型盘点列车和车库并确认回站。
     parameters: []
   - name: resonance_pc.replace_train_carriage
     module: plans.resonance_pc.src.actions.train_formation_pc_actions
@@ -4352,7 +4364,7 @@ exports:
   - id: read_train_carriage_counts_pc/read_train_carriage_counts_pc
     title: 盘点列车车厢
     source: tasks/read_train_carriage_counts_pc.yaml
-    description: 从站场主界面进入编组浏览页，按车型统计已挂载的全列车厢（含车长室），确认回站后返回总节数和各车型数量。
+    description: 从站场主界面进入编组浏览页，按车型盘点列车和车库，确认回站后返回两边的车型数量和容量。
     role: user_tool
     domain: 商贸运输
   - id: read_visible_prison_products_pc/read_visible_prison_products_pc
@@ -4416,7 +4428,7 @@ exports:
   - id: trade_start_preflight_pc/trade_start_preflight_pc
     title: 跑商起始界面检查
     source: tasks/trade_start_preflight_pc.yaml
-    description: 检查客户区尺寸和站场主界面，按设置盘点已挂车厢并确认回站。
+    description: 检查客户区尺寸和站场主界面，盘点列车和车库并确认回站。
     role: internal
     domain: 商贸运输
   - id: use_trailer_service_pc/use_trailer_service_pc
@@ -4434,4 +4446,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-02T17:02:32Z'
+  generated_at: '2026-12-02T18:01:20Z'
