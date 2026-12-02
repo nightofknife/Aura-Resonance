@@ -9,7 +9,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Aura.Wpf;
 
-internal static class Program
+internal static partial class Program
 {
     private static void Require(bool condition, string message)
     {
@@ -118,6 +118,7 @@ internal static class Program
                         Require(!string.IsNullOrEmpty(used) && nodes.Values.Any(n => n.State == "completed" &&
                             (n.Label + n.Detail).Contains(used)), "missing confirmed flyer usage");
                         recruited = true;
+                        if (!fail) CheckRecruitmentLayout(window, page, view, snapshot.ActiveNodeId);
                         CheckBrowsing(view, snapshot.Nodes, snapshot.ActiveNodeId);
                         break;
                     case "travel" when opKey == "travel.road_visible":
@@ -135,6 +136,7 @@ internal static class Program
                             (target.Label + target.Detail).Contains(number.ToString()), $"missing displayed cup {number}");
                         drinkId ??= target!.Id;
                         Require(drinkId == target!.Id, "each cup created a separate camera target");
+                        if (!fail && number == 1) CheckWaterLayout(window, page, view, snapshot.ActiveNodeId);
                         var pose = CheckCupFraming(view, snapshot);
                         firstCupPose ??= pose;
                         Require((pose - firstCupPose.Value).Length < 2, "the camera moved between cups at the same node");
@@ -161,7 +163,9 @@ internal static class Program
     private static void Main(string[] args)
     {
         if (args.Length != 2) throw new ArgumentException("Expected success.jsonl and failure.jsonl from the desktop progress test");
-        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+#pragma warning disable WPF0001
+        var app = new Application { ThemeMode = ThemeMode.Light, ShutdownMode = ShutdownMode.OnExplicitShutdown };
+#pragma warning restore WPF0001
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
             { Source = new Uri("/Aura.Wpf;component/Theme.xaml", UriKind.Relative) });
         AppearanceTypography.Apply(14);
