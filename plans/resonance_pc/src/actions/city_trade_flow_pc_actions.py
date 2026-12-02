@@ -3980,6 +3980,7 @@ async def resonance_pc_auto_cycle_trade_flow(
             data={"message": f"已占座位 {passenger_startup['occupied_seats']}/{passenger_startup['seat_capacity']}"},
         )
 
+    stock = None
     occupied = passenger_startup is not None and passenger_startup["occupied_seats"] > 0
     if carriage_snapshot is None and ((carriage_pool and not occupied) or "carriages" in selected_startup):
         if context is None or engine is None:
@@ -3996,7 +3997,6 @@ async def resonance_pc_auto_cycle_trade_flow(
             await reporter.emit("carriages", "completed", data={
                 "message": f"已挂 {carriage_snapshot['total_carriages']} 节，车库 {carriage_snapshot['garage_used']}/{carriage_snapshot['garage_capacity']} 节",
             })
-    stock = None
 
     # The only market refresh for this task happens after current-city recognition
     # and before the exact full-route plan is built.
