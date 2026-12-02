@@ -189,3 +189,16 @@ The cache defaults to `%LOCALAPPDATA%/AuraResonance/input_bridge`.
 `lifecycle_error`. Future incompatible bootstrap changes require a game restart.
 
 Current live qualification and limitations are in `../docs/input-bridge-native-results.md`.
+
+
+### Internal combat bridge
+
+The Plan's private combat actions can read the battle phase, energy, active hand,
+captain, teams and optional piles, and submit supported native actions. A
+submission is checked against subsequent game state or the native action log
+before the scheme runner advances. A changed battle or active game autoplay
+stops the runner.
+
+This is internal Plan code. It has no task YAML or public action exports. The
+shared buff budget can truncate detail. Check each unit's `buffs_complete`
+when comparing its list with `buff_count`.

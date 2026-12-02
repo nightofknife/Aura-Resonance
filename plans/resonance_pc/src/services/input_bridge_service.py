@@ -512,6 +512,37 @@ class ResonancePcInputBridgeService:
                 "viewport_generation": self._viewport["generation"],
             }
 
+    def read_combat_snapshot(self, include_piles: bool = False, *, strategy: bool = False,
+                             rule_card_ids: tuple[int, ...] = ()) -> dict:
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", "请启用桥接输入器后读取原生战斗状态。")
+        with target_operation_guard(self.target_runtime), activity("data", "bridge.combat_snapshot", log_lifecycle=False), self._lock:
+            self._ready()
+            if not self._capabilities.get("combat_snapshot"):
+                raise TargetRuntimeError("combat_snapshot_unsupported", "当前桥接宿主未提供原生战斗快照。")
+            args = {"include_piles": include_piles}
+            if strategy:
+                if not self._capabilities.get("combat_strategy"):
+                    raise TargetRuntimeError("combat_strategy_unsupported", "请更新桥接宿主后运行原生自律方案。")
+                args.update(strategy=True, rule_card_ids=list(rule_card_ids))
+            result = self._client.request("combat_snapshot", args, timeout=3.0)["result"]
+        snapshot = result.get("combat")
+        if (not isinstance(snapshot, dict) or snapshot.get("schema") != "resonance_pc.combat_snapshot.v1"
+                or snapshot.get("status") not in {"ready", "waiting"}):
+            raise TargetRuntimeError("combat_snapshot_invalid", "桥接器返回了无效的战斗快照。")
+        return snapshot
+
+    def execute_combat_action(self, command: str, **parameters) -> dict:
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", "请启用桥接输入器后执行原生战斗操作。")
+        reply = self._execute("combat_action", {"command": command, **parameters},
+                              capability="combat_actions", timeout=3.0, complete=True)
+        result = reply.get("result", {}).get("combat_action")
+        if (not isinstance(result, dict) or result.get("schema") != "resonance_pc.combat_action.v1"
+                or result.get("status") not in {"submitted", "blocked"}):
+            raise TargetRuntimeError("input_result_unknown", "桥接器返回了无效的原生战斗操作结果。")
+        return result
+
     def read_deep_dive_board(self) -> dict:
         return self._read_deep_dive("board")
 
