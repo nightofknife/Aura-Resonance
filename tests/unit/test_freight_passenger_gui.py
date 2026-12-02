@@ -2,39 +2,17 @@
 from __future__ import annotations
 
 import json
-import os
 from copy import deepcopy
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QDialog, QFormLayout
+from packages.resonance_desktop.portable_settings import PortableSettings
 
-from packages.resonance_gui.config_repository import (
+from packages.resonance_desktop.config_repository import (
     TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY, ResonanceConfigRepository,
 )
-from packages.resonance_gui.logic import (
-    PC_GAME_NAME, TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA, normalize_trade_task_inputs,
-    reduce_trade_progress, reduce_workflow_freight_progress,
-    freight_passenger_summary_text, trade_result_summary,
-    extract_freight_passenger_cleanup_evidence,
-)
-from packages.resonance_gui.trade_catalog import load_passenger_recruitment_city_options
-from packages.resonance_gui.widgets.freight_city_dialog import FreightCityDialog
-from packages.resonance_gui.widgets.trade_page import TradePage
+from packages.resonance_desktop.logic import PC_GAME_NAME, TRADE_PROGRESS_EVENT, TRADE_PROGRESS_SCHEMA, reduce_trade_progress, reduce_workflow_freight_progress, freight_passenger_summary_text, extract_freight_passenger_cleanup_evidence
 from tests.unit.test_workflow_recovery_refresh import window
-
-
-@pytest.fixture
-def page(tmp_path):
-    app = QApplication.instance() or QApplication([])
-    repository = ResonanceConfigRepository(QSettings(str(tmp_path / "attached.ini"), QSettings.IniFormat))
-    widget = TradePage(repository)
-    yield widget
-    widget.close()
-    widget.deleteLater()
-    app.processEvents()
 
 
 def event(sequence, stage, state="completed", **kwargs):
@@ -44,72 +22,11 @@ def event(sequence, stage, state="completed", **kwargs):
     }}
 
 
-def test_passenger_inputs_and_draft_round_trip(page):
-    panel = page.passenger_panel
-    assert not page.auto_passenger.isChecked()
-    assert page.collect_task_inputs()["auto_passenger"] is False
-    page.auto_passenger.setChecked(True)
-    assert not page._form_error()
-    assert panel.collect_options() == {
-        "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
-        "recruitment_city_ids": None,
-    }
-    form = panel.fields.layout()
-    assert [form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text()
-            for row in range(form.rowCount())] == [
-        "揽客站点", "本次传单用量上限", "单次客运收益下限", "硬座等级", "家具收益加成",
-    ]
-
-    panel.max_flyers.setValue(91)
-    panel.min_trip_revenue.setValue(21000)
-    panel.seat_level.setValue(3)
-    panel.furniture_bonus_bps.setValue(5.25)
-    expected = {
-        "max_flyers": 91, "min_trip_revenue": 21000, "seat_level": 3, "furniture_bonus_bps": 525,
-        "recruitment_city_ids": None,
-    }
-    assert page.collect_task_inputs()["passenger_options"] == expected
-    page.save_ui_state()
-    draft = page._settings.load_trade_inputs()
-    assert draft["auto_passenger"] is True
-    assert draft["passenger_options"] == expected
-    panel.seat_level.setValue(1)
-    panel.furniture_bonus_bps.setValue(0)
-    page.set_inputs(draft)
-    assert panel.seat_level.value() == 3
-    assert panel.furniture_bonus_bps.value() == pytest.approx(5.25)
-    assert page.collect_task_inputs()["passenger_options"] == expected
-
-
-def test_fixed_mode_disables_attached_without_erasing_free_draft(page):
-    page.passenger_panel.set_options(True, {
-        "max_flyers": 128, "seat_level": 4, "recruitment_city_ids": ["11"],
-    })
-    page.mode_buttons["fixed"].setChecked(True)
-    page.add_route_city("1")
-    page.add_route_city("2")
-    assert not page.auto_passenger.isEnabled()
-    assert page.collect_task_inputs()["auto_passenger"] is False
-    assert page.collect_ui_state()["auto_passenger"] is True
-    page.save_ui_state()
-    page.set_inputs(page._settings.load_trade_inputs())
-    assert page.auto_passenger.isChecked()
-    page.mode_buttons["free"].setChecked(True)
-    assert page.auto_passenger.isEnabled()
-    assert page.collect_task_inputs()["auto_passenger"] is True
-    assert page.passenger_panel.max_flyers.value() == 128
-    assert page.passenger_panel.seat_level.value() == 4
-    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == ["11"]
-    with pytest.raises(ValueError, match="固定线路"):
-        normalize_trade_task_inputs({"trade_mode": "fixed", "auto_passenger": True,
-                                    "passenger_options": {"max_flyers": 128}})
-
-
 @pytest.mark.parametrize("old_limit, city_ids, new_limit", [
     (0, None, None), (91, ["11"], 91), (91, [], 91),
 ])
 def test_legacy_settings_migrate_limits_and_keep_manual_inputs(tmp_path, old_limit, city_ids, new_limit):
-    store = QSettings(str(tmp_path / "legacy.ini"), QSettings.IniFormat)
+    store = PortableSettings(str(tmp_path / "legacy.ini"))
     settings = ResonanceConfigRepository(store)
     legacy = {
         "auto_passenger": True,
@@ -137,101 +54,6 @@ def test_legacy_settings_migrate_limits_and_keep_manual_inputs(tmp_path, old_lim
     settings.save_trade_preview_inputs(settings.load_trade_preview_inputs())
     for key in (TRADE_INPUTS_KEY, TRADE_PREVIEW_INPUTS_KEY):
         assert json.loads(store.value(key))["passenger_options"] == expected
-
-
-def test_legacy_auto_flyer_limit_restores_and_round_trips_separately_from_manual_zero(page):
-    settings = page._settings
-    settings.set_value(TRADE_INPUTS_KEY, json.dumps({
-        "auto_passenger": True, "passenger_options": {"flyer_target": 0},
-    }))
-    page.set_inputs(settings.load_trade_inputs())
-    spin = page.passenger_panel.max_flyers
-    assert spin.text() == "按客运等级自动计算"
-    assert page.collect_task_inputs()["passenger_options"]["max_flyers"] is None
-    page.save_ui_state()
-    assert json.loads(settings.value(TRADE_INPUTS_KEY))["passenger_options"]["max_flyers"] is None
-
-    spin.setValue(0)
-    assert spin.text() == "0 张"
-    assert page.collect_task_inputs()["passenger_options"]["max_flyers"] == 0
-    page.save_ui_state()
-    page.set_inputs(settings.load_trade_inputs())
-    assert spin.value() == 0
-    assert page.collect_task_inputs()["passenger_options"]["max_flyers"] == 0
-
-
-def test_recruitment_city_dialog_persists_edits_without_changing_freight_cities(page, monkeypatch):
-    panel = page.passenger_panel
-    page.auto_passenger.setChecked(True)
-    freight_cities = page.selected_city_ids()
-
-    def choose_cape_city(dialog):
-        assert dialog.selected_city_ids() == dialog.city_buttons.keys()
-        assert "17" not in dialog.city_buttons
-        assert "7" in dialog.city_buttons
-        dialog._set_all(False)
-        dialog.city_buttons["11"].setChecked(True)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(FreightCityDialog, "exec", choose_cape_city)
-    panel.recruitment_cities_button.click()
-    page.save_ui_state()
-    page.set_inputs(page._settings.load_trade_inputs())
-    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == ["11"]
-
-    def clear_selection(dialog):
-        assert dialog.selected_city_ids() == {"11"}
-        dialog._set_all(False)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(FreightCityDialog, "exec", clear_selection)
-    panel.recruitment_cities_button.click()
-    page.save_ui_state()
-    page.set_inputs(page._settings.load_trade_inputs())
-    assert page.collect_task_inputs()["passenger_options"]["recruitment_city_ids"] == []
-    assert page.selected_city_ids() == freight_cities
-
-
-def test_restoring_explicit_all_stations_keeps_the_list(page, monkeypatch):
-    panel = page.passenger_panel
-    saved = [city_id for city_id, _ in load_passenger_recruitment_city_options()]
-    panel.set_options(True, {"recruitment_city_ids": saved})
-
-    def leave_selection_unchanged(dialog):
-        assert dialog.selected_city_ids() == set(saved)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(FreightCityDialog, "exec", leave_selection_unchanged)
-    panel.recruitment_cities_button.click()
-    assert panel.collect_options()["recruitment_city_ids"] == saved
-
-
-def test_preview_keeps_attachment_inputs_independent_of_normal_freight(tmp_path):
-    app = QApplication.instance() or QApplication([])
-    settings = ResonanceConfigRepository(QSettings(str(tmp_path / "preview.ini"), QSettings.IniFormat))
-    assert settings.load_trade_inputs()["auto_passenger"] is False
-    widget = TradePage(settings, preview_mode=True)
-    try:
-        expected = {
-            "max_flyers": 100, "min_trip_revenue": 25000, "seat_level": 3, "furniture_bonus_bps": 125,
-            "recruitment_city_ids": ["11"],
-        }
-        widget.passenger_panel.set_options(True, expected)
-        widget.start_city.setCurrentIndex(widget.start_city.findData("1"))
-        snapshot = widget.collect_task_inputs(preview=True)
-        assert snapshot["auto_passenger"] is True
-        assert snapshot["passenger_options"] == expected
-        assert "auto_trailer" not in snapshot
-        widget.save_ui_state()
-        assert settings.load_trade_preview_inputs()["passenger_options"] == expected
-        assert settings.load_trade_inputs()["auto_passenger"] is False
-        assert settings.load_trade_inputs()["passenger_options"] == {
-            "max_flyers": 0, "min_trip_revenue": 0, "seat_level": 5, "furniture_bonus_bps": 0,
-            "recruitment_city_ids": None,
-        }
-    finally:
-        widget.close()
-        app.processEvents()
 
 
 def test_workflow_keeps_attached_passenger_on_freight_without_budget_reallocation(window, monkeypatch):
@@ -321,48 +143,11 @@ def test_progress_updates_attachment_without_replacing_freight_route_or_revision
     assert next(p for p in state.cities[1].phases if p.key == "passenger_recruit").state == "skipped"
 
 
-def test_summary_keeps_unknown_revenue_and_freight_profit_separate(page):
-    passenger = {"target": 150, "consumed": 100, "remaining_target": 50, "inventory": 0,
-                 "expected_revenue": 500, "ticket_revenue": None, "extra_revenue": 200,
-                 "total_revenue": None, "stop_reason": "route_exhausted"}
-    summary = trade_result_summary({"status": "completed", "expected_profit": 1000, "passenger": passenger,
-                                    "expected_passenger_revenue": 500, "expected_combined_profit": 1500})
-    assert summary["passenger"] == passenger
-    text = freight_passenger_summary_text(passenger)
-    assert "未知" in text and "货运行程已结束" in text
-    page._render_result(summary)
-    assert page.result_values["expected_profit"].text() == "1,000"
-    assert "500" in page.passenger_summary_label.text()
-    assert "预计合计 1,500" in page.passenger_summary_label.text()
-
-    passenger['revenue_reading_enabled'] = False
-    text = freight_passenger_summary_text(passenger)
-    assert '已结算票款' not in text and '额外收入' not in text
-    assert '客运预计收入 500' in text
-
-
 def pending_passenger():
     return {"enabled": True, "target": 150, "flyers_used": 0,
             "remaining_target": 150, "inventory": 200,
             "loaded_destination": {"city_name": "C", "state": "submitted_unknown"},
             "requires_manual_completion": True, "stop_reason": "cancelled"}
-
-
-def test_cancel_and_empty_terminal_preserve_pending_passenger_evidence(page):
-    page._current_cid = "attached"
-    page.apply_progress(event(1, "passenger_recruit", "cancelled", data={"passenger": pending_passenger()}))
-    page.cancel_requested({})
-    assert "可能已载客" in page.stage_detail.text() and "C" in page.stage_detail.text()
-    page.finish_run({"cid": "attached", "status": "cancelled"})
-    assert page._current_plan["passenger"]["loaded_destination"]["state"] == "submitted_unknown"
-    assert "需要人工" in page.passenger_summary_label.text()
-    assert "勿重复揽客" in page.stage_detail.text()
-    # An explicit fresh receipt that confirmed settlement replaces old uncertainty.
-    settled = {"enabled": True, "loaded_destination": None, "requires_manual_completion": False,
-               "flyers_used": 70, "stop_reason": "target_met"}
-    page.finish_run({"cid": "attached", "status": "cancelled", "passenger": settled})
-    assert page._current_plan["passenger"] == settled
-    assert "可能已载客" not in page.passenger_summary_label.text()
 
 
 def test_terminal_framework_evidence_is_read_only_and_run_bound():

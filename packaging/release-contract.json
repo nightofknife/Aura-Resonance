@@ -18,26 +18,15 @@
       "release_directory": "AuraResonance-{label}-win-x64-cpu",
       "execution_provider": "cpu",
       "onnxruntime_distribution": "onnxruntime",
-      "dotnet_sdk": "10.0.x",
-      "required_files": [
-        "runtime/AuraDesktopHost.exe",
-        "runtime/wpf/Aura.Wpf.deps.json",
-        "runtime/wpf/Aura.Wpf.exe",
-        "runtime/wpf/Aura.Wpf.dll",
-        "runtime/wpf/Aura.Wpf.runtimeconfig.json",
-        "runtime/wpf/coreclr.dll",
-        "runtime/wpf/hostfxr.dll",
-        "runtime/wpf/hostpolicy.dll",
-        "runtime/wpf/PresentationFramework.dll",
-        "runtime/wpf/wpfgfx_cor3.dll"
-      ]
+      "dotnet_sdk": "10.0.x"
     },
     "gpu": {
       "requirements_input": "requirements/release-gpu.txt",
       "requirements_lock": "requirements/release-gpu.lock.txt",
       "release_directory": "AuraResonance-{label}-win-x64-gpu",
       "execution_provider": "auto",
-      "onnxruntime_distribution": "onnxruntime-gpu"
+      "onnxruntime_distribution": "onnxruntime-gpu",
+      "dotnet_sdk": "10.0.x"
     },
     "overlay": {
       "requirements_input": "requirements/release-nvidia-overlay.txt",
@@ -73,7 +62,17 @@
       "更新.exe",
       "runtime/aura.exe",
       "runtime/AuraResonanceRuntime.exe",
-      "runtime/_internal/PySide6",
+      "runtime/AuraDesktopHost.exe",
+      "runtime/wpf/Aura.Wpf.deps.json",
+      "runtime/wpf/Aura.Wpf.exe",
+      "runtime/wpf/Aura.Wpf.dll",
+      "runtime/wpf/Aura.Wpf.runtimeconfig.json",
+      "runtime/wpf/coreclr.dll",
+      "runtime/wpf/hostfxr.dll",
+      "runtime/wpf/hostpolicy.dll",
+      "runtime/wpf/PresentationFramework.dll",
+      "runtime/wpf/wpfgfx_cor3.dll",
+      "runtime/AuraActionWorker.exe",
       "runtime/_internal/packaging/assets/aura_resonance_chibi_icon-optimized.ico",
       "models/ocr/ppocrv6_small/ocr.meta.json",
       "models/ocr/ppocrv6_small/det.onnx",
@@ -98,6 +97,8 @@
       "BUILD-INFO.json"
     ],
     "forbidden_paths": [
+      "runtime/_internal/PySide6",
+      "runtime/_internal/shiboken6",
       "runtime/_internal/paddle",
       "runtime/_internal/paddleocr",
       "runtime/_internal/paddlex",
@@ -133,6 +134,7 @@
       "config.yaml",
       "runtime/aura.exe",
       "runtime/AuraResonanceRuntime.exe",
+      "runtime/AuraActionWorker.exe",
       "runtime/AuraDesktopHost.exe",
       "runtime/wpf/**",
       "runtime/_internal/base_library.zip",

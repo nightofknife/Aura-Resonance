@@ -45,7 +45,7 @@ jobs:
           cache-dependency-path: requirements/release-*.lock.txt
 
       - name: Set up .NET SDK for WPF
-        if: inputs.profile == 'cpu' || inputs.profile == 'all'
+        if: inputs.profile != 'overlay'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ steps.policy.outputs.dotnet_sdk }}
@@ -78,8 +78,8 @@ jobs:
           name: release-full-${{ inputs.profile }}
           path: |
             .runtime/artifacts/*.zip
-            ${{ (inputs.profile == 'cpu' || inputs.profile == 'all') && '.runtime/artifacts/*.files.json.gz' || '' }}
-            ${{ (inputs.profile == 'cpu' || inputs.profile == 'all') && '.runtime/artifacts/SHA256SUMS.txt' || '' }}
+            ${{ (inputs.profile != 'overlay') && '.runtime/artifacts/*.files.json.gz' || '' }}
+            ${{ (inputs.profile != 'overlay') && '.runtime/artifacts/SHA256SUMS.txt' || '' }}
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 14

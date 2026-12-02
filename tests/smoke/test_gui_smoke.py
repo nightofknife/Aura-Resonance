@@ -1,86 +1,71 @@
-"""Minimal source-tree checks for the GUI entry point and self-check."""
+"""Exercise the source CLI and both portable WPF launch paths without starting a game."""
 
-from __future__ import annotations
-
-import os
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import sys
-from unittest.mock import patch
+import time
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from click.testing import CliRunner
+import pytest
 
-from packages.resonance_gui import __main__ as gui_entrypoint
-from packages.resonance_gui.app import self_check_resonance_gui
-
-
-class _FakeRunner:
-    def __init__(self) -> None:
-        self.closed = False
-
-    def list_games(self, *, include_shared: bool):
-        assert include_shared
-        return [
-            {"game_name": "aura_base"},
-            {"game_name": "aura_benchmark"},
-            {"game_name": "resonance"},
-            {"game_name": "resonance_pc"},
-        ]
-
-    def close(self) -> None:
-        self.closed = True
+import cli
 
 
-def test_gui_entrypoint_dispatches_frozen_process_support_before_launch() -> None:
-    calls: list[str] = []
-    with (
-        patch.object(
-            gui_entrypoint.multiprocessing,
-            "freeze_support",
-            side_effect=lambda: calls.append("freeze_support"),
-        ),
-        patch(
-            "packages.resonance_gui.app.launch_resonance_gui",
-            side_effect=lambda: calls.append("launch_gui") or 0,
-        ),
-        patch.object(sys, "argv", ["AuraResonanceRuntime.exe"]),
-    ):
-        assert gui_entrypoint.main() == 0
-
-    assert calls == ["freeze_support", "launch_gui"]
+ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_gui_entrypoint_dispatches_self_check() -> None:
-    calls: list[str] = []
-    with (
-        patch.object(
-            gui_entrypoint.multiprocessing,
-            "freeze_support",
-            side_effect=lambda: calls.append("freeze_support"),
-        ),
-        patch(
-            "packages.resonance_gui.app.self_check_resonance_gui",
-            side_effect=lambda: calls.append("self_check") or 0,
-        ),
-        patch.object(sys, "argv", ["AuraResonanceRuntime.exe", "--self-check"]),
-    ):
-        assert gui_entrypoint.main() == 0
-
-    assert calls == ["freeze_support", "self_check"]
+@pytest.mark.skipif(sys.platform != "win32", reason="WPF is a Windows frontend")
+def test_source_cli_uses_the_current_python_for_wpf(monkeypatch):
+    calls = []
+    monkeypatch.setattr(shutil, "which", lambda name: "pwsh.exe")
+    monkeypatch.setattr(subprocess, "run", lambda args, cwd: calls.append((args, cwd)) or subprocess.CompletedProcess(args, 0))
+    result = CliRunner().invoke(cli.gui_resonance_command)
+    assert result.exit_code == 0, result.output
+    assert calls == [(["pwsh.exe", "-NoProfile", "-File", str(ROOT / "scripts/run_wpf.ps1"),
+                       "-Python", sys.executable], ROOT)]
 
 
-def test_gui_self_check_builds_window_and_discovers_plans() -> None:
-    # A full-suite QApplication can retain widgets from earlier GUI unit tests.
-    # Reconfiguring its global font/style is not representative of startup and
-    # can keep old layout events alive. Exercise a fresh process and real IPC.
-    source_root = Path(__file__).resolve().parents[2]
-    env = dict(os.environ, AURA_BASE_PATH=str(source_root), PYTHONPATH=str(source_root), QT_QPA_PLATFORM="offscreen")
-    code = (
-        f"import sys;sys.path.insert(0,{str(source_root)!r});"
-        "from packages.resonance_gui.app import self_check_resonance_gui;"
-        "raise SystemExit(self_check_resonance_gui())"
-    )
-    # Native Qt/IPC diagnostics can use a different Windows encoding.
-    result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", code], env=env,
-                            capture_output=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
+@pytest.mark.skipif(sys.platform != "win32", reason="Portable launchers use the Windows .NET Framework")
+def test_packaged_launchers_forward_and_propagate_self_check_exit(tmp_path):
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    install = tmp_path / "安装路径 with spaces"
+    wpf = install / "runtime/wpf/Aura.Wpf.exe"
+    wpf.parent.mkdir(parents=True)
+    launcher = install / "AuraResonanceGui.exe"
+    historical = install / "runtime/AuraResonanceRuntime.exe"
+    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), TMPDIR=str(tmp_path))
+    def compile_exe(source, target, *args):
+        subprocess.run([str(compiler), "/nologo", "/target:winexe", "/out:" + str(target),
+                        *args, str(source)], env=env, check=True, timeout=30)
+
+    compile_exe(ROOT / "packaging/launcher/Launcher.cs", launcher, "/reference:System.Windows.Forms.dll")
+    shutil.copyfile(launcher, historical)
+    fake = tmp_path / "WpfProbe.cs"
+    fake.write_text('''
+using System;
+using System.IO;
+class WpfProbe {
+    static int Main(string[] args) {
+        File.WriteAllLines(Environment.GetEnvironmentVariable("WPF_TEST_RECORD"),
+            new[] { Environment.CurrentDirectory, Environment.GetEnvironmentVariable("AURA_WPF_ROOT"), String.Join("|", args) });
+        return 23;
+    }
+}
+''', encoding="utf-8")
+    compile_exe(fake, wpf)
+    for index, (entry, options, expected, code) in enumerate([
+        (launcher, [], [], 0),
+        (launcher, ["--runtime-self-check"], ["--self-check"], 23),
+        (historical, ["--self-check", '带 "引号" 的路径' + chr(92)], ["--self-check", '带 "引号" 的路径' + chr(92)], 23),
+    ]):
+        record = tmp_path / f"invocation-{index}.txt"
+        env["WPF_TEST_RECORD"] = str(record)
+        result = subprocess.run([str(entry), *options], cwd=tmp_path, env=env, timeout=30)
+        assert result.returncode == code
+        deadline = time.monotonic() + 5
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert record.read_text(encoding="utf-8-sig").splitlines() == [str(install), str(install), "|".join(expected)]
+

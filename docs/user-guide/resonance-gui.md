@@ -72,7 +72,7 @@ step before freight execution. The workflow reports completion after final
 sales and any enabled bento cleanup have finished. Expected route values and
 confirmed execution resources are displayed separately.
 
-Freight, attached-passenger, battle and workflow inputs use typed Qt controls. Nested
+Freight, attached-passenger, battle and workflow inputs use typed WPF controls. Nested
 JSON editing remains available only in the lower-level workbench where it is
 useful for arbitrary task inputs.
 

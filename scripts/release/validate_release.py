@@ -123,6 +123,8 @@ def validate_full_release(release_root: Path, *, profile: str, label: str, contr
 
     for path in iter_files(release_root):
         lowered_parts = tuple(part.lower() for part in path.relative_to(release_root).parts)
+        if path.name.lower().startswith(("qt5", "qt6", "pyside", "shiboken")) and path.suffix.lower() in {".dll", ".pyd"}:
+            raise ValueError(f"Release contains a Qt binary: {path}")
         if "__pycache__" in lowered_parts or path.suffix.lower() in {".pyc", ".pyo"}:
             raise ValueError(f"Release contains Python cache data: {path}")
         if path.name.lower() == ".env" or path.name.lower().startswith(".env."):
@@ -148,6 +150,8 @@ def validate_full_release(release_root: Path, *, profile: str, label: str, contr
     info = _read_build_info(release_root / "BUILD-INFO.json")
     if info.get("profile") != profile or info.get("release_label") != label:
         raise ValueError("BUILD-INFO.json does not match the selected profile and release label.")
+    if info.get("desktop_layout") != "wpf":
+        raise ValueError("BUILD-INFO.json must declare the WPF desktop layout.")
     if not info.get("contract_sha256"):
         raise ValueError("BUILD-INFO.json is missing the release contract fingerprint.")
     if info.get("execution_provider") != expected_provider:
@@ -224,7 +228,6 @@ def run_runtime_smoke(release_root: Path) -> None:
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temporary)
     env["AURA_LOG_ROOT"] = str(smoke_root / "logs")
     env["PYTHONNOUSERSITE"] = "1"
-    env["QT_QPA_PLATFORM"] = "offscreen"
     powershell = _resolve_powershell_executable()
     run_script = str(release_root / "run.ps1")
     games = _run_checked([powershell, "-NoProfile", "-File", run_script, "games", "--all"], cwd=repo_root, env=env)

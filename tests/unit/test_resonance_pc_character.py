@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,18 +13,9 @@ import numpy as np
 import pytest
 import yaml
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QPushButton
 
 from packages.aura_core.utils.exceptions import StopTaskException
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
-from packages.resonance_gui.config_repository import (
-    PLAYER_DATA_STAGE_ORDER,
-    ResonanceConfigRepository,
-)
-from packages.resonance_gui.widgets.player_data_panel import PlayerDataPanel
 from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions import character_pc_actions as characters
 from plans.resonance_pc.src.actions import player_data_pc_actions as player_data
@@ -391,47 +381,6 @@ def test_character_failure_does_not_reach_cache_persistence(tmp_path: Path) -> N
                 persistent_data=persistent_data,
             )
     assert persistent_data.inspect("user-info.json")["exists"] is False
-
-
-def test_gui_migrates_old_inputs_once_and_renders_character_snapshot(tmp_path) -> None:
-    app = QApplication.instance() or QApplication([])
-    settings = QSettings(str(tmp_path / "player-data.ini"), QSettings.Format.IniFormat)
-    settings.setValue(
-        "player_data/inputs_json",
-        json.dumps({"stages": ["location"], "inventory_categories": ["items"]}),
-    )
-    repository = ResonanceConfigRepository(settings=settings)
-
-    migrated = repository.load_player_data_inputs()
-    assert migrated["stages"] == ["location", "characters"]
-    repository.save_player_data_inputs(
-        {"stages": ["profile"], "inventory_categories": ["items"]}
-    )
-    assert repository.load_player_data_inputs()["stages"] == ["profile"]
-    assert PLAYER_DATA_STAGE_ORDER == ("location", "profile", "inventory", "characters", "prison_products")
-
-    panel = PlayerDataPanel(repository)
-    panel.show()
-    app.processEvents()
-    try:
-        buttons = {button.text(): button for button in panel.findChildren(QPushButton)}
-        buttons["仅角色"].click()
-        assert panel.selected_data_stages() == ["characters"]
-        panel.set_snapshot(
-            {
-                "characters": {
-                    "pages_scanned": 4,
-                    "entries": [{"character_id": "夏娜", "name": "夏娜", "stars": 3}],
-                },
-                "metadata": {"section_updated_at": {"characters": "2026-08-24T00:00:00+00:00"}},
-            }
-        )
-        assert panel.character_table.rowCount() == 1
-        assert panel.character_table.item(0, 0).text() == "夏娜"
-        assert panel.character_table.item(0, 1).text() == "★★★☆☆（3/5）"
-        assert "4 页" in panel.character_summary.text()
-    finally:
-        panel.close()
 
 
 def test_player_data_task_schema_exports_characters_stage() -> None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,14 +8,8 @@ import cv2
 import numpy as np
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QLabel
 
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
-from packages.resonance_gui.config_repository import ResonanceConfigRepository
-from packages.resonance_gui.widgets.player_data_panel import PlayerDataPanel
 from plans.resonance_pc.src.actions import player_data_pc_actions as player_data
 
 
@@ -112,24 +105,3 @@ def test_profile_retirement_preserves_unrelated_keys_and_unselected_data():
     assert old == original
     location_only = player_data._merge_latest(old, {"location": {"current_city": "海角城"}}, section_updated_at={"location": "new"}, updated_at="new")
     assert location_only["profile"] == original["profile"]
-
-
-def test_panel_displays_status_and_location_without_legacy_identity(tmp_path):
-    app = QApplication.instance() or QApplication([])
-    repository = ResonanceConfigRepository(settings=QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
-    panel = PlayerDataPanel(repository)
-    try:
-        panel.set_snapshot({"profile": OLD_IDENTITY, "location": {"current_city": "修格里城"}, "status": STATUS})
-        assert panel.location_label.text() == "当前位置：修格里城"
-        assert panel.profile_value_labels["cargo"].text() == "126 / 748"
-        texts = " ".join(label.text() for label in panel.findChildren(QLabel))
-        for removed in ("UID", "昵称", "等级", "8820206170", "Lv.", "账号："):
-            assert removed not in texts
-        assert panel._stage_checks["profile"].toolTip() == "独立选择货舱、澄明度、疲劳、气泡水次数和便当总数"
-        panel.apply_refresh_result({"status": {"fatigue": {"current": 12, "max": 848}}, "metadata": {"persisted": True, "section_updated_at": {"profile": "2026-09-05T00:00:00+00:00"}}})
-        assert panel.profile_value_labels["fatigue"].text() == "12 / 848"
-        assert panel.profile_value_labels["cargo"].text() == "126 / 748"
-        assert panel.location_label.text() == "当前位置：修格里城"
-        app.processEvents()
-    finally:
-        panel.close()

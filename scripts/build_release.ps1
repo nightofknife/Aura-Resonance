@@ -327,40 +327,23 @@ function Copy-PlanPackages {
 
 function Build-GuiRootLauncher {
     param(
-        [string]$PythonPath,
-        [string]$RepositoryRoot,
         [string]$LauncherSource,
         [string]$IconPath,
-        [string]$DistPath,
-        [string]$WorkPath
+        [string]$DistPath
     )
 
     Assert-PathExists -PathValue $LauncherSource -Label "GUI root launcher source"
     Assert-PathExists -PathValue $IconPath -Label "Aura Resonance application icon"
     New-Item -ItemType Directory -Force -Path $DistPath | Out-Null
-    New-Item -ItemType Directory -Force -Path $WorkPath | Out-Null
 
-    Write-Host "Building AuraResonanceGui root launcher ..."
-    & $PythonPath -m PyInstaller `
-        --noconfirm `
-        --clean `
-        --onefile `
-        --windowed `
-        --paths $RepositoryRoot `
-        --hidden-import packages.aura_core.observability.logging.coordinator `
-        --hidden-import packages.aura_core.observability.logging.transport `
-        --hidden-import packages.aura_core.observability.logging.stream_capture `
-        --exclude-module PySide6 `
-        --exclude-module shiboken6 `
-        --icon $IconPath `
-        --name AuraResonanceGui `
-        --distpath $DistPath `
-        --workpath $WorkPath `
-        --specpath $WorkPath `
-        $LauncherSource
-
+    # The Windows .NET Framework compiler builds a small WinExe with no private runtime.
+    # Both historical launcher names run the same code and can be replaced after dispatch.
+    $compiler = Join-Path $env:WINDIR "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    Assert-PathExists -PathValue $compiler -Label "Windows .NET Framework C# compiler"
+    $destination = Join-Path $DistPath "AuraResonanceGui.exe"
+    & $compiler /nologo /target:winexe /optimize+ "/out:$destination" "/win32icon:$IconPath" /reference:System.Windows.Forms.dll $LauncherSource
     if ($LASTEXITCODE -ne 0) {
-        throw "AuraResonanceGui root launcher build failed with exit code $LASTEXITCODE."
+        throw "WPF launcher compilation failed with exit code $LASTEXITCODE."
     }
 }
 
@@ -390,7 +373,7 @@ function Build-WpfFrontend {
         }
     }
     if (-not $selectedSdk) {
-        throw 'A .NET 10 SDK is required for the CPU GUI package. Install it on PATH, use .runtime-tools/dotnet-wpf, or pass -Dotnet.'
+        throw 'A .NET 10 SDK is required for the desktop package. Install it on PATH, use .runtime-tools/dotnet-wpf, or pass -Dotnet.'
     }
 
     # Publish into a clean directory so removed runtime files cannot return in an incremental update.
@@ -594,7 +577,6 @@ $RuntimeRootPath = Join-Path $RepoRoot $RuntimeRoot
 $DistPath = Join-Path $RuntimeRootPath "dist"
 $WorkPath = Join-Path $RuntimeRootPath "build\\pyinstaller"
 $LauncherDistPath = Join-Path $RuntimeRootPath "launcher-dist"
-$LauncherWorkPath = Join-Path $RuntimeRootPath "build\\launcher"
 $UpdaterDistPath = Join-Path $RuntimeRootPath "updater-dist"
 $UpdaterWorkPath = Join-Path $RuntimeRootPath "build\\updater"
 $WpfDistPath = Join-Path $RuntimeRootPath "wpf-dist"
@@ -610,7 +592,7 @@ $ReleaseRuntimeDir = Join-Path $ReleaseRoot "runtime"
 $ReleasePlansDir = Join-Path $ReleaseRoot "plans"
 $ReleaseOcrModelsDir = Join-Path $ReleaseRoot $releaseContract.assets.ocr.bundle_directory
 $ReleaseYoloModelsDir = Join-Path $ReleaseRoot "models\\yolo"
-$GuiLauncherSource = Join-Path $RepoRoot "packaging\\launcher\\aura_resonance_launcher.py"
+$GuiLauncherSource = Join-Path $RepoRoot "packaging\\launcher\\Launcher.cs"
 $UpdaterSource = Join-Path $RepoRoot "updater\\aura_updater.py"
 $GuiIconPath = Join-Path $RepoRoot "packaging\\assets\\aura_resonance_chibi_icon-optimized.ico"
 $RunTemplate = Join-Path $RepoRoot "packaging\\templates\\run.ps1"
@@ -644,7 +626,7 @@ Assert-PathExists -PathValue $PayloadPruner -Label "Release payload pruner"
 $env:PYTHONNOUSERSITE = "1"
 $env:AURA_PKG_INCLUDE_NVIDIA = "0"
 $env:AURA_PKG_INCLUDE_GUI = if ($IncludeGui) { "1" } else { "0" }
-$includeWpf = $IncludeGui -and ($OnnxRuntimeProfile -eq 'cpu')
+$includeWpf = $IncludeGui
 
 $isOverlayOnly = $CreateNvidiaOverlay -and $SkipBuild -and $SkipAssemble
 if ((-not $SkipBuild) -or $CreateNvidiaOverlay) {
@@ -656,16 +638,13 @@ if ((-not $SkipBuild) -or $CreateNvidiaOverlay) {
         "torchvision",
         "ultralytics"
     )
-    if ((-not $IncludeGui) -and (-not $isOverlayOnly)) {
+    if (-not $isOverlayOnly) {
         $forbiddenModules += @("PySide6", "shiboken6")
     }
 
     Assert-PythonModulesAbsent -PythonPath $VenvPythonPath -ModuleNames $forbiddenModules
     if (-not $isOverlayOnly) {
         Assert-PythonModulesPresent -PythonPath $VenvPythonPath -ModuleNames @("windows_capture")
-    }
-    if ($IncludeGui -and (-not $SkipBuild)) {
-        Assert-PythonModulesPresent -PythonPath $VenvPythonPath -ModuleNames @("PySide6", "shiboken6")
     }
     if (-not $SkipBuild) {
         Assert-PythonModulesPresent -PythonPath $VenvPythonPath -ModuleNames @("PyInstaller")
@@ -684,9 +663,7 @@ if (-not $SkipBuild) {
     $endpointFile = Join-Path $WorkPath 'aura-update-endpoint.dat'
     $mirrorCaFile = Join-Path $WorkPath 'aura-update-ca.pem'
     $previousUpdateResources = $env:AURA_PKG_UPDATE_MIRROR_RESOURCES
-    $previousDesktopHost = $env:AURA_PKG_INCLUDE_DESKTOP_HOST
     try {
-        $env:AURA_PKG_INCLUDE_DESKTOP_HOST = if ($includeWpf) { '1' } else { '0' }
         Remove-Item Env:AURA_PKG_MARKET_MIRROR_FILE -ErrorAction SilentlyContinue
         $env:AURA_PKG_UPDATE_MIRROR_RESOURCES = if ($IncludeGui) {
             (Write-UpdateMirrorResources -EndpointFile $endpointFile -CaFile $mirrorCaFile) -join [System.IO.Path]::PathSeparator
@@ -712,7 +689,6 @@ if (-not $SkipBuild) {
             throw "PyInstaller build failed with exit code $LASTEXITCODE."
         }
     } finally {
-        $env:AURA_PKG_INCLUDE_DESKTOP_HOST = $previousDesktopHost
         $env:AURA_PKG_UPDATE_MIRROR_RESOURCES = $previousUpdateResources
         Remove-Item Env:AURA_PKG_MARKET_MIRROR_FILE -ErrorAction SilentlyContinue
         foreach ($resource in @($marketMirrorFile, $endpointFile, $mirrorCaFile)) {
@@ -729,15 +705,12 @@ if (-not $SkipBuild) {
     }
 
     if ($IncludeGui) {
-        Assert-PathExists -PathValue $BuiltGuiRuntimeExe -Label "Built Resonance GUI runtime executable"
         Build-GuiRootLauncher `
-            -PythonPath $VenvPythonPath `
-            -RepositoryRoot $RepoRoot `
             -LauncherSource $GuiLauncherSource `
             -IconPath $GuiIconPath `
-            -DistPath $LauncherDistPath `
-            -WorkPath $LauncherWorkPath
+            -DistPath $LauncherDistPath
         Assert-PathExists -PathValue $BuiltGuiLauncherExe -Label "Built AuraResonanceGui root launcher executable"
+        Copy-Item -LiteralPath $BuiltGuiLauncherExe -Destination $BuiltGuiRuntimeExe -Force
         Build-PortableUpdater `
             -PythonPath $VenvPythonPath `
             -RepositoryRoot $RepoRoot `
@@ -782,7 +755,7 @@ if (-not $SkipAssemble) {
         Assert-PathExists -PathValue $BuiltWpfExe -Label 'Built WPF frontend executable'
     }
     if ($IncludeGui) {
-        Assert-PathExists -PathValue $BuiltGuiRuntimeExe -Label "Built Resonance GUI runtime executable"
+        Assert-PathExists -PathValue $BuiltGuiRuntimeExe -Label "WPF compatibility launcher"
         Assert-PathExists -PathValue $BuiltGuiLauncherExe -Label "Built AuraResonanceGui root launcher executable"
         Assert-PathExists -PathValue $BuiltUpdaterExe -Label "Built portable updater executable"
     }

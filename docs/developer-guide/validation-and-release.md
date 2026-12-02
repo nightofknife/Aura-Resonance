@@ -125,4 +125,4 @@ pwsh -NoProfile -File <release>\run.ps1 doctor --ocr --ocr-provider cpu
 & <release>\更新.exe --self-check
 ```
 
-When GUI packaging is enabled, the release root should contain `AuraResonanceGui.exe` and `runtime\AuraResonanceRuntime.exe`.
+The root launcher opens `runtime\wpf\Aura.Wpf.exe`. The historical `runtime\AuraResonanceRuntime.exe` path forwards to the same desktop for older updaters.

@@ -14,7 +14,6 @@ _lock = threading.RLock()
 _installed = False
 _saved = {}
 _native = None
-_qt_handler = None
 _loop = None
 
 
@@ -143,8 +142,8 @@ def install_asyncio_capture(loop=None):
     _loop = loop
 
 
-def install_capture(*, python_streams=True, native_stderr=False, qt=False, capture_stdout=True):
-    global _installed, _qt_handler, _native
+def install_capture(*, python_streams=True, native_stderr=False, capture_stdout=True):
+    global _installed, _native
     with _lock:
         if not _installed:
             # Existing console handlers would echo captured native stderr back
@@ -180,13 +179,6 @@ def install_capture(*, python_streams=True, native_stderr=False, qt=False, captu
                     sys.stdout = CapturedStream(sys.stdout, "stdout")
             _installed = True
         install_asyncio_capture()
-        if qt and _qt_handler is None:
-            from PySide6.QtCore import qInstallMessageHandler
-            def qt_message(kind, context, message):
-                level = logging.ERROR if int(kind.value) in (2, 3) else logging.WARNING if int(kind.value) == 1 else logging.INFO
-                logging.getLogger("AuraCaptured.qt").log(level, message)
-            _saved["qt"] = qInstallMessageHandler(qt_message)
-            _qt_handler = qt_message
         if native_stderr and _native is None:
             # The raw fd/HANDLE is captured as well as Python sys.stderr.
             # Native diagnostics must not write to the same stream used to
@@ -232,7 +224,7 @@ def install_capture(*, python_streams=True, native_stderr=False, qt=False, captu
 
 
 def uninstall_capture():
-    global _installed, _qt_handler, _native, _loop
+    global _installed, _native, _loop
     with _lock:
         if _native is not None:
             fd, handle, reader, thread, emergency_output = _native
@@ -263,10 +255,6 @@ def uninstall_capture():
             loop, previous = _saved.pop("asyncio")
             if not loop.is_closed():
                 loop.set_exception_handler(previous)
-        if _qt_handler is not None:
-            from PySide6.QtCore import qInstallMessageHandler
-            qInstallMessageHandler(_saved.pop("qt"))
-            _qt_handler = None
         logging.captureWarnings(False)
         for target, handler in _saved.pop("console_handlers", []):
             target.addHandler(handler)

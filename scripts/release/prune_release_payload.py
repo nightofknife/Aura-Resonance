@@ -41,24 +41,6 @@ def classify_runtime_file(relative: Path) -> str | None:
     if "__pycache__" in parts or relative.suffix.lower() in {".pyc", ".pyo"}:
         return "python_cache"
 
-    if parts[:3] in {
-        ("_internal", "pyside6", "qml"),
-        ("_internal", "pyside6", "translations"),
-    }:
-        return "unused_qt_data"
-
-    if parts[:4] == ("_internal", "pyside6", "plugins", "platforminputcontexts"):
-        return "unused_qt_virtual_keyboard"
-    if parts == ("_internal", "pyside6", "plugins", "imageformats", "qpdf.dll"):
-        return "unused_qt_pdf"
-
-    if parts[:2] == ("_internal", "pyside6") and len(parts) == 3:
-        qt_name = parts[-1]
-        if qt_name.startswith(("qt6qml", "qt6quick", "qt6virtualkeyboard", "qt6pdf")):
-            return "unused_qt_module"
-        if qt_name.startswith(("qtqml", "qtquick", "qtvirtualkeyboard", "qtpdf")):
-            return "unused_qt_binding"
-
     if parts[:2] == ("_internal", "numpy") and "tests" in parts[2:]:
         return "dependency_tests"
     if parts[:3] in {

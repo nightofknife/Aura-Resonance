@@ -10,7 +10,7 @@
 ```
 
 `setup_dev_environment.ps1` creates the repository-local `.venv`, installs the
-runtime, GUI and test dependencies, and runs the development preflight. Use
+Python runtime and test dependencies, and runs the development preflight. Install the .NET 10 SDK and PowerShell 7 to launch the WPF desktop from source. Use
 `-VisionProvider cuda` on a CUDA 13-capable development machine, or
 `-VisionProvider none` when no OCR/YOLO runtime is needed.
 
@@ -28,11 +28,12 @@ runtime, GUI and test dependencies, and runs the development preflight. Use
 AuraResonanceGui.exe
 runtime/
   aura.exe
-  AuraResonanceRuntime.exe
+  AuraResonanceRuntime.exe  (historical launcher)
+  AuraActionWorker.exe
+  AuraDesktopHost.exe
+  wpf/Aura.Wpf.exe
 plans/
   aura_base/
-  aura_benchmark/
-  resonance/
   resonance_pc/
 models/
   ocr/

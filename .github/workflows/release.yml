@@ -239,7 +239,6 @@ jobs:
       - name: Run selected source test suites
         shell: pwsh
         env:
-          QT_QPA_PLATFORM: offscreen
           TEST_MODE: ${{ steps.test_plan.outputs.mode }}
           TEST_FILES_JSON: ${{ steps.test_plan.outputs.tests }}
         run: |

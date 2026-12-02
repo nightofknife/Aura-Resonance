@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -88,18 +90,22 @@ def gui_group() -> None:
 
 @gui_group.command("resonance")
 def gui_resonance_command() -> None:
-    """Run the Resonance desktop control console."""
-    try:
-        from packages.resonance_gui.app import launch_resonance_gui
-    except ModuleNotFoundError as exc:
-        missing_name = str(getattr(exc, "name", "") or "")
-        if missing_name.startswith("PySide6"):
-            raise click.ClickException(
-                "Resonance GUI requires PySide6. Please run: pip install -r requirements/gui.txt"
-            ) from exc
-        raise
-
-    raise SystemExit(launch_resonance_gui())
+    """Open the Resonance WPF desktop application."""
+    if sys.platform != "win32":
+        raise click.ClickException("The Resonance desktop application requires Windows.")
+    if getattr(sys, "frozen", False):
+        root = Path(sys.executable).resolve().parent.parent
+        launcher = root / "AuraResonanceGui.exe"
+        if not launcher.is_file():
+            raise click.ClickException("The WPF frontend is missing. Extract the full desktop package.")
+        command = [str(launcher)]
+    else:
+        root = Path(__file__).resolve().parent
+        shell = shutil.which("pwsh")
+        if not shell:
+            raise click.ClickException("PowerShell 7 is required to start WPF from a source checkout.")
+        command = [shell, "-NoProfile", "-File", str(root / "scripts" / "run_wpf.ps1"), "-Python", sys.executable]
+    raise SystemExit(subprocess.run(command, cwd=root).returncode)
 
 
 @aura.command("games")

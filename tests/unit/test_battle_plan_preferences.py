@@ -4,13 +4,13 @@ from datetime import datetime, timedelta
 import json
 
 import pytest
-from PySide6.QtCore import QSettings
+from packages.resonance_desktop.portable_settings import PortableSettings
 
-from packages.resonance_gui.battle_plan import (
+from packages.resonance_desktop.battle_plan import (
     battle_editor_day_summary, normalize_battle_editor_inputs,
 )
-from packages.resonance_gui.battle_catalog import battle_catalog_path
-from packages.resonance_gui.config_repository import ResonanceConfigRepository
+from packages.resonance_desktop.battle_catalog import battle_catalog_path
+from packages.resonance_desktop.config_repository import ResonanceConfigRepository
 from packages.resonance_shared.battle_schedule import WEEKDAYS, resolve_battle_plan
 
 
@@ -63,16 +63,16 @@ def test_weekly_closed_stage_is_kept_visible_instead_of_silently_deleted():
 
 def test_repository_round_trip_does_not_resolve_week_to_current_day(tmp_path):
     filename = tmp_path / "preferences.ini"
-    repository = ResonanceConfigRepository(QSettings(str(filename), QSettings.Format.IniFormat))
+    repository = ResonanceConfigRepository(PortableSettings(str(filename)))
     inputs = {"weekly_plan": {"mon": {"jobs": [{"route_id": "any-route", "run_count": 2}]},
                               "sun": {"structural_types": ["hetero_branches", "echo_buoy"]}}}
     repository.save_battle_inputs(inputs)
-    reopened = ResonanceConfigRepository(QSettings(str(filename), QSettings.Format.IniFormat))
+    reopened = ResonanceConfigRepository(PortableSettings(str(filename)))
     assert reopened.load_battle_inputs() == normalize_battle_editor_inputs(inputs)
 
 
 def test_fresh_preferences_load_default_week_with_open_routes(tmp_path):
-    settings = QSettings(str(tmp_path / "fresh.ini"), QSettings.Format.IniFormat)
+    settings = PortableSettings(str(tmp_path / "fresh.ini"))
     repository = ResonanceConfigRepository(settings)
     weekly_plan = repository.load_battle_inputs()["weekly_plan"]
     catalog = json.loads(battle_catalog_path().read_text(encoding="utf-8"))
@@ -94,7 +94,7 @@ def test_fresh_preferences_load_default_week_with_open_routes(tmp_path):
 
 
 def test_loading_legacy_preferences_migrates_in_memory_without_overwriting_file(tmp_path):
-    settings = QSettings(str(tmp_path / "legacy.ini"), QSettings.Format.IniFormat)
+    settings = PortableSettings(str(tmp_path / "legacy.ini"))
     raw = json.dumps({"jobs": [{"route_id": "ct.tie_an.shoggolith_city.bounty", "run_count": 3}]})
     settings.setValue("battle/inputs_json", raw)
     settings.sync()

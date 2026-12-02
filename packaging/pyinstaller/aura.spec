@@ -3,8 +3,8 @@
 
 This spec intentionally keeps plans external in the assembled release root
 so users can edit them. GUI packaging is optional and controlled by
-AURA_PKG_INCLUDE_GUI. AURA_PKG_INCLUDE_DESKTOP_HOST adds the headless desktop
-protocol host to the same onedir runtime.
+AURA_PKG_INCLUDE_GUI. Desktop builds include the protocol host and a windowless
+multiprocessing worker in the same onedir runtime.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from scripts.release.pyinstaller_filters import excluded_data_globs, should_coll
 # The build wrapper runs PyInstaller from the repository root.
 ROOT = Path.cwd().resolve()
 ENTRYPOINT = ROOT / "packaging" / "pyinstaller" / "aura_cli_entry.py"
-GUI_ENTRYPOINT = ROOT / "packages" / "resonance_gui" / "__main__.py"
+WORKER_ENTRYPOINT = ROOT / "packaging" / "pyinstaller" / "aura_worker_entry.py"
 DESKTOP_HOST_ENTRYPOINT = ROOT / "packaging" / "pyinstaller" / "aura_desktop_host_entry.py"
 APP_ICON = ROOT / "packaging" / "assets" / "aura_resonance_chibi_icon-optimized.ico"
 
@@ -36,9 +36,7 @@ def _enabled(name: str) -> bool:
 
 
 INCLUDE_GUI = _enabled("AURA_PKG_INCLUDE_GUI")
-INCLUDE_DESKTOP_HOST = _enabled("AURA_PKG_INCLUDE_DESKTOP_HOST")
-if INCLUDE_DESKTOP_HOST and not INCLUDE_GUI:
-    raise SystemExit("AURA_PKG_INCLUDE_DESKTOP_HOST requires AURA_PKG_INCLUDE_GUI")
+
 
 
 def _installed_distributions(*names: str) -> list[str]:
@@ -103,7 +101,6 @@ if INCLUDE_GUI:
     update_resources = os.environ.get("AURA_PKG_UPDATE_MIRROR_RESOURCES", "")
     datas.extend((path, ".") for path in update_resources.split(os.pathsep) if path)
     hiddenimports += collect_submodules("packages.resonance_desktop")
-    hiddenimports += collect_submodules("packages.resonance_gui")
 
 
 def _collect_optional_package(name: str) -> None:
@@ -137,12 +134,6 @@ optional_packages = [
 for optional_pkg in optional_packages:
     _collect_optional_package(optional_pkg)
 
-# Do not collect_all("PySide6") or collect_all("shiboken6") here. Analysis of
-# the GUI entrypoint and its hidden imports activates PyInstaller's standard
-# Qt hooks for the QtCore/QtGui/QtWidgets modules that this application uses.
-# collect_all would also bundle unrelated QML, WebEngine, examples, and Qt
-# build intermediates, including paths that Windows Explorer cannot extract.
-
 metadata_distributions = [
     "onnxruntime-gpu",
     "onnxruntime",
@@ -157,19 +148,13 @@ metadata_distributions = [
     "python-dotenv",
     "prompt_toolkit",
 ]
-if INCLUDE_GUI:
-    metadata_distributions += [
-        "PySide6",
-        "shiboken6",
-    ]
 
 for dist_name in _installed_distributions(*metadata_distributions):
     datas += copy_metadata(dist_name)
 
 analysis_entrypoints = [str(ENTRYPOINT)]
 if INCLUDE_GUI:
-    analysis_entrypoints.append(str(GUI_ENTRYPOINT))
-if INCLUDE_DESKTOP_HOST:
+    analysis_entrypoints.append(str(WORKER_ENTRYPOINT))
     analysis_entrypoints.append(str(DESKTOP_HOST_ENTRYPOINT))
 
 excluded_modules = [
@@ -183,12 +168,13 @@ excluded_modules = [
     "pandas",
     "scipy",
     "tests",
+    "PySide6",
+    "shiboken6",
 ]
 if not INCLUDE_GUI:
     excluded_modules += [
-        "PySide6",
-        "shiboken6",
-        "packages.resonance_gui",
+        "packages.resonance_desktop",
+        "packages.resonance_desktop_host",
     ]
 
 a = Analysis(
@@ -254,12 +240,12 @@ exe = EXE(
 collected_executables = [exe]
 
 if INCLUDE_GUI:
-    gui_exe = EXE(
+    worker_exe = EXE(
         pyz,
-        _scripts_for(GUI_ENTRYPOINT),
+        _scripts_for(WORKER_ENTRYPOINT),
         [],
         exclude_binaries=True,
-        name="AuraResonanceRuntime",
+        name="AuraActionWorker",
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
@@ -268,9 +254,8 @@ if INCLUDE_GUI:
         disable_windowed_traceback=False,
         icon=str(APP_ICON),
     )
-    collected_executables.append(gui_exe)
+    collected_executables.append(worker_exe)
 
-if INCLUDE_DESKTOP_HOST:
     desktop_host_exe = EXE(
         pyz,
         _scripts_for(DESKTOP_HOST_ENTRYPOINT),

@@ -44,7 +44,6 @@ def build_information(
         "python_version": platform.python_version(),
         "dependencies": lock_packages,
         "pyinstaller_version": _installed_version("pyinstaller"),
-        "pyside6_version": _installed_version("PySide6"),
         "onnxruntime_version": _installed_version("onnxruntime"),
         "onnxruntime_gpu_version": _installed_version("onnxruntime-gpu"),
         "execution_provider": provider,
@@ -64,6 +63,7 @@ def build_information(
             {
                 "release_directory": profile_contract["release_directory"].format(label=label),
                 "onnxruntime_distribution": profile_contract["onnxruntime_distribution"],
+                "desktop_layout": "wpf",
                 "ocr_fingerprint": tree_fingerprint(ocr_root) if ocr_root and ocr_root.is_dir() else None,
             }
         )
@@ -79,10 +79,7 @@ def write_information(root: Path, information: dict) -> Path:
     destination.write_text(json.dumps(information, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if information["profile"] != "overlay":
-        qt_runtime = Path("runtime", "AuraResonanceRuntime.exe")
-        wpf_runtime = Path("runtime", "wpf", "Aura.Wpf.exe")
-        has_wpf_runtime = (root / wpf_runtime).is_file()
-        gui_runtime = wpf_runtime if has_wpf_runtime else qt_runtime
+        gui_runtime = Path("runtime", "wpf", "Aura.Wpf.exe")
         text_lines = [
             f"release_name={information['release_directory']}",
             f"release_label={information['release_label']}",
@@ -92,7 +89,6 @@ def write_information(root: Path, information: dict) -> Path:
             f"contract_sha256={information['contract_sha256']}",
             f"python_version={information['python_version']}",
             f"pyinstaller_version={information['pyinstaller_version']}",
-            f"pyside6_version={information['pyside6_version']}",
             f"onnxruntime_distribution={information['onnxruntime_distribution']}",
             f"execution_provider={information['execution_provider']}",
             "ocr_backend=onnxruntime",
@@ -103,8 +99,6 @@ def write_information(root: Path, information: dict) -> Path:
             "gui_entrypoint=AuraResonanceGui.exe",
             f"gui_runtime={PureWindowsPath(gui_runtime)}",
         ]
-        if has_wpf_runtime and (root / qt_runtime).is_file():
-            text_lines.append(f"legacy_qt_runtime={PureWindowsPath(qt_runtime)}")
         (root / "BUILD-INFO.txt").write_text("\n".join(text_lines) + "\n", encoding="utf-8")
     return destination
 
