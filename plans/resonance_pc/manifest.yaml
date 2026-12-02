@@ -992,6 +992,68 @@ exports:
       type: Any
       required: true
       default: null
+  - name: resonance_pc.bridge_combat_play_card
+    module: plans.resonance_pc.src.actions.bridge_combat_tools_pc_actions
+    function: bridge_combat_play_card
+    public: false
+    read_only: false
+    timeout: null
+    description: Play one card by live hand instance ID through the native battle
+      model.
+    parameters:
+    - name: hand_instance_id
+      type: Any
+      required: true
+      default: null
+    - name: target_instance_id
+      type: Any
+      required: false
+      default: ''
+    - name: battle_id
+      type: Any
+      required: false
+      default: null
+  - name: resonance_pc.bridge_combat_use_captain
+    module: plans.resonance_pc.src.actions.bridge_combat_tools_pc_actions
+    function: bridge_combat_use_captain
+    public: false
+    read_only: false
+    timeout: null
+    description: Queue one ready captain skill through the game's native battle operation
+      entry.
+    parameters:
+    - name: battle_id
+      type: Any
+      required: false
+      default: null
+    - name: target_instance_id
+      type: Any
+      required: false
+      default: ''
+  - name: resonance_pc.bridge_combat_discard_hand
+    module: plans.resonance_pc.src.actions.bridge_combat_tools_pc_actions
+    function: bridge_combat_discard_hand
+    public: false
+    read_only: false
+    timeout: null
+    description: Activate the ready native button that discards the current hand.
+    parameters:
+    - name: battle_id
+      type: Any
+      required: false
+      default: null
+  - name: resonance_pc.bridge_combat_confirm_discard
+    module: plans.resonance_pc.src.actions.bridge_combat_tools_pc_actions
+    function: bridge_combat_confirm_discard
+    public: false
+    read_only: false
+    timeout: null
+    description: Confirm an open native discard prompt for the observed battle.
+    parameters:
+    - name: battle_id
+      type: Any
+      required: true
+      default: null
   - name: resonance_pc.run_calculation_recording
     module: plans.resonance_pc.src.actions.calculation_recording_pc_actions
     function: run_calculation_recording
@@ -1836,6 +1898,19 @@ exports:
       type: Any
       required: false
       default: false
+  - name: resonance_pc.bridge_combat_read
+    module: plans.resonance_pc.src.actions.combat_snapshot_pc_actions
+    function: bridge_combat_read
+    public: false
+    read_only: true
+    timeout: null
+    description: Read the live combat phase, hand, cost, captain, units and the next
+      deck card.
+    parameters:
+    - name: include_piles
+      type: Any
+      required: false
+      default: false
   - name: resonance_pc.deep_dive_cleanup_initialize
     module: plans.resonance_pc.src.actions.consciousness_deep_dive_cleanup_pc_actions
     function: initialize_cleanup
@@ -2555,6 +2630,23 @@ exports:
       type: Any
       required: false
       default: null
+  - name: resonance_pc.run_native_battle_scheme
+    module: plans.resonance_pc.src.actions.native_battle_scheme_pc_actions
+    function: run_native_battle_scheme
+    public: false
+    read_only: false
+    timeout: null
+    description: Import a game auto-battle code and run its rules through the native
+      combat bridge.
+    parameters:
+    - name: scheme_code
+      type: Any
+      required: true
+      default: null
+    - name: timeout_seconds
+      type: Any
+      required: false
+      default: 300
   - name: resonance_pc.open_passenger_management
     module: plans.resonance_pc.src.actions.passenger_pc_actions
     function: resonance_pc_open_passenger_management
@@ -4446,4 +4538,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-02T18:01:20Z'
+  generated_at: '2026-12-02T18:04:23Z'

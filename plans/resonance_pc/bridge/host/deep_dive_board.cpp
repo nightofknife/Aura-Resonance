@@ -1,4 +1,6 @@
 #include "deep_dive_board.hpp"
+#include "combat_action.hpp"
+#include "combat_snapshot.hpp"
 #include "deep_dive_cleanup.hpp"
 #include "deep_dive_event_choices.hpp"
 #include "deep_dive_event_trace.hpp"
@@ -955,6 +957,115 @@ bool deep_dive_board_available() {
   } catch (const Error &) {
     return false;
   }
+}
+
+nlohmann::json read_combat_snapshot(bool include_piles, bool strategy, const Json &rule_card_ids) {
+  if (!rule_card_ids.is_array() || rule_card_ids.size() > 128)
+    throw Error("combat_rule_ids_invalid", "Expected at most 128 combat rule card IDs");
+  for (const auto &id : rule_card_ids)
+    if (!id.is_number_integer() || id <= 0 || id > 2147483647)
+      throw Error("combat_rule_ids_invalid", "Invalid combat rule card ID");
+  const auto rule_ids_json = rule_card_ids.dump();
+  const auto state = current_lua_state();
+  if (!state)
+    return {{"schema", "resonance_pc.combat_snapshot.v1"}, {"status", "waiting"},
+            {"wait_reason", "lua_state_unavailable"}};
+
+  const LuaView lua(lua_api(), state);
+  constexpr auto reader_key = "Aura.Resonance.CombatSnapshot.Reader";
+  constexpr auto source_key = "Aura.Resonance.CombatSnapshot.Source";
+  const auto cached_source = lua.field(registry, source_key);
+  size_t source_length{};
+  const auto source = lua.api.string(state, cached_source, &source_length);
+  const bool source_matches = source && std::string_view(source, source_length) == combat_snapshot_script;
+  lua.restore(lua.original_top);
+  if (lua.type(lua.field(registry, reader_key)) != lua_function || !source_matches) {
+    lua.restore(lua.original_top);
+    if (lua.api.load_string(state, combat_snapshot_script) != 0)
+      throw Error("combat_snapshot_failed", "Could not load the combat snapshot reader");
+    const auto reader = lua.top();
+    lua.api.push_string(state, reader_key);
+    lua.api.push_value(state, reader);
+    lua.api.raw_set(state, registry);
+    lua.api.push_string(state, source_key);
+    lua.api.push_string(state, combat_snapshot_script);
+    lua.api.raw_set(state, registry);
+  }
+
+  lua.api.push_integer(state, include_piles ? 1 : 0);
+  lua.api.push_integer(state, strategy ? 1 : 0);
+  lua.api.push_string(state, rule_ids_json.c_str());
+  const auto failed = lua.api.protected_call(state, 3, 1, 0, 0, nullptr) != 0;
+  if (!failed && lua.type(lua.top()) == lua_nil)
+    return {{"schema", "resonance_pc.combat_snapshot.v1"}, {"status", "waiting"},
+            {"wait_reason", "lua_globals_unavailable"}};
+  size_t length{};
+  const auto encoded = lua.api.string(state, lua.top(), &length);
+  if (failed || !encoded || length > 60 * 1024)
+    throw Error("combat_snapshot_failed", failed && encoded ? std::string(encoded, std::min(length, size_t(240)))
+                                                            : "Invalid combat snapshot payload");
+  auto data = Json::parse(encoded, encoded + length);
+  if (data.value("status", "") == "ready") {
+    const auto normalize_array = [](Json &rows) {
+      if (rows.is_object() && rows.empty())
+        rows = Json::array();
+      if (!rows.is_array())
+        throw Error("combat_snapshot_failed", "Invalid combat entity list");
+    };
+    normalize_array(data.at("hand"));
+    for (const auto key : {"allies", "enemies", "additional_allies"}) {
+      if (key == std::string_view("additional_allies") && !strategy)
+        continue;
+      normalize_array(data.at(key));
+      for (auto &unit : data.at(key))
+        if (unit.contains("buffs"))
+          normalize_array(unit.at("buffs"));
+    }
+    if (include_piles)
+      for (const auto key : {"draw_pile", "discard_pile"})
+        normalize_array(data.at(key).at("card_groups"));
+    if (data.contains("card_rules"))
+      for (auto &rule : data.at("card_rules"))
+        for (const auto key : {"conditions", "actions", "linked_card_ids"})
+          normalize_array(rule.at(key));
+    read_combat_controls(data, include_piles, strategy);
+    auto &draw = data.at("draw_pile");
+    if (draw.contains("order") && data.dump().size() > 60 * 1024) {
+      draw.erase("order");
+      draw["order_status"] = "response_limit";
+    }
+  }
+  return data;
+}
+
+nlohmann::json confirm_combat_discard(const nlohmann::json &args) {
+  const auto battle_id = args.at("battle_id").get<int>();
+  Json result{{"schema", "resonance_pc.combat_action.v1"}, {"command", "confirm_discard"},
+              {"status", "blocked"}, {"input_sent", false}};
+  const auto state = current_lua_state();
+  if (!state) {
+    result["reason"] = "battle_unavailable";
+    return result;
+  }
+  const LuaView lua(lua_api(), state);
+  if (lua.api.load_string(state, combat_discard_confirm_script) != 0)
+    throw Error("combat_action_invalid", "Could not load the discard confirmation handler");
+  lua.api.push_integer(state, battle_id);
+  const auto failed = lua.api.protected_call(state, 1, 1, 0, 0, nullptr) != 0;
+  size_t length{};
+  const auto raw = lua.api.string(state, lua.top(), &length);
+  if (failed || !raw || length > 240)
+    throw Error("combat_action_outcome_unknown", raw ? std::string(raw, std::min(length, size_t(240))) :
+                                                    "Discard confirmation outcome is unavailable");
+  const std::string outcome(raw, length);
+  if (outcome == "submitted") {
+    result["status"] = outcome;
+    result["input_sent"] = true;
+    result["battle_id"] = battle_id;
+  } else {
+    result["reason"] = outcome;
+  }
+  return result;
 }
 
 nlohmann::json read_deep_dive_board(bool turn_only, bool controls_only) {

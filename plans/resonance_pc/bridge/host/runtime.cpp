@@ -1,4 +1,6 @@
 #include "runtime.hpp"
+#include "combat_action.hpp"
+#include "combat_snapshot.hpp"
 #include "deep_dive_board.hpp"
 #include <algorithm>
 #include <cmath>
@@ -127,6 +129,9 @@ void Runtime::observe() {
       it.value() = qualified.value(it.key(), false);
     capabilities_["frame_stream"] = capture_loop_installed_ && qualified.value("frame_stream", false);
     capabilities_["deep_dive_board"] = deep_dive_board_available();
+    capabilities_["combat_snapshot"] = capabilities_["deep_dive_board"];
+    capabilities_["combat_strategy"] = capabilities_["combat_snapshot"];
+    capabilities_["combat_actions"] = true;
     capabilities_["deep_dive_turn"] = capabilities_["deep_dive_board"];
     capabilities_["deep_dive_controls"] = capabilities_["deep_dive_board"];
     capabilities_["deep_dive_actions"] = capabilities_["deep_dive_board"];
@@ -446,6 +451,30 @@ void Runtime::begin(const std::shared_ptr<Command> &c) {
   }
   if (!owned_)
     throw Error("session_invalid", "Input ownership not acquired");
+  if (op_ == "combat_action") {
+    try {
+      finish("completed", "", "", a.value("command", "") == "confirm_discard" ?
+          confirm_combat_discard(a) : execute_combat_action(a));
+    } catch (const Error &e) {
+      finish(e.code == "combat_action_outcome_unknown" ? "unknown" : "rejected", e.code, e.what());
+    } catch (const std::exception &e) {
+      finish("rejected", "combat_action_invalid", e.what());
+    }
+    return;
+  }
+  if (op_ == "combat_snapshot") {
+    try {
+      if (!capabilities_.value("combat_snapshot", false))
+        throw Error("combat_snapshot_unsupported", "The client lacks the combat reader ABI");
+      finish("completed", "", "", read_combat_snapshot(a.value("include_piles", false),
+          a.value("strategy", false), a.value("rule_card_ids", Json::array())));
+    } catch (const Error &e) {
+      finish("rejected", e.code, e.what());
+    } catch (const std::exception &e) {
+      finish("rejected", "combat_snapshot_failed", e.what());
+    }
+    return;
+  }
   if (op_ == "deep_dive_board") {
     // A read failure must leave the current pointer and held buttons alone.
     try {
@@ -656,7 +685,9 @@ void Runtime::finish(const std::string &status, const std::string &code,
                        (failed_hello && !background_saved_ && !owner_process_);
   Json r = result();
   if (!board.is_null()) {
-    const auto key = op_ == "deep_dive_choice" ? "choice" : op_ == "deep_dive_action" ? "action" : "board";
+    const auto key = op_ == "combat_snapshot" ? "combat" : op_ == "combat_action" ? "combat_action" :
+                     op_ == "deep_dive_choice" ? "choice" :
+                     op_ == "deep_dive_action" ? "action" : "board";
     r[key] = std::move(board);
   }
   {
