@@ -33,7 +33,7 @@ class _TransitionRow(Sequence):
 
 
 def _compile_edges(formations, options_by_formation, city_indices, fatigue_budget,
-                   book_budget, negotiation_budget):
+                   book_budget, negotiation_budget, negotiation_fatigue_limit):
     # Several formations can share all freight lots while differing in seats
     # or future swap costs. Price and rank each capacity's lots only once.
     templates = {}
@@ -47,6 +47,9 @@ def _compile_edges(formations, options_by_formation, city_indices, fatigue_budge
             check_solver_cancelled()
             for option in family:
                 cost = option.expected_fatigue_cost
+                if negotiation_fatigue_limit is not None:
+                    # Reserve the driving budget even if every negotiation uses all attempts.
+                    cost = Fraction(option.travel_fatigue + option.full_negotiation_used * negotiation_fatigue_limit)
                 if not 0 < cost <= fatigue_budget:
                     continue
                 if book_budget is not None and option.books_used > book_budget:
@@ -227,7 +230,8 @@ def solve_formation_graph(*, formations, current_formation_id, options_by_format
                           fatigue_budget, book_budget, negotiation_budget, ends, counts,
                           recycling_cities, fixed_path, fixed_route_offset, target, prefer_target_profit,
                           passenger_options, passenger_inventory, passenger_target, passenger_max_flyers,
-                          passenger_min_trip_revenue, city_prestige, city_name, first_segment_only=None):
+                          passenger_min_trip_revenue, city_prestige, city_name, first_segment_only=None,
+                          negotiation_fatigue_limit=None):
     """Solve across all supplied formations and restore selected exact lot objects."""
     started = perf_counter()
     # Native city indices compare in the same order as the public route tie
@@ -237,6 +241,7 @@ def solve_formation_graph(*, formations, current_formation_id, options_by_format
     ids = [formation["id"] for formation in formations]
     options, edges = _compile_edges(
         formations, options_by_formation, indices, fatigue_budget, book_budget, negotiation_budget,
+        negotiation_fatigue_limit,
     )
     markets, summary = _passenger_markets(
         formations, passenger_options, city_prestige, cities, passenger_inventory,

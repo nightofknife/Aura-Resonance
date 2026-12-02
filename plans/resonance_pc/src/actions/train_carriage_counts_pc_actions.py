@@ -1,4 +1,4 @@
-"""Count the mounted carriages on the formation browsing screen."""
+"""Count mounted and garage carriages on the formation browsing screen."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 from .train_formation_pc_actions import VIEW, TrainFormationBrowser
 
 
-def _count_carriages(names: list[str], train_length: int) -> dict[str, int]:
-    if train_length < 1 or len(names) != train_length:
-        raise ValueError(f"界面显示 {train_length} 节，实际读到 {len(names)} 节。")
+def _count_carriages(names: list[str], expected: int) -> dict[str, int]:
+    if expected < 0 or len(names) != expected:
+        raise ValueError(f"界面显示 {expected} 节，实际读到 {len(names)} 节。")
     counts = dict.fromkeys(CARRIAGE_NAMES, 0)
     for number, name in enumerate(names, start=1):
         if name not in counts:
@@ -26,7 +26,7 @@ def _count_carriages(names: list[str], train_length: int) -> dict[str, int]:
 
 @action_info(
     name="resonance_pc.read_train_carriage_counts", public=True, read_only=False,
-    description="从站场主界面进入编组浏览页，统计全列已挂载车型并确认回站。",
+    description="从站场主界面进入编组浏览页，按车型盘点列车和车库并确认回站。",
 )
 @requires_services(app="plans/aura_base/app", vision="plans/aura_base/vision", ocr="plans/aura_base/ocr")
 def read_train_carriage_counts(app=None, vision=None, ocr=None) -> dict:
@@ -38,6 +38,10 @@ def read_train_carriage_counts(app=None, vision=None, ocr=None) -> dict:
         try:
             names = browser.read_from_station()
             counts = _count_carriages(names, browser.length)
+            if browser.capacity is None or counts["车长室"] != 1:
+                browser.fail("未确认车长室和列车节数上限。")
+            garage_names, garage_used, garage_capacity = browser.read_garage()
+            garage_counts = _count_carriages(garage_names, garage_used)
         except Exception as exc:
             scope.checkpoint()
             # Leave another starting screen or an unrecognized page alone.
@@ -66,4 +70,5 @@ def read_train_carriage_counts(app=None, vision=None, ocr=None) -> dict:
                                     details={"code": "formation_read_incomplete", "page_state": "city_main"},
                                     cause=read_error) from read_error
         return {"success": True, "total_carriages": browser.length, "train_capacity": browser.capacity,
-                "carriage_counts": counts, "page_state": "city_main"}
+                "carriage_counts": counts, "garage_counts": garage_counts, "garage_used": garage_used,
+                "garage_capacity": garage_capacity, "page_state": "city_main"}

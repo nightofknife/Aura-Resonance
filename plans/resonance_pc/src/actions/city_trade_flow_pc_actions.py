@@ -3422,6 +3422,7 @@ async def _preview_trade_plan_from_start_city(
     plan_sparkling_water: bool = False,
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
+    fixed_end_city_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
@@ -3540,7 +3541,7 @@ async def _preview_trade_plan_from_start_city(
             data=planning_event_data(plan),
         )
     plan["carriage_pool"] = dict(carriage_pool or {})
-    plan["formation_source"] = "live_data_required" if carriage_pool else "configured_capacity"
+    plan["formation_source"] = "live_data_required"
     plan["visit_offset"] = 0
     plan["auto_passenger"] = auto_passenger
     result = dict(plan)
@@ -3619,6 +3620,7 @@ async def resonance_pc_preview_trade_plan_flow(
     plan_sparkling_water: bool = False,
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
+    fixed_end_city_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     del event_bus, context
     market_options = _market_request_options(
@@ -3636,6 +3638,7 @@ async def resonance_pc_preview_trade_plan_flow(
         negotiation_policy=negotiation_policy,
         negotiation_max_attempts=negotiation_max_attempts,
         fixed_route_city_ids=fixed_route_city_ids,
+        fixed_end_city_id=fixed_end_city_id,
         reposition_to_route=reposition_to_route,
         target_profit=target_profit,
         book_profit_threshold=book_profit_threshold,
@@ -3798,6 +3801,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     cape_island_action: str = "invest",
     cape_island_actions: list[str] | None = None,
     startup_refresh: list[str] | None = None,
+    fixed_end_city_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     del event_bus
     cape_island_actions = normalize_cape_island_actions(cape_island_actions, cape_island_action)
@@ -3924,7 +3928,6 @@ async def resonance_pc_auto_cycle_trade_flow(
         recovery_snapshot = validate_recovery_snapshot(recovery_snapshot)
 
     carriage_snapshot = preflight_carriage_snapshot
-    carriage_roster = validate_carriage_snapshot(carriage_snapshot) if carriage_snapshot is not None else None
     journal = FreightActionJournal()
     passenger_startup = None
     passenger_summary = None
@@ -3977,24 +3980,23 @@ async def resonance_pc_auto_cycle_trade_flow(
             data={"message": f"已占座位 {passenger_startup['occupied_seats']}/{passenger_startup['seat_capacity']}"},
         )
 
-    use_carriage_pool = carriage_pool and not (passenger_for_trade and passenger_startup["occupied_seats"])
-    if carriage_roster is None and (use_carriage_pool or "carriages" in selected_startup):
+    occupied = passenger_startup is not None and passenger_startup["occupied_seats"] > 0
+    if carriage_snapshot is None and ((carriage_pool and not occupied) or "carriages" in selected_startup):
         if context is None or engine is None:
             raise RuntimeError("列车盘点需要当前任务上下文与执行引擎")
         carriage_snapshot = await engine.bind_execution(context).run_task(COUNT_TASK, {})
-        carriage_roster = validate_carriage_snapshot(carriage_snapshot)
     if carriage_snapshot is not None:
+        if occupied:
+            validate_carriage_snapshot(carriage_snapshot)
+        else:
+            seats = passenger_startup["seat_capacity"] if passenger_for_trade else None
+            stock = CarriageStock(carriage_snapshot, carriage_pool, cargo_capacity=cargo_capacity, seat_capacity=seats)
         startup_information["carriages"] = dict(carriage_snapshot)
         if reporter is not None:
             await reporter.emit("carriages", "completed", data={
-                "message": f"已挂 {carriage_snapshot['total_carriages']} 节",
+                "message": f"已挂 {carriage_snapshot['total_carriages']} 节，车库 {carriage_snapshot['garage_used']}/{carriage_snapshot['garage_capacity']} 节",
             })
     stock = None
-    if use_carriage_pool:
-        counts, train_capacity = carriage_roster
-        seats = passenger_startup["seat_capacity"] if passenger_for_trade else None
-        stock = CarriageStock(counts, carriage_pool, cargo_capacity=cargo_capacity,
-                             seat_capacity=seats, train_capacity=train_capacity)
 
     # The only market refresh for this task happens after current-city recognition
     # and before the exact full-route plan is built.

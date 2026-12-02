@@ -56,6 +56,12 @@ preview_trade_plan_pc:
           name: city_id
           type: string
           required: true
+      - name: fixed_end_city_id
+        type: string
+        required: false
+        nullable: true
+        default: null
+        description: 固定线路指定终点，须从线路中的城市选择。
       - name: reposition_to_route
         type: boolean
         required: false
@@ -88,7 +94,7 @@ preview_trade_plan_pc:
         additionalProperties: true
         required: false
         default: {}
-        description: 各车型可填本趟可调度总数，或用 mounted 与 reserve 分别填写车上可卸和车库备用节数。空表保持当前编组。
+        description: 正式运行的车厢调度限制，空表允许调度所有可调度车型。试算使用填写的货舱容量，开局盘点后才计算换厢。
       - name: book_budget
         type: number
         strict_integer: true
@@ -381,6 +387,7 @@ preview_trade_plan_pc:
         negotiation_policy: "{{ inputs.negotiation_policy }}"
         negotiation_max_attempts: "{{ inputs.negotiation_max_attempts | default(5) }}"
         fixed_route_city_ids: "{{ inputs.fixed_route_city_ids }}"
+        fixed_end_city_id: "{{ inputs.fixed_end_city_id | default(none) }}"
         reposition_to_route: "{{ inputs.reposition_to_route }}"
         target_profit: "{{ inputs.target_profit }}"
         start_city_id: "{{ inputs.start_city_id }}"
@@ -439,6 +446,7 @@ preview_trade_plan_pc:
     maximum_reachable_profit: "{{ nodes.run.output.maximum_reachable_profit | default(none) }}"
     maximum_reachable_profit_exact: "{{ nodes.run.output.maximum_reachable_profit_exact | default(none) }}"
     fixed_route_city_ids: "{{ nodes.run.output.fixed_route_city_ids | default(none) }}"
+    fixed_end_city_id: "{{ nodes.run.output.fixed_end_city_id | default(none) }}"
     fixed_route_closed: "{{ nodes.run.output.fixed_route_closed | default(none) }}"
     completed_circuits: "{{ nodes.run.output.completed_circuits | default(none) }}"
     partial_circuit_legs: "{{ nodes.run.output.partial_circuit_legs | default(none) }}"

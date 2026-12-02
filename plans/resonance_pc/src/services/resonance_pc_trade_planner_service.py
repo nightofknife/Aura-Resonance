@@ -200,6 +200,7 @@ class ResonancePcTradePlannerService:
         remaining_target_profit_exact: Optional[str] = None,
         continuation_fill: bool = False,
         segmented: bool = True,
+        fixed_end_city_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Return the exact best complete route for one frozen market snapshot."""
 
@@ -378,6 +379,7 @@ class ResonancePcTradePlannerService:
             "trade_mode": mode, "book_policy": book_policy, "book_waste_limit": book_waste_limit,
             "negotiation_policy": negotiation_policy,
             "fixed_route_city_ids": fixed_route_city_ids,
+            "fixed_end_city_id": fixed_end_city_id if mode == "fixed" else None,
             "reposition_to_route": reposition_to_route, "target_profit": target_profit,
             "book_profit_threshold": 0 if book_policy == "fill" else book_profit_threshold,
             "negotiation_budget": negotiation_budget,

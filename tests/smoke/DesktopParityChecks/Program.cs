@@ -238,6 +238,9 @@ internal static class Program
         }
 
         const string startup = "开局识别", recovery = "疲劳恢复", reading = "气泡水剩余次数", autoWater = "自动喝气泡水";
+        var inventory = Check(startup, "列车和车库");
+        Require(inventory.IsChecked == true && !inventory.IsEnabled,
+            "The opening inventory requirement should stay selected.");
         await Set(recovery, autoWater, true);
         var water = Check(startup, reading);
         var fatigue = Check(startup, "疲劳");

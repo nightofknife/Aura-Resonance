@@ -59,7 +59,7 @@ def test_task_schema_to_action_preserves_modes_and_nullable_books(mode, books, s
                          ("preview_trade_plan_pc", trade.resonance_pc_preview_trade_plan_flow)):
         spec = yaml.safe_load((ROOT / "plans/resonance_pc/tasks" / f"{name}.yaml").read_text("utf-8"))[name]
         provided = {"trade_mode": mode, "book_budget": books, "book_limit_per_stop": stop_limit,
-                    "fixed_route_city_ids": ["15", "11", "15"], "target_profit": 1000000,
+                    "fixed_route_city_ids": ["15", "11", "15"], "fixed_end_city_id": "11", "target_profit": 1000000,
                     "required_arrivals": {"15": 2, "9": 1}, "ignore_unmet_arrivals": True}
         if name == "preview_trade_plan_pc":
             provided["start_city_id"] = "15"
@@ -75,9 +75,11 @@ def test_task_schema_to_action_preserves_modes_and_nullable_books(mode, books, s
         expected_limit = stop_limit if books != 0 and stop_limit > 0 else None
         assert canonical.get("book_limit_per_stop") == expected_limit
         if mode == "free":
+            assert "fixed_end_city_id" not in canonical
             assert canonical["required_arrivals"] == {"15": 2, "9": 1}
             assert canonical["ignore_unmet_arrivals"] is True
         else:
+            assert canonical["fixed_end_city_id"] == "11"
             assert not {"required_arrivals", "ignore_unmet_arrivals"} & canonical.keys()
         assert not {"auto_book", "trade_level", "active_events", "fixed_route_repeat_count"} & rendered.keys()
         if name == "auto_cycle_trade_pc":
@@ -355,6 +357,35 @@ def test_real_service_is_wired_to_preview_and_execution(service, harness, monkey
     assert preview["route"] == actual["route"]
     assert preview["expected_fatigue_used_exact"] == actual["expected_fatigue_used_exact"]
     assert preview["book_budget"] is None and actual["resources"]["actual_profit"] is None
+
+
+def test_fixed_selected_end_completes_after_partial_purchases_and_does_not_depart_again(service, harness, monkeypatch):
+    api, calls = service
+    operations, state = harness
+    state["city"] = {"success": True, "city_name": "A", "city_key": "A"}
+    monkeypatch.setattr(api.market_data, "get_snapshot", lambda **kw: api.market_data.get_latest(), raising=False)
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
+                        planner_action.resonance_pc_trade_plan_optimal_route)
+    city_trade = trade._execute_city_trade_inside_current_city
+
+    def partial_trade(**kwargs):
+        result = city_trade(**kwargs)
+        if result.get("buy"):
+            result["buy"].update(buy_result="partial", missing_products=["extra product"])
+        return result
+
+    monkeypatch.setattr(trade, "_execute_city_trade_inside_current_city", partial_trade)
+    request = dict(trade_mode="fixed", fixed_route_city_ids=["A", "B", "A"], fixed_end_city_id="B",
+                   fatigue_budget=4, cargo_capacity=3, negotiation_policy="disabled",
+                   resonance_pc_market_data=api.market_data, resonance_pc_trade_planner=api)
+    preview = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(start_city_id="A", **request))
+    actual = run_full(auto_sparkling_water=False, **request)
+    assert preview["city_path_ids"] == actual["city_path_ids"] == ["A", "B", "A", "B"]
+    assert all(call["fixed_end_city_id"] == "B" for call in calls)
+    assert actual["status"] == "completed" and actual["success"] is True
+    assert actual["final_sale"]["current_city"] == "B"
+    assert actual["unpriced_freight_sale_count"] == 2
+    assert [step for step in operations if step.startswith("travel:")] == ["travel:0", "travel:1", "travel:2"]
 
 
 @pytest.mark.parametrize("books,stop_limit", [(0, None), (1, None), (3, None), (None, None),

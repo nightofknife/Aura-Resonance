@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from packages.resonance_shared.carriage_capacities import CARRIAGE_CAPACITIES
-from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
+from packages.resonance_shared.carriage_parameters import CARRIAGE_TYPES, normalize_carriage_pool
 
 from ._freight_action_journal import FreightJournalError
 from ._train_carriage_catalog import CARRIAGE_NAMES
@@ -62,7 +62,7 @@ def _validate_train_capacity(capacity, total):
 
 
 def validate_carriage_snapshot(result):
-    """Extract the mounted roster from a confirmed count task receipt."""
+    """Extract both rosters and the physical limits from a confirmed count receipt."""
     if (not isinstance(result, Mapping) or result.get("success") is not True
             or result.get("page_state") != "city_main"
             or type(result.get("total_carriages")) is not int):
@@ -75,9 +75,15 @@ def validate_carriage_snapshot(result):
     if sum(counts.values()) != total:
         raise ValueError("开局盘点的车型数量与列车总节数不符")
     train_capacity = result.get("train_capacity")
-    if train_capacity is not None:
-        _validate_train_capacity(train_capacity, total)
-    return dict(counts), train_capacity
+    _validate_train_capacity(train_capacity, total)
+    garage = result.get("garage_counts")
+    used, capacity = result.get("garage_used"), result.get("garage_capacity")
+    if (not isinstance(garage, Mapping) or set(garage) != set(CARRIAGE_NAMES)
+            or any(type(n) is not int or n < 0 for n in garage.values())
+            or type(used) is not int or type(capacity) is not int or capacity <= 0
+            or not 0 <= used <= capacity or sum(garage.values()) != used):
+        raise ValueError("开局车库盘点不完整，或车型数量与车库占用不一致")
+    return dict(counts), dict(garage), train_capacity, capacity - used
 
 
 def _capacity(counts):
@@ -195,30 +201,25 @@ class _TransitionRow(Mapping):
 
 
 class CarriageStock:
-    def __init__(self, counts, carriage_pool, *, cargo_capacity, seat_capacity=None, train_capacity=None):
+    def __init__(self, snapshot, carriage_pool, *, cargo_capacity, seat_capacity=None):
         pool = normalize_carriage_pool(carriage_pool)
-        _validate_mounted_counts(counts)
+        counts, garage, train_capacity, garage_free = validate_carriage_snapshot(snapshot)
         self.mounted = tuple(counts[name] for name in CARRIAGE_NAMES)
         self.fixed = []
         self.stock = []
         for name, have in zip(CARRIAGE_NAMES, self.mounted):
-            entry = pool.get(name, 0)
+            entry = pool.get(name, 0) if pool else None
             if isinstance(entry, dict):
-                removable = entry["mounted"]
-                total = removable + entry["reserve"]
-                if removable > have:
-                    raise ValueError(f"「{name}」允许卸下 {removable} 节，实挂 {have} 节")
+                unload_limit, install_limit = entry["mounted"], entry["reserve"]
+            elif entry is None and name in CARRIAGE_TYPES:
+                unload_limit, install_limit = have, garage[name]
             else:
-                total = entry
-                removable = min(have, total)
+                unload_limit = install_limit = entry or 0
+            removable = min(have, unload_limit)
             self.fixed.append(have - removable)
-            self.stock.append(total)
-        self.minimum = sum(self.fixed)
-        if train_capacity is None:
-            self.maximum = self.minimum + sum(self.stock)
-        else:
-            _validate_train_capacity(train_capacity, sum(self.mounted))
-            self.maximum = train_capacity
+            self.stock.append(removable + min(garage[name], install_limit))
+        self.minimum = max(sum(self.fixed), sum(self.mounted) - garage_free)
+        self.maximum = train_capacity
         base_cargo, base_seats = _capacity(self.mounted)
         self.extra_cargo = cargo_capacity - base_cargo
         self.extra_seats = 0 if seat_capacity is None else seat_capacity - base_seats
@@ -275,7 +276,9 @@ class CarriageStock:
     def _build_catalog(self, limits, excluded_targets, check_cancelled):
         formations = {}
         catalog = []
-        for counts in self._counts(0, limits.maximum - sum(self.fixed), [], check_cancelled):
+        counts_by_formation = ((self.mounted,) if limits.minimum == limits.maximum else
+                               self._counts(0, limits.maximum - sum(self.fixed), [], check_cancelled))
+        for counts in counts_by_formation:
             base_cargo, base_seats = _capacity(counts)
             cargo = base_cargo + self.extra_cargo
             if cargo < 0:

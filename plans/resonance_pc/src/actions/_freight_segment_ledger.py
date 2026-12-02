@@ -151,6 +151,8 @@ class SegmentLedger:
             # Zero credit leaves possible losses outside the priced subtotal.
             return False
         if self.request.get("trade_mode") == "fixed":
+            if end := self.request.get("fixed_end_city_id"):
+                return current_city_id == end
             return bool(self.route[-1].get("buys") and self.freight_profit > 0)
         return target is None or self.freight_profit + self.passenger_revenue >= _exact(target)
 
