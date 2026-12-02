@@ -2,7 +2,11 @@
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal, Slot
 
-from packages.resonance_desktop_host.bridge import RunnerBridge as DesktopRunnerBridge, RunnerFactory
+from packages.resonance_desktop_host.bridge import (
+    DEEP_DIVE_PLANNED_RUN_PROGRESS_EVENT,
+    RunnerBridge as DesktopRunnerBridge,
+    RunnerFactory,
+)
 
 
 class RunnerBridge(DesktopRunnerBridge, QObject):
