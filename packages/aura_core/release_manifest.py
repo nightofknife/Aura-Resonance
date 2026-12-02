@@ -40,6 +40,23 @@ def release_version_key(
     return ReleaseVersionKey(int(major), int(minor), int(patch), experimental is None, int(serial or 0))
 
 
+def experimental_channel_tags(index: object) -> tuple[str, str]:
+    """Return the last old-layout target and the current WPF target."""
+    if not isinstance(index, dict):
+        raise ValueError("Invalid experimental channel index")
+    legacy = index.get("tag")
+    current = index.get("current_tag", legacy)
+    for tag in (legacy, current):
+        if not isinstance(tag, str) or len(tag) > 48 or tag != tag.strip():
+            raise ValueError("Invalid experimental channel tag")
+        key = release_version_key(tag)
+        if key is None or key.stable or not key.serial:
+            raise ValueError("Expected a numbered experimental release")
+    if release_version_key(current) < release_version_key(legacy):
+        raise ValueError("Current release precedes the compatibility release")
+    return legacy, current
+
+
 def parse_cpu_manifest(contents: bytes) -> tuple[str, dict[str, str]]:
     try:
         lines = contents.decode("utf-8-sig").splitlines()

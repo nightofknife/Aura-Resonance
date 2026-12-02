@@ -653,3 +653,116 @@ def test_journal_write_non_lock_failure_is_not_retried(tmp_path, monkeypatch, wi
     assert len(attempts) == 1 and waits == []
     assert not journal.exists()
     assert json.loads(journal.with_suffix(".tmp").read_text(encoding="utf-8")) == {"status": "new"}
+
+
+def test_wpf_staged_rollout_through_a_moved_installation(tmp_path):
+    from packages.aura_core.release_manifest import experimental_channel_tags
+
+    baseline, bridge, final = ("v1.12.2-E.8", "v1.12.2-E.9", "v1.12.2-E.10")
+    index = {"tag": bridge, "current_tag": final}
+    assert experimental_channel_tags({"tag": baseline}) == (baseline, baseline)
+    assert experimental_channel_tags(index) == (bridge, final)
+    root = make_release(tmp_path / "Portable", baseline)
+    settings = "gui-settings-layout-v2.ini"
+    (root / settings).write_bytes(b"[General]\nexample=retained\n")
+    (root / "user-data").mkdir()
+    (root / "user-data" / "wpf-appearance.json").write_bytes(b'{"theme":"dark"}')
+    old = "runtime/AuraResonanceRuntime.exe"
+    for tag in (bridge, final):
+        staged = make_release(tmp_path / tag, tag)
+        for relative in (updater.WPF_EXECUTABLE, updater.WPF_HOST_EXECUTABLE, "runtime/AuraActionWorker.exe"):
+            (staged / relative).parent.mkdir(exist_ok=True, parents=True)
+            (staged / relative).write_bytes(b"fixture")
+        info = {"release_label": tag, "profile": "cpu", "desktop_layout": "wpf"}
+        (staged / "BUILD-INFO.json").write_text(json.dumps(info), encoding="utf-8")
+        if tag == final:
+            (staged / old).unlink()
+            moved = tmp_path / "Resonance renamed"
+            root.rename(moved)
+            root = moved
+        else:
+            # Old clients read only tag and explicitly require the original filename.
+            assert index["tag"] == tag and (staged / old).is_file()
+        updater.validate_staged_release(staged, tag=tag, profile="cpu")
+        updater.install_staged_release(staged, root)
+        assert updater.load_installed_release(root) == (tag, "cpu")
+        assert (root / old).exists() == (tag == bridge)
+        assert (root / settings).read_bytes() == b"[General]\nexample=retained\n"
+        assert (root / "user-data" / "wpf-appearance.json").read_bytes() == b'{"theme":"dark"}'
+    (root / updater.WPF_HOST_EXECUTABLE).unlink()
+    with pytest.raises(updater.UpdateError, match="AuraDesktopHost"):
+        updater.validate_staged_release(root, tag=final, profile="cpu")
+
+
+@pytest.mark.parametrize("invalid", ["v1.12.2", "v1.12.2-E.2", None, [], "v1.12.2-E.10 "])
+def test_invalid_modern_channel_head_is_rejected(invalid):
+    from packages.aura_core.release_manifest import experimental_channel_tags
+    with pytest.raises(ValueError):
+        experimental_channel_tags({"tag": "v1.12.2-E.9", "current_tag": invalid})
+
+
+def test_mirror_serves_verified_legacy_and_current_releases_together(tmp_path, monkeypatch):
+    from threading import Thread
+    from urllib.request import Request, urlopen
+    from packages.aura_core.update_mirror import LAYOUT_HEADER
+
+    old, new = "v1.12.2-E.9", "v1.12.2-E.10"
+    channel = {"tag": old}
+    monkeypatch.setattr(sync_update_mirror, "read_source", lambda *_: json.dumps(channel).encode())
+
+    def metadata(_, tag):
+        return tag, f"AuraResonance-{tag}-win-x64-cpu.zip", hashlib.sha256(tag.encode()).hexdigest(), None
+
+    def download(partial, tag, filename, digest, limit):
+        partial.write_bytes(tag.encode())
+        return sync_update_mirror.verified_size(partial, digest, limit)
+
+    monkeypatch.setattr(sync_update_mirror, "sync_target", metadata)
+    monkeypatch.setattr(sync_update_mirror, "download_package", download)
+    sync_update_mirror.sync_channel(tmp_path, "experimental")
+    channel["current_tag"] = new
+    with monkeypatch.context() as ctx:
+        def fail_download(*args):
+            raise ValueError("incomplete package")
+        ctx.setattr(sync_update_mirror, "download_package", fail_download)
+        with pytest.raises(ValueError, match="incomplete"):
+            sync_update_mirror.sync_channel(tmp_path, "experimental")
+    pointer = tmp_path / "channels/experimental.json"
+    assert "current" not in json.loads(pointer.read_text())
+    sync_update_mirror.sync_channel(tmp_path, "experimental")
+    with serve_update_mirror.MirrorServer(("127.0.0.1", 0), tmp_path) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            for n, (headers, tag) in enumerate((({}, old), ({LAYOUT_HEADER: "wpf"}, new))):
+                with urlopen(Request(url + "/channels/experimental", headers=headers), timeout=3) as res:
+                    release = json.load(res)
+                assert release["tag"] == tag
+                assert release["sha256"] == hashlib.sha256(tag.encode()).hexdigest()
+                token = str(n) * 32
+                req = Request(url + "/queue/" + token, method="PUT", headers=headers,
+                              data=json.dumps({"tag": tag}).encode())
+                with urlopen(req, timeout=3):
+                    pass
+                with urlopen(Request(url + "/download/" + token, headers=headers), timeout=3) as res:
+                    assert res.read() == tag.encode()
+        finally:
+            server.shutdown()
+            thread.join()
+
+def test_transient_sharing_error_can_promote_staging_once(tmp_path, monkeypatch):
+    source, target = tmp_path / "unpack", tmp_path / "staging"
+    source.mkdir()
+    real_rename = os.rename
+    retries = []
+    def simulate_share(current, destination):
+        if not retries:
+            retries.append(current)
+            error = PermissionError("brief sharing violation")
+            error.winerror = 32
+            raise error
+        return real_rename(current, destination)
+    monkeypatch.setattr(updater.os, "rename", simulate_share)
+    updater._promote_staging_tree(source, target)
+    assert len(retries) == 1 and target.is_dir() and not source.exists()
