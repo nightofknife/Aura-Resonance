@@ -87,13 +87,13 @@ def playback_checkpoints(messages):
 
 
 @pytest.mark.parametrize("water_fails", [False, True], ids=["confirmed", "failed-water"])
-def test_freight_progress_reaches_desktop_host(attached, tmp_path, water_fails, monkeypatch):
+def test_freight_progress_reaches_desktop_host(attached, tmp_path, water_fails, monkeypatch, desktop_loop):
     _, game = attached
     cid = "offline-freight-water-failure" if water_fails else "offline-freight-recovery"
     game.update(context=ExecutionContext(cid=cid))
     inputs, water_screens, store = replay_game(monkeypatch, tmp_path, game, water_fails)
     messages = []
-    host = DesktopHost(tmp_path, lambda packet: messages.append(deepcopy(packet)))
+    host = DesktopHost(tmp_path, lambda packet: messages.append(deepcopy(packet)), loop=desktop_loop)
     request = RunRequest(PC_TRADE_TASK_REF, "货运", kind="trade_run", step="trade", inputs={
         "auto_passenger": True, "passenger_options": {"max_flyers": 70}, "auto_sparkling_water": True,
         "sparkling_water_start_threshold": 250, "sparkling_water_stop_threshold": 200,
@@ -101,7 +101,7 @@ def test_freight_progress_reaches_desktop_host(attached, tmp_path, water_fails, 
     bridge = host._bridge
     bus = RunnerEvents(bridge, cid)
     monkeypatch.setattr(bridge, "_runner_factory", lambda: bus)
-    monkeypatch.setattr(bridge, "_start_polling", lambda: None)  # Each publish drives one synchronous Qt poll.
+    monkeypatch.setattr(bridge, "_start_polling", lambda: None)  # Each publish drives one synchronous runner poll.
     monkeypatch.setattr(bridge, "refresh_history", lambda: None)
     monkeypatch.setattr(bridge, "refresh_target", lambda: None)
     # Start after the workflow's player-data preflight, then let the host dispatch its queued step.
@@ -122,8 +122,7 @@ def test_freight_progress_reaches_desktop_host(attached, tmp_path, water_fails, 
     # As in the YAML finish node, returning failed business evidence is a normal action return.
     bus.run = {"cid": cid, "status": "success", "final_result": {"user_data": final}}
     bridge.poll_current()
-    # Offline playback has no Qt event loop to run the host's queued drain callback.
-    host._drained()
+    desktop_loop.run_until_complete(asyncio.sleep(0))
 
     events = [m["data"] for m in messages if m["event"] == "progress"
               and m["data"].get("phase") == "event"]

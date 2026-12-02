@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 import os
 from pathlib import Path
@@ -9,14 +10,12 @@ import threading
 from typing import Any, Callable
 from uuid import uuid4
 
-from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, Signal, Slot
-
 from packages.aura_core.config.loader import get_config_value
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.logging.log_session import get_log_session, resolve_log_root
 from packages.aura_game.executable_locator import find_registry_executables, validate_executable_path
 from packages.resonance_desktop import logic
-from packages.resonance_gui.bridge import RunnerBridge
+from .bridge import RunnerBridge
 from packages.resonance_desktop.independent_progress_controller import IndependentProgressController
 from packages.resonance_desktop.update_checker import find_available_update
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA, battle_progress_summary
@@ -27,17 +26,15 @@ from .tasks import (
 )
 
 
-class DesktopHost(QObject):
-    request_received = Signal(object)
-    disconnected = Signal()
-    update_check_completed = Signal(str)
-
-    def __init__(self, root: Path, send: Callable[[dict[str, Any]], None]) -> None:
-        super().__init__()
+class DesktopHost:
+    def __init__(self, root: Path, send: Callable[[dict[str, Any]], None], *, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        self.closed = asyncio.Event()
+        self._disconnect_deadline: asyncio.TimerHandle | None = None
         self._root = root
         self._send = send
         self._settings = Settings(root)
-        self._bridge = RunnerBridge(parent=self)
+        self._bridge = RunnerBridge(loop=loop)
         self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
         self._bridge.set_target_executable_path(self._settings.target_executable_path())
         self._progress = IndependentProgressController(self._inspector)
@@ -68,28 +65,24 @@ class DesktopHost(QObject):
         self._shutdown_error = ""
         self._closed = False
         self._connected = True
-        self.request_received.connect(self._receive)
-        self.disconnected.connect(self._on_disconnect)
-        self.update_check_completed.connect(self._publish_available_update, Qt.ConnectionType.QueuedConnection)
-        self._bridge.tasksLoaded.connect(self._tasks_loaded)
-        self._bridge.historyLoaded.connect(self._history_loaded)
-        self._bridge.targetStatusChanged.connect(self._target_loaded)
-        self._bridge.inputBridgeStatusChanged.connect(self._bridge_status_loaded)
-        self._bridge.inputBridgeReinstallFinished.connect(self._bridge_reinstalled)
-        self._bridge.busyChanged.connect(self._busy_changed)
-        self._bridge.taskStarted.connect(self._started)
-        self._bridge.taskDispatched.connect(self._dispatched)
-        self._bridge.runUpdated.connect(self._run_updated)
-        self._bridge.cancelRequested.connect(self._cancel_requested)
-        self._bridge.taskFinished.connect(self._result)
-        self._bridge.taskFailed.connect(self._failure)
-        self._bridge.logMessage.connect(self._log_event)
-        self._bridge.closeCompleted.connect(self._bridge_closed)
-        self._bridge.closeFailed.connect(self._bridge_close_failed)
-        for signal in (self._bridge.battleProgress, self._bridge.tradeProgress, self._bridge.calculationRecordingProgress,
-                       self._bridge.eternalScuffleProgress, self._bridge.affixRefreshProgress,
-                       self._bridge.deepDiveLoopProgress, self._bridge.deepDivePlannedRunProgress):
-            signal.connect(self._backend_progress)
+        self._bridge.on("tasksLoaded", self._tasks_loaded)
+        self._bridge.on("historyLoaded", self._history_loaded)
+        self._bridge.on("targetStatusChanged", self._target_loaded)
+        self._bridge.on("inputBridgeStatusChanged", self._bridge_status_loaded)
+        self._bridge.on("inputBridgeReinstallFinished", self._bridge_reinstalled)
+        self._bridge.on("busyChanged", self._busy_changed)
+        self._bridge.on("taskStarted", self._started)
+        self._bridge.on("taskDispatched", self._dispatched)
+        self._bridge.on("runUpdated", self._run_updated)
+        self._bridge.on("cancelRequested", self._cancel_requested)
+        self._bridge.on("taskFinished", self._result)
+        self._bridge.on("taskFailed", self._failure)
+        self._bridge.on("logMessage", self._log_event)
+        self._bridge.on("closeCompleted", self._bridge_closed)
+        self._bridge.on("closeFailed", self._bridge_close_failed)
+        for event in ("battleProgress", "tradeProgress", "calculationRecordingProgress", "eternalScuffleProgress",
+                      "affixRefreshProgress", "deepDiveLoopProgress", "deepDivePlannedRunProgress"):
+            self._bridge.on(event, self._backend_progress)
         self._commands = {
             "get_state": self._get_state, "get_config": self._get_config, "save_config": self._save_config,
             "run_workflow": self._run_workflow, "run_tool": self._run_tool, "cancel": self._cancel,
@@ -101,20 +94,19 @@ class DesktopHost(QObject):
 
     def start_update_check(self) -> None:
         def run() -> None:
-            if latest_tag := find_available_update(base_path=self._root):
-                try:
-                    self.update_check_completed.emit(latest_tag)
-                except RuntimeError:
-                    return
+            try:
+                if latest_tag := find_available_update(base_path=self._root):
+                    self._loop.call_soon_threadsafe(self._publish_available_update, latest_tag)
+            except Exception:
+                if not self._loop.is_closed():
+                    logger.exception("[DesktopHost] update check failed")
 
         threading.Thread(target=run, name="aura-update-check", daemon=True).start()
 
-    @Slot(str)
     def _publish_available_update(self, latest_tag: str) -> None:
         if not self._shutdown:
             self._emit("update_available", {"latest_tag": latest_tag})
 
-    @Slot(object)
     def _receive(self, message: Any) -> None:
         request_id = message.get("id") if isinstance(message, dict) else None
         if type(request_id) not in (str, int):
@@ -145,7 +137,7 @@ class DesktopHost(QObject):
             self._send(message)
         except OSError:
             self._connected = False
-            QTimer.singleShot(0, self._on_disconnect)
+            self._loop.call_soon(self._on_disconnect)
 
     def _emit(self, event: str, data: dict[str, Any]) -> None:
         self._write({"event": event, "data": data})
@@ -306,7 +298,7 @@ class DesktopHost(QObject):
         for request in requests:
             self._mark(request.step, "waiting", "等待执行", request=request)
         self._publish_state()
-        QTimer.singleShot(0, self._advance)
+        self._loop.call_soon(self._advance)
         return {"accepted": True, "workflow_id": self._workflow_id}
 
     def _run_tool(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -332,7 +324,7 @@ class DesktopHost(QObject):
         self._last_result = None
         self._stopping = False
         self._publish_state()
-        QTimer.singleShot(0, self._dispatch)
+        self._loop.call_soon(self._dispatch, request)
         return {"accepted": True, "task_ref": request.task_ref, "task_id": request.task_id, "mode": request.mode}
 
     def _set_active(self, request: RunRequest) -> None:
@@ -355,10 +347,19 @@ class DesktopHost(QObject):
         self._mark(request.step, "running", f"正在执行{request.label}", request=request)
         self._dispatch()
 
-    def _dispatch(self) -> None:
+    def _dispatch(self, expected: RunRequest | None = None) -> None:
         request = self._active
-        if request is None or self._shutdown or self._stopping:
+        if request is None or (expected is not None and request is not expected) or self._shutdown or self._stopping:
             return
+        try:
+            self._dispatch_request(request)
+        except Exception as exc:
+            logger.exception("[DesktopHost] could not dispatch %s", request.task_ref)
+            self._failure({"stage": "run_task", "error": str(exc)})
+            if not self._bridge.busy:
+                self._busy_changed(False)
+
+    def _dispatch_request(self, request: RunRequest) -> None:
         self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
         if request.task_id and request.mode not in {"cache", "scan", "plan"}:
             shown_inputs = request.inputs.get("config", request.inputs) if request.task_id == "affix_refresh" else request.inputs
@@ -659,7 +660,7 @@ class DesktopHost(QObject):
             self._cid = ""
             if not self._workflow_active:
                 self._stopping = False
-            QTimer.singleShot(0, self._drained)
+            self._loop.call_soon(self._drained)
         self._publish_state()
 
     def _drained(self) -> None:
@@ -684,7 +685,7 @@ class DesktopHost(QObject):
             raise ValueError("force 必须为布尔值。")
         self._shutdown = True
         self._publish_state()
-        QTimer.singleShot(0, self._force_close if force else self._graceful_close)
+        self._loop.call_soon(self._force_close if force else self._graceful_close)
         return {"accepted": True, "pending": not self._closed, "force": force}
 
     def _graceful_close(self) -> None:
@@ -702,24 +703,33 @@ class DesktopHost(QObject):
             self._bridge.cancel_current()
 
     def _force_close(self) -> None:
-        if not self._closed:
+        if self._closed:
+            return
+        try:
             self._bridge.request_shutdown(force=True)
             self._bridge.close()
+        except Exception as exc:
+            logger.exception("[DesktopHost] forced shutdown failed")
+            self._bridge_close_failed(str(exc))
+        if not self._connected and not self._closed:
+            # No controller remains to acknowledge an unrecoverable shutdown failure.
+            self.closed.set()
 
     def _bridge_closed(self) -> None:
         self._closed = True
-        QTimer.singleShot(0, QCoreApplication.quit)
+        if self._disconnect_deadline is not None:
+            self._disconnect_deadline.cancel()
+        self.closed.set()
 
     def _bridge_close_failed(self, message: str) -> None:
         self._shutdown_error = message
         self._emit("failure", {**self._route(), "stage": "shutdown", "error": message, "failure_text": message})
         self._publish_state()
 
-    @Slot()
     def _on_disconnect(self) -> None:
         self._connected = False
+        if self._closed or self._disconnect_deadline is not None:
+            return
         self._shutdown = True
+        self._disconnect_deadline = self._loop.call_later(30, self._force_close)
         self._graceful_close()
-        if not self._closed:
-            # The controller is gone. Give its child time to finish cancellation.
-            QTimer.singleShot(30_000, self._force_close)

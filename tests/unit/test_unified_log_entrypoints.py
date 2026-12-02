@@ -325,9 +325,8 @@ def test_updater_self_check_without_log_root_remains_pure(monkeypatch, isolated_
     assert coordinator.get_session_descriptor() is None
 
 
-def test_gui_status_is_delivered_once_after_commit_and_filtered_by_bridge(tmp_path, isolated_logging):
-    from PySide6.QtCore import Qt
-    from packages.resonance_gui.bridge import RunnerBridge
+def test_desktop_bridge_status_is_delivered_once_after_commit_and_filtered_by_bridge(tmp_path, isolated_logging):
+    from packages.resonance_desktop_host.bridge import RunnerBridge
     from packages.aura_core.observability.logging.core_logger import logger
     descriptor = coordinator.start_session(tmp_path / "logs", descriptor={}, role="test_gui")
     path = Path(descriptor["log_path"])
@@ -340,8 +339,8 @@ def test_gui_status_is_delivered_once_after_commit_and_filtered_by_bridge(tmp_pa
     def observe_second(message):
         second_seen.append((message, path.read_text(encoding="utf-8")))
         second_ready.set()
-    first.logMessage.connect(observe_first, Qt.ConnectionType.DirectConnection)
-    second.logMessage.connect(observe_second, Qt.ConnectionType.DirectConnection)
+    first.on("logMessage", observe_first)
+    second.on("logMessage", observe_second)
     try:
         first._log_message("FIRST_GUI_STATUS")
         logger.debug("UNRELATED_DEBUG_RECORD")
@@ -370,11 +369,11 @@ def test_gui_status_is_delivered_once_after_commit_and_filtered_by_bridge(tmp_pa
     assert path.read_text(encoding="utf-8").count("[GuiStatus] FIRST_GUI_STATUS") == 1
 
 
-def test_offline_gui_without_session_emits_status_once(isolated_logging):
-    from packages.resonance_gui.bridge import RunnerBridge
+def test_desktop_bridge_without_session_emits_status_once(isolated_logging):
+    from packages.resonance_desktop_host.bridge import RunnerBridge
     bridge = RunnerBridge()
     seen = []
-    bridge.logMessage.connect(seen.append)
+    bridge.on("logMessage", seen.append)
     try:
         bridge._log_message("OFFLINE_GUI_STATUS")
         assert seen == ["OFFLINE_GUI_STATUS"]

@@ -14,7 +14,7 @@ from packages.aura_core.scheduler.cancellation import (
     begin_sync_action, end_sync_action, has_pending_sync_actions, clear_task_cancel,
 )
 from packages.aura_game.runner import EmbeddedGameRunner
-from packages.resonance_gui.bridge import RunnerBridge
+from packages.resonance_desktop_host.bridge import RunnerBridge
 from packages.resonance_desktop.logic import PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF, PC_TRADE_TASK_REF
 from plans.resonance_pc.src.services.input_bridge_service import ResonancePcInputBridgeService
 from plans.aura_base.src.platform.contracts import TargetRuntimeError
@@ -86,7 +86,7 @@ def test_gui_stays_busy_until_exit_including_poll_errors(monkeypatch):
     bridge._busy = True
     bridge._cancel_sent = True
     finished = []
-    bridge.taskFinished.connect(finished.append)
+    bridge.on("taskFinished", finished.append)
     monkeypatch.setattr(bridge, 'refresh_history', lambda: None)
     monkeypatch.setattr(bridge, 'refresh_target', lambda: None)
     bridge.poll_current()
@@ -126,7 +126,7 @@ def test_gui_closes_owned_input_after_root_and_child_drain(monkeypatch, task_ref
     gui._current_cid = cid
     gui._current_item = {'game_name': 'resonance_pc', 'task_ref': task_ref, 'label': 'test'}
     gui._busy = True
-    gui.taskFinished.connect(lambda run: closes.append('taskFinished'))
+    gui.on("taskFinished", lambda run: closes.append('taskFinished'))
     monkeypatch.setattr(gui, 'refresh_history', lambda: None)
     monkeypatch.setattr(gui, 'refresh_target', lambda: None)
 
@@ -217,9 +217,9 @@ def test_poll_failures_request_cancel_without_losing_cid_or_unlocking(monkeypatc
     bridge._current_cid = 'poll-error-task'
     bridge._current_item = {'label': 'test', 'timeout_sec': 0}
     bridge._busy = True
-    bridge.taskFinished.connect(finished.append)
-    bridge.taskFailed.connect(failures.append)
-    bridge.busyChanged.connect(busy_changes.append)
+    bridge.on("taskFinished", finished.append)
+    bridge.on("taskFailed", failures.append)
+    bridge.on("busyChanged", busy_changes.append)
     monkeypatch.setattr(bridge, 'refresh_history', lambda: None)
     monkeypatch.setattr(bridge, 'refresh_target', lambda: None)
     monkeypatch.setattr(bridge, "_run_item", lambda item: queue_advances.append(item))
@@ -268,8 +268,8 @@ def test_failed_poll_error_cancellation_keeps_lock_and_retries_until_confirmed_e
     bridge._current_cid = 'poll-error-cancel-retry'
     bridge._current_item = {'label': 'test', 'timeout_sec': 0}
     bridge._busy = True
-    bridge.taskFailed.connect(failures.append)
-    bridge.taskFinished.connect(finished.append)
+    bridge.on("taskFailed", failures.append)
+    bridge.on("taskFinished", finished.append)
     monkeypatch.setattr(bridge, 'refresh_history', lambda: None)
     monkeypatch.setattr(bridge, 'refresh_target', lambda: None)
     for _ in range(3):
