@@ -218,9 +218,9 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        bool record = args.Length == 3 && args[0] == "--record";
+        bool record = args.Length == 3 && args[0] is "--record" or "--record-reveal";
         if (!record && args.Length != 2 && !(args.Length == 4 && args[2] == "--screenshots"))
-            throw new ArgumentException("Expected success.jsonl failure.jsonl [--screenshots directory] or --record success.jsonl directory");
+            throw new ArgumentException("Expected success.jsonl failure.jsonl [--screenshots directory] or --record/--record-reveal success.jsonl directory");
         string? screenshots = args.Length == 4 ? Directory.CreateDirectory(args[3]).FullName : null;
 #pragma warning disable WPF0001
         var app = new Application { ThemeMode = ThemeMode.Light, ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -231,11 +231,12 @@ internal static partial class Program
         using var palette = new FluentPalette(app);
         if (record)
         {
-            RecordFreight(args[1], Directory.CreateDirectory(args[2]));
+            RecordFreight(args[1], Directory.CreateDirectory(args[2]), reveal: args[0] == "--record-reveal");
             return;
         }
         ProgressIntegrity.Check(args[0]);
         CheckFreightCamera();
+        CheckFreightReveal();
         Replay(args[0], false, screenshots);
         Replay(args[1], true, null);
         CheckNestedSequence(screenshots);

@@ -37,8 +37,9 @@ internal partial class ProgressTreeView : UserControl
     private bool _pendingReveal;
     private bool _revealQueued;
 
-    internal ProgressTreeView(string scope, string name, bool keepAncestorsVisible = false)
+    internal ProgressTreeView(string scope, string name, bool keepAncestorsVisible = false, Func<bool>? revealEnabled = null)
     {
+        _revealEnabled = revealEnabled ?? (() => SurfaceMotion.Enabled);
         InitializeComponent();
         _nodeAutomationPrefix = scope + "ProgressNode-";
         _keepAncestorsVisible = keepAncestorsVisible;
@@ -77,7 +78,17 @@ internal partial class ProgressTreeView : UserControl
         Unloaded += (_, _) => _cameraTimer.Stop();
         Diagram.SizeChanged += (_, _) => RequestCameraFrame();
         if (_keepAncestorsVisible)
+        {
             Diagram.ScrollChanged += (_, _) => UpdateSequenceContexts();
+            _entranceTimer.Tick += (_, _) => PaintEntrances();
+            Loaded += (_, _) => PresentFreightIfReady();
+            IsVisibleChanged += (_, _) =>
+            {
+                if (IsVisible) PresentFreightIfReady();
+                else EndEntrances();
+            };
+            Unloaded += (_, _) => EndEntrances();
+        }
     }
 
     internal void SetNodes(IReadOnlyList<ProgressTreeNode> nodes, string activeNodeId = "", FreightFocusSummary? summary = null)
@@ -165,9 +176,11 @@ internal partial class ProgressTreeView : UserControl
         var nextLayout = new List<LayoutKey>();
         var visible = new List<ProgressTreeNode>();
         CollectVisible(_nodes, 0);
+        HashSet<string>? previousIds = null;
         if (!_layout.SequenceEqual(nextLayout))
         {
             var focusedId = IsKeyboardFocusWithin ? (Keyboard.FocusedElement as Button)?.Tag as string : null;
+            if (_keepAncestorsVisible) previousIds = _cards.Keys.ToHashSet(StringComparer.Ordinal);
             _layout = nextLayout;
             _cards.Clear();
             _edges.Clear();
@@ -183,6 +196,7 @@ internal partial class ProgressTreeView : UserControl
         for (var index = 0; index < visible.Count; index++)
             UpdateFace(_cards[visible[index].Id], visible[index], nextLayout[index]);
         UpdateEdges(visible);
+        if (previousIds != null) StartEntrances(previousIds);
 
         void CollectVisible(IReadOnlyList<ProgressTreeNode> lane, int depth)
         {

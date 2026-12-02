@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -16,7 +17,8 @@ internal static partial class Program
 {
     private const int RecordingFps = 25;
 
-    private sealed record Beat(string Stage, string State, int Frames, string Key = "", string OperationState = "")
+    private sealed record Beat(string Stage, string State, int Frames, string Key = "", string OperationState = "",
+        bool FirstVisible = false)
     {
         internal bool Matches(JsonObject message)
         {
@@ -30,11 +32,24 @@ internal static partial class Program
         }
     }
 
-    private sealed record Clip(string Name, double WindowHeight, Beat[] Beats);
+    private sealed record Clip(string Name, double WindowHeight, Beat[] Beats, bool Reveal = false);
 
-    private static void RecordFreight(string trace, DirectoryInfo media)
+    private static void RecordFreight(string trace, DirectoryInfo media, bool reveal)
     {
         var packets = File.ReadLines(trace).Select(line => JsonNode.Parse(line)!.AsObject()).ToList();
+        if (reveal)
+        {
+            var entrance = new Clip("freight-step-reveal", 592, [
+                new("preparation", "visible", 43, FirstVisible: true), new("passenger_startup", "started", 19),
+                new("market", "started", 22), new("planning", "started", 17),
+                new("planning", "completed", 32), new("city_trade", "progress", 23, "city_trade.return", "completed"),
+                new("passenger_planning", "completed", 23),
+                new("passenger_recruit", "started", 45), new("passenger_recruit", "submitted", 16),
+                new("passenger_recruit", "completed", 32)
+            ], Reveal: true);
+            RecordClip(entrance, packets, media);
+            return;
+        }
         Clip market = new("market-planning", 489, [
             new("city", "completed", 13), new("market", "started", 40), new("market", "completed", 24),
             new("planning", "started", 41), new("planning", "completed", 54)
@@ -63,12 +78,13 @@ internal static partial class Program
         var model = new RunStatusModel(session, new WorkflowView(session), new ToolsView(session));
         var page = new RuntimeStatusView(model, session);
         var tree = (ProgressTreeView)page.FreightHost.Content;
-        var window = new Window { Content = page, Width = 1150, Height = clip.WindowHeight, Left = -20000, Top = -20000,
+        var window = new Window { Content = page, Width = clip.Reveal ? 1340 : 1150, Height = clip.WindowHeight, Left = -20000, Top = -20000,
             WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false };
         var publish = typeof(DesktopSession).GetMethod("Publish", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var work = Directory.CreateDirectory(Path.Combine(media.Parent!.FullName, "recording-frames", clip.Name));
         var samples = new List<object>();
         var marks = new List<object>();
+        var entrances = new List<object>();
         int cursor = 0, frame = 0;
         FrameSequence? sequence = null;
         try
@@ -77,16 +93,33 @@ internal static partial class Program
             foreach (var beat in clip.Beats)
             {
                 // Publish every intervening envelope in order. Hold only when an observed business event matches.
-                int index = packets.FindIndex(cursor, beat.Matches);
-                Require(index >= cursor, $"missing replay event: {beat}");
-                while (cursor <= index) { publish.Invoke(session, [packets[cursor++]]); Pump(); }
+                int index;
+                if (beat.FirstVisible)
+                {
+                    // Do not settle the initial tree: the first section appears before the business task-start packet.
+                    do
+                    {
+                        Require(cursor < packets.Count, "no preparation row in this replay");
+                        index = cursor++;
+                        publish.Invoke(session, [packets[index]]);
+                        Pump();
+                    } while (!page.FreightHost.IsVisible || FreightCard(tree, Preparation + "/target") == null);
+                    window.UpdateLayout();
+                }
+                else
+                {
+                    index = packets.FindIndex(cursor, beat.Matches);
+                    Require(index >= cursor, $"missing replay event: {beat}");
+                    while (cursor <= index) { publish.Invoke(session, [packets[cursor++]]); Pump(); }
+                }
                 if (sequence == null)
                 {
-                    SettleLayout(window);
+                    if (!beat.FirstVisible) SettleLayout(window);
                     Require(page.FreightHost.IsVisible, "the freight tree was not shown by the runtime page");
                     sequence = new FrameSequence(page.FreightHost, work);
                 }
                 var startFrame = frame;
+                var surfaces = clip.Reveal ? RevealSurfaces(tree) : [];
                 var timer = Stopwatch.StartNew();
                 for (int i = 0; i < beat.Frames; i++)
                 {
@@ -98,6 +131,15 @@ internal static partial class Program
                     Pump();
                     window.UpdateLayout();
                     sequence.Capture(frame);
+                    foreach (var (id, owner, surface) in surfaces)
+                    {
+                        var local = Bounds(surface, owner);
+                        var onScreen = Bounds(surface, page.FreightHost);
+                        entrances.Add(new { frame, id, opacity = Math.Round(surface.Opacity, 3),
+                            dx = Math.Round(local.X, 1), dy = Math.Round(local.Y, 1),
+                            x = Math.Round(onScreen.X, 1), y = Math.Round(onScreen.Y, 1),
+                            w = Math.Round(onScreen.Width, 1), h = Math.Round(onScreen.Height, 1) });
+                    }
                     samples.Add(new { frame, ms = Math.Round(timer.Elapsed.TotalMilliseconds, 1),
                         x = Math.Round(tree.Diagram.HorizontalOffset, 2), y = Math.Round(tree.Diagram.VerticalOffset, 2) });
                     frame++;
@@ -120,7 +162,7 @@ internal static partial class Program
             Require(errors.Count == 0, string.Join(Environment.NewLine, errors));
             var manifest = sequence!.Finish(frame);
             File.WriteAllText(Path.Combine(work.FullName, "capture.json"), JsonSerializer.Serialize(new {
-                fps = RecordingFps, samples, marks, uniqueFrames = sequence.UniqueFrames,
+                fps = RecordingFps, samples, marks, entrances, uniqueFrames = sequence.UniqueFrames,
                 width = sequence.Width, height = sequence.Height
             }));
             window.Close();
@@ -132,6 +174,21 @@ internal static partial class Program
             sequence?.WaitForImages();
             if (window.IsVisible) window.Close();
         }
+
+    }
+
+    private static List<(string Id, ContentControl Card, FrameworkElement Surface)> RevealSurfaces(ProgressTreeView tree)
+    {
+        const string prefix = "FreightProgressNode-";
+        var result = new List<(string, ContentControl, FrameworkElement)>();
+        foreach (var card in Elements(tree.Diagram).OfType<ContentControl>())
+        {
+            var automationId = AutomationProperties.GetAutomationId(card);
+            if (automationId.StartsWith(prefix, StringComparison.Ordinal) &&
+                card.Template?.FindName("FreightRevealSurface", card) is FrameworkElement surface)
+                result.Add((automationId[prefix.Length..], card, surface));
+        }
+        return result;
     }
 
     // Store each new WPF image once. The concat timestamps hold a stationary view without replaying duplicate frames.
@@ -148,7 +205,6 @@ internal static partial class Program
         internal int Width { get; }
         internal int Height { get; }
         internal int UniqueFrames => _images.Count;
-
         internal FrameSequence(FrameworkElement host, DirectoryInfo work)
         {
             _host = host;

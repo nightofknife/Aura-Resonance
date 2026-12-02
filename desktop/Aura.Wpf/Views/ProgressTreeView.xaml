@@ -88,7 +88,10 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ContentControl">
-                        <Border x:Name="Plate" Background="Transparent" BorderBrush="Transparent"
+                        <Border x:Name="FreightRevealSurface"
+                                RenderTransformOrigin="0.5,0.5"
+                                Opacity="{Binding Path=(local:ProgressTreeView.EntryOpacity), RelativeSource={RelativeSource TemplatedParent}}"
+                                RenderTransform="{Binding Path=(local:ProgressTreeView.EntryTransform), RelativeSource={RelativeSource TemplatedParent}}" Background="Transparent" BorderBrush="Transparent"
                                 BorderThickness="1" CornerRadius="5">
                             <Grid VerticalAlignment="Center">
                                 <Border Width="2" Margin="0,5" HorizontalAlignment="Left" CornerRadius="1"
@@ -102,14 +105,14 @@
                                     <Condition Property="Focusable" Value="True" />
                                     <Condition Property="IsMouseOver" Value="True" />
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HoverBrush}" />
+                                <Setter TargetName="FreightRevealSurface" Property="Background" Value="{DynamicResource HoverBrush}" />
                             </MultiTrigger>
                             <DataTrigger Binding="{Binding Content.Current, RelativeSource={RelativeSource Self}}" Value="True">
-                                <Setter TargetName="Plate" Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}" />
-                                <Setter TargetName="Plate" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
+                                <Setter TargetName="FreightRevealSurface" Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}" />
+                                <Setter TargetName="FreightRevealSurface" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
                             </DataTrigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource ShellCueBrush}" />
+                                <Setter TargetName="FreightRevealSurface" Property="BorderBrush" Value="{DynamicResource ShellCueBrush}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

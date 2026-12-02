@@ -45,3 +45,11 @@ enough to read. Both MP4 and looping GIF preserve the camera animation.
 ```powershell
 dotnet run --project tests/smoke/FreightProgressTreeChecks -- --record $success .pytest_tmp/freight-ergonomics/media
 ```
+
+Use the entrance replay to see child steps unfold from their parent. This saves
+a short GIF and MP4, along with the per-frame opacity and position samples in
+the adjacent recording-frames directory.
+
+```powershell
+dotnet run --project tests/smoke/FreightProgressTreeChecks -- --record-reveal $success .pytest_tmp/freight-reveal/media
+```
