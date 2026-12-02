@@ -68,7 +68,12 @@ local function interval_main(panel, rest, view, run, available, model)
     local advance = buttons and buttons.CubeRogueMain_Group_RestArea_Group_Next_Btn__Click
     local quit = buttons and buttons.CubeRogueMain_Group_CommonTopLeft_Btn_Return_Click
     if not visible(rest) or visible(view.Group_EventOptions) or not controller
-        or not controller.CanDealRotStuff() or not open or not advance or not quit then return end
+        or not controller.CanDealRotStuff() then return end
+    if type(advance) ~= 'function' then
+        panel.reason = 'interval_continue_callback_unavailable'
+        return
+    end
+    if not open or not quit then return end
 
     panel.party, panel.roster = {}, {}
     local included = {}
@@ -103,9 +108,8 @@ local function interval_main(panel, rest, view, run, available, model)
             end)
         end
     end
-    local next_button = rest.Group_Next and rest.Group_Next.Btn_
-    local can_continue = panel.available_count >= panel.required_count and next_button
-        and not next_button:IsNull() and next_button.isActiveAndEnabled and next_button:IsInteractable()
+    -- Continue through the game's handler using the live interval and roster.
+    local can_continue = panel.available_count >= panel.required_count
     interval_row(panel, panel.subject_id, 'continue', can_continue and function()
         local previous_config = model.restPanelCfg
         local trace = debug.getregistry()['AuraBridge.DeepDiveEventTrace.v1']
