@@ -14,6 +14,7 @@ DIAGNOSTICS = {
     "gpu": "tools.gpu_runtime_diagnostics",
     "window": "tools.window_visibility_monitor",
     "logs": "tools.log_analyzer",
+    "log-ipc": "tools.log_ipc_probe",
     "task-graph": "tools.task_graph_viewer",
     "state-map": "tools.state_map_inspector",
     "plan": "tools.plan_doctor",

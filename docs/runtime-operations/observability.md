@@ -233,3 +233,12 @@ scheduler 当前公开了若干查询接口：
 分析器同时支持旧格式和新增上下文字段，保留多行异常，按 CID、级别或关键字筛选。
 `TaskDispatch accepted` 只表示任务已提交；最终业务结果仍需检查
 `success`、`reason`、`failure_stage` 和 `failure_evidence`，不能仅看框架节点的 `success`。
+
+
+## 日志进程间通信探针
+
+从仓库根目录运行 `python -m tools diagnostics log-ipc`。探针使用独立会话、
+桌面宿主角色和三次子进程启动，检查日志连接、订阅、标记回执和刷盘。
+诊断压缩包默认保存在 `.runtime/log-ipc/`，可用 `--output-dir` 指定位置。
+退出码 0 表示探针通过，1 表示链路异常，2 表示报告生成失败。
+报告包含进程号和故障回溯，分享前请检查回溯中的本机路径。
