@@ -28,8 +28,6 @@ internal static class Launcher
     {
         var location = Assembly.GetExecutingAssembly().Location;
         var root = Path.GetDirectoryName(location);
-        if (string.Equals(Path.GetFileName(location), "AuraResonanceRuntime.exe", StringComparison.OrdinalIgnoreCase))
-            root = Directory.GetParent(root).FullName;
         var executable = Path.Combine(root, "runtime", "wpf", "Aura.Wpf.exe");
         var forwarded = new List<string>();
         bool check = false;

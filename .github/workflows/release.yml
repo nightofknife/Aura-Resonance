@@ -463,7 +463,10 @@ jobs:
           } else {
             throw "Experimental update index requires a numbered release tag. Received '$tag'."
           }
-          $json = @{ tag = $tag } | ConvertTo-Json -Compress
+          # Older installed updaters require the E.9 forwarding executable.
+          # E.9+ clients prefer current_tag and can verify packages without it.
+          $compatibilityTag = 'v1.12.2-E.9'
+          $json = @{ tag = $compatibilityTag; current_tag = $tag } | ConvertTo-Json -Compress
           $content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$json`n"))
           # Re-read both the tag and the blob SHA after a competing publication.
           for ($attempt = 1; $attempt -le 3; $attempt++) {
@@ -472,7 +475,11 @@ jobs:
             if ($LASTEXITCODE -eq 0) {
               $indexFile = $existing | ConvertFrom-Json
               $indexJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($indexFile.content))
-              $activeTag = ($indexJson | ConvertFrom-Json).tag
+              $heads = $indexJson | ConvertFrom-Json
+              $activeTag = if ($heads.current_tag) { $heads.current_tag } else { $heads.tag }
+              if ($heads.tag -cne $compatibilityTag) {
+                throw "Old clients must already be offered $compatibilityTag before publishing a forwarder-free package."
+              }
               if ($activeTag -cmatch $experimentalPattern) {
                 $activeVersion = [version]($Matches['base'])
                 $activeSerial = if ($Matches.ContainsKey('serial')) { [bigint]($Matches['serial']) } else { [bigint]0 }
@@ -482,6 +489,8 @@ jobs:
                 }
               }
               $writeArgs += @('-f', "sha=$($indexFile.sha)")
+            } else {
+              throw "Cannot verify the existing compatibility channel pointer."
             }
             gh api --method PUT $indexEndpoint @writeArgs --silent
             if ($LASTEXITCODE -eq 0) { exit 0 }

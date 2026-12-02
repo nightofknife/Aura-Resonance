@@ -1,4 +1,4 @@
-"""Exercise the source CLI and both portable WPF launch paths without starting a game."""
+"""Exercise the source CLI and the portable WPF launcher without starting a game."""
 
 from pathlib import Path
 import os
@@ -34,14 +34,12 @@ def test_packaged_launchers_forward_and_propagate_self_check_exit(tmp_path):
     wpf = install / "runtime/wpf/Aura.Wpf.exe"
     wpf.parent.mkdir(parents=True)
     launcher = install / "AuraResonanceGui.exe"
-    historical = install / "runtime/AuraResonanceRuntime.exe"
     env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), TMPDIR=str(tmp_path))
     def compile_exe(source, target, *args):
         subprocess.run([str(compiler), "/nologo", "/target:winexe", "/out:" + str(target),
                         *args, str(source)], env=env, check=True, timeout=30)
 
     compile_exe(ROOT / "packaging/launcher/Launcher.cs", launcher, "/reference:System.Windows.Forms.dll")
-    shutil.copyfile(launcher, historical)
     fake = tmp_path / "WpfProbe.cs"
     fake.write_text('''
 using System;
@@ -60,7 +58,7 @@ class WpfProbe {
     for index, (entry, options, expected, code) in enumerate([
         (launcher, [], [], 0),
         (launcher, ["--runtime-self-check"], ["--self-check"], 23),
-        (historical, ["--self-check", '带 "引号" 的路径' + chr(92)], ["--self-check", '带 "引号" 的路径' + chr(92)], 23),
+        (launcher, ["--self-check", '带 "引号" 的路径' + chr(92)], ["--self-check", '带 "引号" 的路径' + chr(92)], 23),
     ]):
         record = tmp_path / f"invocation-{index}.txt"
         env["WPF_TEST_RECORD"] = str(record)
