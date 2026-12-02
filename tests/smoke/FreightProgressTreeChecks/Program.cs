@@ -128,7 +128,11 @@ internal static partial class Program
                         CheckPreparationPreview(snapshot);
                         break;
                     case "market" when state == "started":
-                        if (!fail) CheckMarketSequence(window, page, view, snapshot, screenshots);
+                        if (!fail)
+                        {
+                            CheckMarketSequence(window, page, view, snapshot, screenshots);
+                            CheckFreightSummaryLayout(window, view, snapshot);
+                        }
                         marketSeen = true;
                         break;
                     case "market" when state == "completed":
@@ -214,8 +218,9 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args.Length != 2 && !(args.Length == 4 && args[2] == "--screenshots"))
-            throw new ArgumentException("Expected success.jsonl failure.jsonl [--screenshots directory]");
+        bool record = args.Length == 3 && args[0] == "--record";
+        if (!record && args.Length != 2 && !(args.Length == 4 && args[2] == "--screenshots"))
+            throw new ArgumentException("Expected success.jsonl failure.jsonl [--screenshots directory] or --record success.jsonl directory");
         string? screenshots = args.Length == 4 ? Directory.CreateDirectory(args[3]).FullName : null;
 #pragma warning disable WPF0001
         var app = new Application { ThemeMode = ThemeMode.Light, ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -224,7 +229,13 @@ internal static partial class Program
             { Source = new Uri("/Aura.Wpf;component/Theme.xaml", UriKind.Relative) });
         AppearanceTypography.Apply(14);
         using var palette = new FluentPalette(app);
+        if (record)
+        {
+            RecordFreight(args[1], Directory.CreateDirectory(args[2]));
+            return;
+        }
         ProgressIntegrity.Check(args[0]);
+        CheckFreightCamera();
         Replay(args[0], false, screenshots);
         Replay(args[1], true, null);
         CheckNestedSequence(screenshots);

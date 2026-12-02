@@ -140,7 +140,7 @@ internal partial class RuntimeStatusView : UserControl
         if (snapshot.Freight is not { } freight) return;
         var tree = freight.TreeSnapshot(_freightFocused ? CurrentCardState(snapshot, true) : freight.State);
         if (ReferenceEquals(_renderedFreight, tree)) return;
-        _freightTree.SetNodes(tree.Nodes, tree.ActiveNodeId);
+        _freightTree.SetNodes(tree.Nodes, tree.ActiveNodeId, tree.FreightSummary);
         _renderedFreight = tree;
     }
 

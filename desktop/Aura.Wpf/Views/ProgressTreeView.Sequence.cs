@@ -73,7 +73,7 @@ internal partial class ProgressTreeView
             }
             if (IsExpanded(node))
             {
-                var stem = SequenceEdge(node.Id, node.Children[0].Id, down: true);
+                var stem = SequenceEdge(node.Id, node.Children[0].Id, down: true, childDepth: depth + 1);
                 Grid.SetRow(stem, 2 * depth + 1);
                 Grid.SetColumn(stem, 2 * col);
                 grid.Children.Add(stem);
@@ -120,7 +120,7 @@ internal partial class ProgressTreeView
         }
     }
 
-    private Grid SequenceEdge(string from, string to, bool down)
+    private Grid SequenceEdge(string from, string to, bool down, int? childDepth = null)
     {
         var link = new Grid { IsHitTestVisible = false };
         AutomationProperties.SetAutomationId(link, $"FreightProgressEdge-{from}->{to}");
@@ -145,7 +145,7 @@ internal partial class ProgressTreeView
         AutomationProperties.SetAutomationId(arrow, down ? "SequenceArrowDown" : "SequenceArrowRight");
         link.Children.Add(shaft);
         link.Children.Add(arrow);
-        _edges.Add(new(shaft, from, to, down, arrow));
+        _edges.Add(new(shaft, from, to, down, arrow, childDepth));
         return link;
     }
 
@@ -161,8 +161,9 @@ internal partial class ProgressTreeView
     // If the current row ends here, the next step is in the enclosing sequence.
     private ProgressTreeNode? NextInSequence()
     {
-        if (_targetPath.Any(n => n.State is "failed" or "cancelled" or "stopping" or "stopped" or "blocked"
-            or "disconnected" or "unconfirmed" or "waiting_confirmation" or "awaiting_confirmation")) return null;
+        static bool Halted(string? state) => state is "failed" or "cancelled" or "stopping" or "stopped" or
+            "blocked" or "disconnected" or "unconfirmed" or "waiting_confirmation" or "awaiting_confirmation";
+        if (Halted(_freightSummary?.State) || _targetPath.Any(n => Halted(n.State))) return null;
         if (_targetPath.LastOrDefault() is { State: "running" or "starting" } group &&
             group.Children.FirstOrDefault(n => n.State == "waiting") is { } child)
             return child;
@@ -172,7 +173,7 @@ internal partial class ProgressTreeView
             bool after = false;
             foreach (var node in lane)
             {
-                if (after && node.State is "waiting" or "preview" or "starting")
+                if (after && node.State is "waiting" or "preview" or "starting" or "running")
                     return node;
                 if (node.Id == _targetPath[i].Id) after = true;
             }

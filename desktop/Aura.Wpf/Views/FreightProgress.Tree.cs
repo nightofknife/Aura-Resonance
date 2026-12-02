@@ -11,7 +11,11 @@ internal sealed partial class FreightProgress
     private const string TargetId = PreparationId + "/target", CityReadId = PreparationId + "/city";
     private static readonly string[] RunPreparation = ["passenger_startup", "target", "city", "market", "planning"];
     private static readonly string[] PreviewPreparation = ["market", "planning"];
-    private sealed record TreeFact(string Id, string Parent, string Label, string State, string Detail, string? Branch, long FirstSequence);
+    private sealed record TreeFact(string Id, string Parent, string Label, string State, string Detail, string? Branch, long FirstSequence)
+    {
+        internal FreightFocusSummary? Focus { get; init; }
+        internal (long? Current, long? Confirmed)? Cups { get; init; }
+    }
     private readonly Dictionary<string, TreeFact> treeFacts = new();
     private string treeFocus = PreparationId;
     private string terminalTreeDetail = "";
@@ -176,7 +180,8 @@ internal sealed partial class FreightProgress
         nodes.Add(Node(FinishId, "货运收尾", executed ? "completed" : done ? "skipped" : focus == FinishId && frozen ? runtime : "waiting",
             executed ? "任务已结束" : done ? "本次没有执行货运路线" : terminalTreeDetail, []));
         cachedRuntimeState = runtimeState;
-        return cachedTree = new(nodes, focus);
+        var snapshot = new ProgressTreeSnapshot(nodes, focus);
+        return cachedTree = snapshot with { FreightSummary = DescribeFocus(snapshot, runtime) };
     }
 
     private static string ReadableTreeDetail(string text) => string.Join(" · ", text.Split(" · ").Select(part => First(RuntimeText(part), part)));
@@ -383,7 +388,7 @@ internal sealed partial class FreightProgress
             {
                 // A quote can fail its guard after recruitment started but before submission.
                 if (stage == "passenger_recruit" && treeFacts.TryGetValue(group + "/submit", out var submit) &&
-                    submit.State == "running") treeFacts[submit.Id] = submit with { State = "skipped", Detail = TreeDescription(data, detail) };
+                    submit.State == "running") treeFacts[submit.Id] = submit with { State = "skipped", Detail = TreeDescription(data, detail), Focus = null };
                 return;
             }
         }
@@ -421,9 +426,12 @@ internal sealed partial class FreightProgress
                 });
             }
             if (key == "buy.confirming" && state == "completed" && !Yes(detail["bought_confirmed"]) ||
-                key == "sell.confirming" && state == "completed" && !Yes(detail["sold_confirmed"])) state = "unconfirmed";
+                key == "sell.confirming" && state == "completed" && !Yes(detail["sold_confirmed"]) ||
+                key == "travel.road_visible" && state == "completed" && !Yes(detail["horn_observed"])) state = "unconfirmed";
             WriteFact(group, action, label, state, description, branch);
             treeFocus = group + "/" + action;
+            if (DescribeTravel(action, state, detail) is { } travelFocus)
+                treeFacts[treeFocus] = treeFacts[treeFocus] with { Focus = travelFocus };
         }
         else if (Failure(state) || Stop(state)) RecordTreeFailure(group, data, detail);
         else if (state != "completed" || !Below(treeFocus, group)) treeFocus = group;

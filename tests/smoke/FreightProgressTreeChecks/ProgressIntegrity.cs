@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Aura.Wpf;
 
-internal static class ProgressIntegrity
+internal static partial class ProgressIntegrity
 {
     internal static void Check(string path)
     {
@@ -33,6 +33,7 @@ internal static class ProgressIntegrity
         CheckReplanning(events, plans[1], start, middle);
         CheckTrailer(events, start, middle);
         CheckTrade(events, start);
+        CheckFocusReceipts(events);
     }
 
     private static void CheckEventOwnership(List<JsonObject> events, string start)

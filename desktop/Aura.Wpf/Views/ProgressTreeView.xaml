@@ -56,7 +56,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel>
                     <TextBlock TextWrapping="Wrap" FontWeight="SemiBold"
-                               Foreground="{DynamicResource ForegroundBrush}" FontSize="{DynamicResource Aura.FontSize.13}"><Run Text="{Binding Number, Mode=OneWay}" Foreground="{DynamicResource CaptionBrush}" FontWeight="Normal"/><Run Text="{Binding Label, Mode=OneWay}"/></TextBlock>
+                               Foreground="{DynamicResource ForegroundBrush}" FontSize="{DynamicResource Aura.FontSize.13}"><Run Text="{Binding Label, Mode=OneWay}"/></TextBlock>
                     <WrapPanel Margin="0,3,0,0">
                         <local:DecorativeNavigationGlyph Text="{Binding Glyph}" FontFamily="{DynamicResource ShellIconFontFamily}"
                             Margin="0,0,4,0" FontSize="{DynamicResource Aura.FontSize.11}" VerticalAlignment="Center" />
@@ -79,22 +79,107 @@
                         Foreground="{DynamicResource CaptionBrush}" />
             </Grid>
         </DataTemplate>
+        <!-- The freight diagram uses light, quiet steps. Colour on the left edge
+             identifies the level; the glyph and the caption communicate status. -->
+        <Style x:Key="FreightStepStyle" TargetType="ContentControl">
+            <Setter Property="MinHeight" Value="48" />
+            <Setter Property="Padding" Value="9,5,6,5" />
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContentControl">
+                        <Border x:Name="Plate" Background="Transparent" BorderBrush="Transparent"
+                                BorderThickness="1" CornerRadius="5">
+                            <Grid VerticalAlignment="Center">
+                                <Border Width="2" Margin="0,5" HorizontalAlignment="Left" CornerRadius="1"
+                                        Background="{TemplateBinding BorderBrush}" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="Focusable" Value="True" />
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HoverBrush}" />
+                            </MultiTrigger>
+                            <DataTrigger Binding="{Binding Content.Current, RelativeSource={RelativeSource Self}}" Value="True">
+                                <Setter TargetName="Plate" Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}" />
+                                <Setter TargetName="Plate" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
+                            </DataTrigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource ShellCueBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <DataTemplate x:Key="FreightStepFace">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock x:Name="StepTitle" Grid.Column="1" Text="{Binding Label}" TextWrapping="Wrap"
+                           FontSize="{DynamicResource Aura.FontSize.14}" Foreground="{DynamicResource ForegroundBrush}" />
+                <local:DecorativeNavigationGlyph Text="{Binding Glyph}" FontFamily="{DynamicResource ShellIconFontFamily}"
+                           VerticalAlignment="Center" Margin="0,0,5,0" FontSize="{DynamicResource Aura.FontSize.12}" />
+                <local:DecorativeNavigationGlyph Grid.Column="2" Text="{Binding Chevron}" FontFamily="{DynamicResource ShellIconFontFamily}"
+                           VerticalAlignment="Center" Margin="3,0,0,0" FontSize="{DynamicResource Aura.FontSize.11}"
+                           Foreground="{DynamicResource CaptionBrush}" />
+                <TextBlock x:Name="StepNote" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Note}"
+                           Margin="0,2,0,0" FontSize="{DynamicResource Aura.FontSize.12}" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource CaptionBrush}" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Current}" Value="True">
+                    <Setter TargetName="StepTitle" Property="FontSize" Value="{DynamicResource Aura.FontSize.15}" />
+                    <Setter TargetName="StepTitle" Property="FontWeight" Value="SemiBold" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tone}" Value="Waiting">
+                    <Setter TargetName="StepTitle" Property="Foreground" Value="{DynamicResource CaptionBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tone}" Value="Failed">
+                    <Setter TargetName="StepNote" Property="Foreground" Value="{DynamicResource BattleFailedBrush}" />
+                    <Setter TargetName="StepNote" Property="TextWrapping" Value="Wrap" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
     </UserControl.Resources>
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <DockPanel x:Name="TrackingBar" Grid.Row="0" Margin="8,4,8,4" LastChildFill="True">
-            <Button x:Name="ResumeTrackingButton" Content="回到当前" DockPanel.Dock="Right" Margin="8,0,0,0"
-                    Style="{DynamicResource QuietButtonStyle}" Padding="8,3" Visibility="Collapsed"
-                    Click="ResumeTrackingClicked" />
-            <TextBlock x:Name="NextCaption" DockPanel.Dock="Right" Margin="14,0,0,0" MaxWidth="160"
-                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
-                       Style="{DynamicResource CaptionStyle}" />
-            <TextBlock x:Name="PathCaption" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                       Style="{DynamicResource CaptionStyle}" TextWrapping="NoWrap" />
-        </DockPanel>
+        <Border x:Name="TrackingBar" Grid.Row="0" Padding="8,4">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="ResumeTrackingButton" Content="回到当前" DockPanel.Dock="Right" Margin="8,0,0,0"
+                        Style="{DynamicResource QuietButtonStyle}" Padding="8,3" VerticalAlignment="Top"
+                        Visibility="Collapsed" Click="ResumeTrackingClicked" />
+                <StackPanel>
+                    <TextBlock x:Name="FreightContextCaption" Visibility="Collapsed" Margin="0,0,0,3"
+                               Style="{DynamicResource CaptionStyle}" TextWrapping="Wrap" />
+                    <WrapPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="PathCaption" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   Style="{DynamicResource CaptionStyle}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="FreightEvidenceCaption" Visibility="Collapsed" Margin="8,0,0,0"
+                                   VerticalAlignment="Center" FontSize="{DynamicResource Aura.FontSize.14}"
+                                   Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="NextCaption" Visibility="Collapsed" Margin="10,0,0,0" VerticalAlignment="Center"
+                                   Style="{DynamicResource CaptionStyle}" />
+                    </WrapPanel>
+                    <TextBlock x:Name="FreightDetailCaption" Visibility="Collapsed" Margin="0,4,0,0"
+                               Style="{DynamicResource CaptionStyle}" TextWrapping="Wrap" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
         <ScrollViewer x:Name="Diagram" Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                       CanContentScroll="False" PreviewMouseWheel="ScrollDiagram"
                       PreviewMouseLeftButtonDown="StartPan" PreviewMouseMove="PanDiagram"

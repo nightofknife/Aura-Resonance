@@ -9,30 +9,43 @@ internal sealed partial class FreightProgress
     {
         string leaf, label, note = TreeDescription(data, detail);
         var result = Object(data["result"]);
+        FreightFocusSummary? focus = null;
+        (long? Current, long? Confirmed)? cups = null;
         if (state == "skipped") return false;
         switch (stage)
         {
             case "passenger_recruit" when key.Length == 0:
                 if (raw == "submitted")
                 {
-                    leaf = "submit"; label = "提交揽客"; note = "已提交，等待核实传单扣除";
+                    leaf = "submit"; label = "提交揽客"; note = "已提交揽客请求";
                     state = "completed";
+                    focus = new("running", "等待核实传单扣除", "", note);
                 }
                 else if (state == "completed")
                 {
                     leaf = "receipt"; label = "核实传单扣除";
                     var reply = Object(data["recruitment"]);
                     var used = Integer(reply["flyers_used"]);
+                    var before = Integer(reply["flyers_before"]);
+                    var after = Integer(reply["flyers_remaining"]);
                     if (Yes(reply["success"]) && Yes(reply["success_marker_confirmed"]) && used > 0 &&
-                        Integer(reply["flyers_before"]) - Integer(reply["flyers_remaining"]) == used)
+                        before >= 0 && after >= 0 && before - after == used)
+                    {
                         note = $"实际扣除 {used} 张传单";
-                    else { state = "unconfirmed"; note = "尚未核实传单扣除数量"; }
+                        focus = new(state, "揽客完成", "", note);
+                    }
+                    else
+                    {
+                        state = "unconfirmed"; note = "尚未核实传单扣除数量";
+                        focus = new(state, "传单扣除未确认", note, "");
+                    }
                 }
                 else if (state == "running")
                 {
                     leaf = "submit"; label = "提交揽客";
                     var target = Text(Object(data["trip"])["to_city"]);
-                    note = target.Length == 0 ? "准备提交" : $"目的地：{target}";
+                    note = target.Length == 0 ? "准备提交" : $"乘客前往{target}";
+                    focus = new(state, "正在提交揽客请求", "", "");
                 }
                 else return false;
                 break;
@@ -42,9 +55,16 @@ internal sealed partial class FreightProgress
                 if (state == "completed" && Yes(settlement["success"]) && Text(settlement["status"]) == "completed")
                 {
                     var amount = Integer(settlement["ticket_revenue"]) ?? Integer(Object(settlement["revenue"])["ticket_revenue"]);
-                    note = amount is >= 0 ? $"实收票款 {amount:N0}" : "已确认结算，票款未读取";
+                    var ticketEvidence = amount is >= 0 ? $"实收票款 {amount:N0}" : "票款未读取";
+                    note = amount is >= 0 ? ticketEvidence : "已确认结算，票款未读取";
+                    focus = new(state, "客运结算完成", "", ticketEvidence);
                 }
-                else if (state == "completed") { note = "未收到客运结算回执"; state = "unconfirmed"; }
+                else if (state == "completed")
+                {
+                    note = "未收到客运结算回执"; state = "unconfirmed";
+                    focus = new(state, "客运结算未确认", note, "");
+                }
+                else focus = new(state, "正在办理客运结算", "", "");
                 break;
             case "sparkling_water":
                 var water = result["sparkling_water"] as JsonObject ?? result;
@@ -56,9 +76,24 @@ internal sealed partial class FreightProgress
                 if (number is > 0 && requested is > 0)
                     note = $"第 {number} / {requested} 杯";
                 else if (requested is > 0 && state == "running") note = $"准备饮用 {requested} 杯";
-                if (count is >= 0) note = string.Join(" · ", new[] { $"已确认 {count} 杯", note }.Where(s => s.Length > 0));
+                var previous = raw == "started" && key.Length == 0 ? null : treeFacts.GetValueOrDefault(group + "/consume")?.Cups;
+                cups = (number is > 0 ? number : previous?.Current, count is >= 0 ? count : previous?.Confirmed);
+                var evidence = cups.Value.Confirmed is { } confirmed ? $"已确认 {confirmed} 杯" : "";
+                string cause = First(RuntimeText(Text(water["reason"])), TreeDescription(data, detail), Text(water["reason"]));
+                if (Failure(state)) note = First(cause, "未收到饮用完成回执");
+                if (evidence.Length > 0) note = string.Join(" · ", new[] { evidence, note }.Where(s => s.Length > 0));
                 if (state == "completed" && key.Length == 0 && count is not > 0) state = "unconfirmed";
-                if (Failure(state)) note = First(note, "饮用未取得完成回执");
+                bool pendingCup = cups.Value.Current is { } active && (cups.Value.Confirmed ?? -1) < active;
+                string action = state switch
+                {
+                    "failed" or "blocked" => pendingCup ? $"第 {cups.Value.Current} 杯未确认" : "饮用气泡水未完成",
+                    "completed" => "气泡水饮用完成",
+                    "unconfirmed" => "气泡水用量未确认",
+                    _ when number > 0 && requested > 0 => $"正在饮用第 {number} / {requested} 杯",
+                    _ when requested > 0 => $"准备饮用 {requested} 杯气泡水",
+                    _ => "正在饮用气泡水"
+                };
+                focus = new(state, action, Failure(state) ? First(cause, "未收到饮用完成回执") : "", evidence);
                 break;
             case "bento" when key == "bento.consume" || key.Length == 0 && Integer(result["consumed_count"]) > 0:
                 leaf = "consume"; label = "食用便当";
@@ -93,6 +128,7 @@ internal sealed partial class FreightProgress
             treeFacts[group] = parent with { State = state, Detail = note };
         WriteFact(group, leaf, label, state, note);
         treeFocus = group + "/" + leaf;
+        if (focus != null) treeFacts[treeFocus] = treeFacts[treeFocus] with { Focus = focus, Cups = cups };
         return true;
     }
 }

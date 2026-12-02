@@ -5,4 +5,7 @@ internal sealed record ProgressTreeNode(string Id, string Label, string State, s
 {
     internal string BranchPoint { get; init; } = "";
 }
-internal sealed record ProgressTreeSnapshot(IReadOnlyList<ProgressTreeNode> Nodes, string ActiveNodeId);
+internal sealed record ProgressTreeSnapshot(IReadOnlyList<ProgressTreeNode> Nodes, string ActiveNodeId)
+{
+    internal FreightFocusSummary? FreightSummary { get; init; }
+}
