@@ -298,6 +298,70 @@ def test_disabled_recovery_ignores_snapshot_and_does_not_refresh(harness):
     assert result["sparkling_water"]["reason"] == "disabled"
 
 
+@pytest.mark.parametrize("auto_water", [False, True])
+def test_startup_profile_reads_manual_or_required_sections_once(harness, auto_water):
+    operations, state = harness
+    selected = [] if auto_water else ["sparkling_water"]
+    sections = ["fatigue", "sparkling_water"] if auto_water else ["sparkling_water"]
+
+    async def refresh(task_ref, params):
+        assert task_ref == "tasks:player_data_pc.yaml:player_data_refresh"
+        assert params == {"stages": ["profile"], "profile_sections": sections}
+        operations.append("startup_profile")
+        player = snapshot(remaining=2)
+        player["metadata"]["executed_profile_sections"] = sections
+        if not auto_water:
+            player.pop("status")
+        return {"player_data": player}
+
+    state["engine"] = SimpleNamespace(bind_execution=lambda _: SimpleNamespace(run_task=refresh))
+    result = run_harness(harness, auto_sparkling_water=auto_water, startup_refresh=selected, recovery_snapshot=None)
+    profile = result["startup_information"]["profile"]
+    assert profile["recovery"]["sparkling_water"]["remaining_free_uses"] == 2
+    assert ("status" in profile) is auto_water
+    assert operations.count("startup_profile") == 1 and operations[0] == "startup_profile"
+    if not auto_water:
+        assert not water_operations(operations) and "refresh_fatigue" not in operations
+
+
+@pytest.mark.parametrize(("manual", "expected"), [([], 750), (["cargo"], 1048)])
+def test_cargo_refresh_uses_the_live_maximum_only_when_selected(harness, monkeypatch, manual, expected):
+    original = trade.resonance_pc_trade_plan_optimal_route
+    observed = []
+
+    def planner(**request):
+        observed.append(request["cargo_capacity"])
+        return original(**request)
+
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
+    result = run_harness(harness, auto_sparkling_water=False, startup_refresh=manual, cargo_capacity=750,
+                         recovery_snapshot={"status": {"cargo": {"current": 1, "max": 1048}},
+                                            "recovery": {}, "metadata": {"persisted": True}})
+    assert observed and set(observed) == {expected}
+    assert result["input_snapshot"]["cargo_capacity"] == expected
+
+
+@pytest.mark.parametrize("refresh", (False, True))
+def test_city_reputation_refresh_supplies_levels_to_each_freight_plan(harness, monkeypatch, refresh):
+    original = trade.resonance_pc_trade_plan_optimal_route
+    observed = []
+    manual = {"default": 8, "overrides": {"4": 9, "12": 20, "18": 20}}
+    points = {"铁山城": 12223, "雪金城": 1798, "岚心城": 91979, "武林源": 85}
+
+    def planner(**request):
+        observed.append(request["city_prestige"])
+        return original(**request)
+
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", planner)
+    run_harness(harness, auto_sparkling_water=False, city_prestige=manual,
+                startup_refresh=["city_reputation"] if refresh else [],
+                recovery_snapshot={"status": {"city_reputation": points}, "recovery": {},
+                                   "metadata": {"persisted": True}})
+
+    expected = {"default": 8, "overrides": {"4": 9, "12": 13, "15": 20, "16": 20, "18": 3, "21": 0}}
+    assert observed and all(prestige == (expected if refresh else manual) for prestige in observed)
+
+
 @pytest.mark.parametrize("start,stop", [(None, 200), (300, None), (True, 0), (200, 200), (199, 200)])
 def test_enabled_water_requires_explicit_ordered_thresholds_before_ui(harness, start, stop):
     operations, _ = harness

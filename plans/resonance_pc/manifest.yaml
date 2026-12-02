@@ -1613,6 +1613,10 @@ exports:
       type: Any
       required: false
       default: null
+    - name: startup_refresh
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.finish_auto_cycle_trade
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_finish_auto_cycle_trade
@@ -4412,7 +4416,7 @@ exports:
   - id: trade_start_preflight_pc/trade_start_preflight_pc
     title: 跑商起始界面检查
     source: tasks/trade_start_preflight_pc.yaml
-    description: 检查客户区尺寸和站场主界面，开启客运时盘点已挂车厢并确认回站。
+    description: 检查客户区尺寸和站场主界面，按设置盘点已挂车厢并确认回站。
     role: internal
     domain: 商贸运输
   - id: use_trailer_service_pc/use_trailer_service_pc
@@ -4430,4 +4434,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-01T18:47:39Z'
+  generated_at: '2026-12-02T17:02:32Z'

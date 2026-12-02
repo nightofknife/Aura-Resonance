@@ -16,6 +16,7 @@ from packages.resonance_desktop.config_repository import (
 )
 from packages.resonance_desktop.run_failure import present_run_failure
 from packages.resonance_shared.freight_parameters import validate_freight_recovery_thresholds
+from packages.resonance_shared.freight_startup import startup_profile_sections
 
 from .settings import (
     GAME_EXECUTABLE, GAME_INTEGER_RANGES, WORKFLOW_LABELS, Settings, csv_ids, integer, object_value,
@@ -190,14 +191,10 @@ def prepare_workflow(
                                            timeout, step=step))
             elif step == "trade":
                 trade = freight_inputs(settings, inputs)
-                resources = []
-                if trade.get("auto_sparkling_water") or trade.get("plan_sparkling_water"):
-                    resources.append("sparkling_water")
-                if trade.get("auto_bento"):
-                    resources.append("bento_count")
-                if resources:
+                profile_sections = startup_profile_sections(trade)
+                if profile_sections:
                     requests.append(RunRequest(logic.PC_PLAYER_DATA_REFRESH_TASK_REF, "货运前数据刷新",
-                                               {"stages": ["profile"], "profile_sections": ["fatigue", *resources]},
+                                                {"stages": ["profile"], "profile_sections": profile_sections},
                                                timeout, step="refresh_recovery", parent="trade"))
                 requests.append(RunRequest(logic.PC_TRADE_TASK_REF, label, trade, timeout, "trade_run", step))
             elif step == "battle":

@@ -107,9 +107,9 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
     prestige = {"default": 20, "overrides": {}} if prestige is None else prestige
     if not isinstance(prestige, dict) or not isinstance(prestige.get("overrides", {}), dict):
         raise ValueError("city_prestige must contain default and overrides")
-    integer("city_prestige.default", prestige.get("default", 20), minimum=1, maximum=20)
+    integer("city_prestige.default", prestige.get("default", 20), maximum=20)
     for value in prestige.get("overrides", {}).values():
-        integer("city_prestige.overrides", value, minimum=1, maximum=20)
+        integer("city_prestige.overrides", value, maximum=20)
     result["city_prestige"] = prestige
     taxes = result.get("city_tax_rates_bps")
     taxes = {} if taxes is None else taxes

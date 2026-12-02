@@ -159,7 +159,9 @@ class TrainFormationBrowser:
             while end not in names:
                 previous_low, previous_high = low, high
                 previous_numbers = tuple(car["number"] for car in self.frame["cars"]) if check_length else ()
-                self.pan(391, -self.pan_distance if end == 1 else self.pan_distance)
+                delta = -self.pan_distance if end == 1 else self.pan_distance
+                # The browsing carousel keeps moving if released at the end of a fast drag.
+                self.pan(391, delta, hold=.30 if check_length else .04)
                 self.read_cars(page, check_length=check_length, previous_numbers=previous_numbers)
                 low, high = record_visible()
                 if high < previous_low - 1 or low > previous_high + 1:

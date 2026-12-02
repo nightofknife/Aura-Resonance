@@ -229,14 +229,6 @@ class CarriageStock:
         self._catalog = []
         self._uncertain = False
 
-    @classmethod
-    async def read(cls, carriage_pool, *, context, engine, cargo_capacity, seat_capacity=None):
-        pool = normalize_carriage_pool(carriage_pool)
-        result = await engine.bind_execution(context).run_task(COUNT_TASK, {})
-        counts, train_capacity = validate_carriage_snapshot(result)
-        return cls(counts, pool, cargo_capacity=cargo_capacity,
-                   seat_capacity=seat_capacity, train_capacity=train_capacity)
-
     @property
     def current_id(self):
         return _formation_id(self.mounted)

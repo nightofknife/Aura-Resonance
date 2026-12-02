@@ -19,6 +19,7 @@ from .bridge import RunnerBridge
 from packages.resonance_desktop.independent_progress_controller import IndependentProgressController
 from packages.resonance_desktop.update_checker import find_available_update
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA, battle_progress_summary
+from packages.resonance_shared.freight_startup import startup_profile_summary
 
 from .settings import GAME_EXECUTABLE, GAME_NAME, Settings, object_value
 from .tasks import (
@@ -607,14 +608,8 @@ class DesktopHost:
     def _finish_recovery(self, result: dict[str, Any], sections: list[str]) -> tuple[str, str]:
         player = logic.validate_recovery_refresh(result, sections)
         self._recovery_snapshot = player
-        fatigue = player["status"]["fatigue"]
-        recovery = player.get("recovery", {})
-        resources = [f"疲劳 {fatigue['current']}/{fatigue['max']}"]
-        if (water := recovery.get("sparkling_water")) is not None and "sparkling_water" in sections:
-            resources.append(f"气泡水 {water['remaining_free_uses']}/{water['daily_free_limit']} 次")
-        if (bento := recovery.get("bento_count")) is not None and "bento_count" in sections:
-            resources.append(f"便当 {bento['count']} 份")
-        return "success", f"货运前数据已刷新：{'，'.join(resources)}，数据已保存（CID: {self._cid}）"
+        resources = startup_profile_summary(player, sections)
+        return "success", f"货运前数据已刷新：{resources}，数据已保存（CID: {self._cid}）"
 
     def _abort_workflow(self, message: str, payload: dict[str, Any]) -> None:
         if not self._workflow_error:

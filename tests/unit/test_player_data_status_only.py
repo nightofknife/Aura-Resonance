@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
+from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS
 from plans.resonance_pc.src.actions import player_data_pc_actions as player_data
 
 
@@ -82,7 +83,9 @@ def test_profile_refresh_only_reads_status_and_commits_after_success(tmp_path, m
         assert "profile" not in result
         assert result["metadata"]["executed_stages"] == ["profile"]
         assert result["metadata"]["executed_profile_sections"] == ["cargo", "clarity", "fatigue"]
-        assert result["metadata"]["skipped_profile_sections"] == ["sparkling_water", "bento_count", "work_meals", "love_bentos"]
+        assert result["metadata"]["skipped_profile_sections"] == [
+            *PROFILE_DETAIL_LABELS, "sparkling_water", "bento_count", "work_meals", "love_bentos",
+        ]
         assert "recovery" not in result
         saved = service.read(player_data.USER_INFO_FILE)
         assert "profile" not in saved
@@ -104,3 +107,44 @@ def test_profile_retirement_preserves_unrelated_keys_and_unselected_data():
     assert old == original
     location_only = player_data._merge_latest(old, {"location": {"current_city": "海角城"}}, section_updated_at={"location": "new"}, updated_at="new")
     assert location_only["profile"] == original["profile"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_expanded_profile_persists_selected_fields_after_return(tmp_path, monkeypatch, fail):
+    service = PersistentDataService(tmp_path)
+    initial = {"status": {"cargo": {"current": 2, "max": 900}, "city_reputation": {"旧城": 10}},
+               "metadata": {"profile_section_updated_at": {"cargo": "old"}}}
+    service.set(player_data.USER_INFO_FILE, [], initial)
+    fields = {"trade_level": 80, "passenger_level": 30, "manufacturing_level": 19,
+              "city_reputation": {"甲城": 120, "乙城": 0}, "environmental_reputation": 2119}
+    calls = []
+
+    def scan(sections):
+        assert sections == list(fields)
+        calls.append("details")
+        if fail:
+            raise player_data.StopTaskException("Incomplete city reputation list", success=False)
+        return fields
+
+    monkeypatch.setattr(player_data, "_wait_for_any_marker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(player_data, "_open_profile_panel", lambda *args, **kwargs: calls.append("profile"))
+    monkeypatch.setattr(player_data, "_close_profile_panel_to_main", lambda *args: calls.append("main"))
+    monkeypatch.setattr(player_data, "_best_effort_return_to_main", lambda *args: calls.append("cleanup"))
+    monkeypatch.setattr(player_data, "ProfileDetailsReader", lambda *args: SimpleNamespace(read=scan))
+    inputs = dict(stages=["profile"], profile_sections=list(fields), app=object(), ocr=object(), vision=object(),
+                  persistent_data=service)
+    if fail:
+        with pytest.raises(player_data.StopTaskException, match="Incomplete city"):
+            player_data.resonance_pc_player_data_refresh(**inputs)
+        assert calls == ["profile", "details", "cleanup"]
+        assert PersistentDataService(tmp_path).read(player_data.USER_INFO_FILE) == initial
+        return
+    result = player_data.resonance_pc_player_data_refresh(**inputs)
+    assert calls == ["profile", "details", "main"]
+    assert result["status"] == fields
+    assert result["metadata"]["executed_profile_sections"] == list(fields)
+    saved = player_data.load_pc_user_info(PersistentDataService(tmp_path))
+    assert saved["status"] == {**initial["status"], **fields}
+    assert saved["metadata"]["profile_section_updated_at"] == {
+        **initial["metadata"]["profile_section_updated_at"], **result["metadata"]["profile_section_updated_at"],
+    }

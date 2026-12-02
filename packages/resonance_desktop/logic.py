@@ -17,6 +17,9 @@ from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_CAPE_ISLAND_ACTION, cape_island_phase, effective_freight_inputs,
 )
+from packages.resonance_shared.freight_startup import (
+    normalize_startup_refresh, recovery_snapshot_task_input, validate_recovery_refresh,
+)
 from packages.resonance_shared.market_proxy import (
     normalize_market_proxy,
     validate_market_refresh_interval_minutes,
@@ -266,6 +269,8 @@ TRADE_STAGE_LABELS = {
     "planning": "规划路线",
     "reposition": "前往线路起点",
     "passenger_startup": "识别客运信息",
+    "startup_profile": "刷新开局个人数据",
+    "carriages": "盘点已挂车厢",
     "passenger_planning": "安排附加客运",
     "passenger_recruit": "传单揽客",
     "passenger_settlement": "客运结算",
@@ -309,7 +314,7 @@ PASSENGER_REASON_LABELS = {
     "cleanliness_too_low": "清洁度过低，无法揽客",
 }
 
-FREIGHT_PREPARATION_STAGES = {"target", "passenger_startup", "city", "market", "planning"}
+FREIGHT_PREPARATION_STAGES = {"target", "startup_profile", "carriages", "passenger_startup", "city", "market", "planning"}
 
 FREIGHT_PHASE_LABELS = {
     "passenger_recruit": "传单揽客",
@@ -747,6 +752,8 @@ def reduce_workflow_freight_progress(
         elif stage == "passenger_startup" and event_state == "skipped":
             reason = str((state.summary.get("passenger") or {}).get("stop_reason") or "")
             state.preparation_detail = PASSENGER_REASON_LABELS.get(reason, state.preparation_detail)
+        elif stage in {"startup_profile", "carriages", "passenger_startup"} and data.get("message"):
+            state.preparation_detail += f" · {data['message']}"
         state.preparation_state = _freight_view_state(event_state) if preparation_failed else "completed" if stage == "planning" and event_state == "completed" else "running"
         if stage == "market" and data.get("source"):
             state.market_source = str(data["source"])
@@ -1293,77 +1300,6 @@ def validate_prison_products_refresh(result: Mapping[str, Any]) -> dict[str, Any
     return copy.deepcopy(dict(player))
 
 
-def validate_recovery_refresh(
-    result: Mapping[str, Any], expected_sections: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """Require fatigue and recovery resources from this refresh, never cached data."""
-    player = result.get("player_data")
-    if not isinstance(player, Mapping):
-        raise ValueError("恢复资源刷新未返回用户数据。")
-    metadata = player.get("metadata")
-    if not isinstance(metadata, Mapping) or metadata.get("persisted") is not True:
-        raise ValueError("恢复资源刷新未确认数据已保存。")
-    status = player.get("status")
-    fatigue = status.get("fatigue") if isinstance(status, Mapping) else None
-    if not isinstance(fatigue, Mapping):
-        raise ValueError("恢复资源刷新缺少当前疲劳结果。")
-    current = fatigue.get("current")
-    maximum = fatigue.get("max")
-    if type(current) is not int or type(maximum) is not int or current < 0 or maximum <= 0:
-        raise ValueError("当前疲劳或疲劳上限无效。")
-    recovery = player.get("recovery")
-    selected = metadata.get("executed_profile_sections")
-    if not isinstance(selected, list):
-        selected = list(recovery) if isinstance(recovery, Mapping) else []
-    if expected_sections is not None and not set(expected_sections).issubset(selected):
-        raise ValueError("恢复资源刷新未执行本次勾选的全部项目。")
-    selected = list(expected_sections) if expected_sections is not None else selected
-    if any(section in selected for section in ("sparkling_water", "bento_count")) and not isinstance(recovery, Mapping):
-        raise ValueError("恢复资源刷新缺少恢复资源结果。")
-    if "sparkling_water" in selected:
-        water = recovery.get("sparkling_water")
-        if not isinstance(water, Mapping):
-            raise ValueError("恢复资源刷新缺少气泡水结果。")
-        remaining, limit = water.get("remaining_free_uses"), water.get("daily_free_limit")
-        if (type(remaining) is not int or type(limit) is not int
-                or not 1 <= limit <= 6 or not 0 <= remaining <= limit
-                or water.get("requires_refresh") is True):
-            raise ValueError("气泡水剩余次数或每日上限无效。")
-    if "bento_count" in selected:
-        bento = recovery.get("bento_count")
-        if (not isinstance(bento, Mapping) or type(bento.get("count")) is not int
-                or not 0 <= bento["count"] <= 12 or bento.get("requires_refresh") is True):
-            raise ValueError("便当总数无效，应为 0–12 份。")
-    return copy.deepcopy({key: value for key, value in player.items() if key != "prison_products"})
-
-
-def recovery_snapshot_task_input(player: Mapping[str, Any]) -> dict[str, Any]:
-    """Project snapshot fields without weakening the runner's value validation."""
-    fatigue = player["status"]["fatigue"]
-    recovery = player.get("recovery") or {}
-    metadata = player["metadata"]
-    projected = {
-        "status": {"fatigue": {"current": fatigue["current"], "max": fatigue["max"]}},
-        "recovery": {},
-        "metadata": {"persisted": metadata["persisted"]},
-    }
-    profile_times = metadata.get("profile_section_updated_at") or {}
-    window = metadata.get("fatigue_window")
-    observed_at = profile_times.get("fatigue") if isinstance(profile_times, Mapping) else None
-    if isinstance(window, str) and window and isinstance(observed_at, str) and observed_at:
-        projected["metadata"].update(fatigue_window=window, fatigue_observed_at=observed_at)
-    if "sparkling_water" in recovery:
-        water = recovery["sparkling_water"]
-        projected["recovery"]["sparkling_water"] = {
-            "remaining_free_uses": water["remaining_free_uses"],
-            "daily_free_limit": water["daily_free_limit"],
-            "requires_refresh": water.get("requires_refresh", False),
-        }
-    if "bento_count" in recovery:
-        projected["recovery"]["bento_count"] = {"count": recovery["bento_count"]["count"]}
-    return projected
-
-
 def extract_trade_route(payload: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     result = extract_final_result(payload)
     return [dict(item) for item in (result.get("route") or []) if isinstance(item, Mapping)]
@@ -1644,6 +1580,9 @@ def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, A
     normalized.pop("prison_products", None)
     # A legacy input must still go through the fresh-run preflight.
     normalized.pop("freight_resume_run_id", None)
+    startup_refresh = normalize_startup_refresh(normalized.pop("startup_refresh", None))
+    if startup_refresh:
+        normalized["startup_refresh"] = startup_refresh
     if "carriage_pool" in normalized:
         normalized["carriage_pool"] = normalize_carriage_pool(normalized["carriage_pool"])
     if "auto_passenger" in normalized or "passenger_options" in normalized:
