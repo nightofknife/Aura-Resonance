@@ -112,6 +112,44 @@ def test_multi_section_save_failure_keeps_file_and_cached_values(tmp_path, monke
     assert host.get("settings")["history_limit"] == 25
     assert host.get("settings")["hotkeys"] == {"start": "", "stop": ""}
     assert not list(tmp_path.glob("*.tmp"))
+    monkeypatch.undo()
+    assert host.save("settings", {"hotkeys": {"start":"Ctrl+F8","stop":"F7"}})["hotkeys"]["stop"] == "F7"
+
+
+def test_overlapping_process_writes_retain_each_process_keys(tmp_path):
+    import time
+
+    script = '''
+import sys, time
+from pathlib import Path
+from packages.resonance_desktop.portable_settings import PortableSettings, Status
+root, name = Path(sys.argv[1]), sys.argv[2]
+storage = PortableSettings(root / "gui-settings-layout-v2.ini")
+storage.setValue("workflow/" + name, name)
+(root / (name + ".ready")).touch()
+deadline = time.monotonic() + 15
+while not (root / "go").exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+storage.sync()
+assert storage.status() == Status.NoError
+'''
+    procs = [subprocess.Popen([sys.executable, "-B", "-c", script, str(tmp_path), key])
+             for key in ("first", "second")]
+    try:
+        limit = time.monotonic() + 15
+        while len(list(tmp_path.glob("*.ready"))) < 2:
+            assert time.monotonic() < limit
+            time.sleep(.02)
+        (tmp_path / "go").touch()
+        for proc in procs:
+            assert proc.wait(timeout=20) == 0
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    storage = PortableSettings(tmp_path / PORTABLE_SETTINGS_FILENAME)
+    assert [storage.value("workflow/" + k) for k in ("first", "second")] == ["first", "second"]
 
 
 @pytest.mark.parametrize(("first","second"), [("Ctrl++","Ctrl+Shift+="),("Return","Enter"),("Shift+Tab","Backtab")])
