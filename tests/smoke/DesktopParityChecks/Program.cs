@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Aura.Wpf;
 
@@ -85,6 +86,7 @@ internal static class Program
             Require(baseline["parity_peer"]?.GetValue<bool>() == true, "A test protocol peer must own the action transport.");
             window.Show();
             await CheckSettings(window, session);
+            CheckPrisonStageEditor(window);
             var workflow = new WorkflowView(session);
             var tools = new ToolsView(session);
             await CheckWorkflow(window, session, workflow, tools);
@@ -98,6 +100,40 @@ internal static class Program
             await session.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
             window.Close();
         }
+    }
+
+    private static IEnumerable<T> Controls<T>(DependencyObject parent) where T : FrameworkElement
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T control) yield return control;
+            foreach (var nested in Controls<T>(child)) yield return nested;
+        }
+    }
+
+    private static void CheckPrisonStageEditor(Window window)
+    {
+        var editor = new PrisonStageEditor();
+        window.Content = editor;
+        window.UpdateLayout();
+        var operation = Controls<ComboBox>(editor).Single();
+        var add = Controls<Button>(editor).Single(b => b.Content?.ToString() == "加入执行顺序");
+        // These public action IDs also form the PRISON_STAGE_TASKS contract validated by the host tests.
+        string[] stages = ["inspect_people", "admit", "facility", "procurement", "collect_raw", "maintain_raw",
+            "staff", "collect_products", "schedule", "verify_production", "read_orders", "deliver_orders",
+            "weekly_orders", "inventory", "withdraw", "capture"];
+        Require(operation.Items.Count == stages.Length, "Unexpected prison stage options");
+        foreach (string id in stages)
+        {
+            operation.SelectedItem = operation.Items.Cast<IndependentUi.Option<string>>().Single(item => item.Value == id);
+            Click(add);
+        }
+        var draft = editor.ReadStages();
+        Require(draft.Select(node => node!["operation"]!.ToString()).SequenceEqual(stages.Prepend("capture").SkipLast(1)),
+            "Prison editor did not preserve stage ordering or move capture to the first step.");
+        Require(draft.First(row => row!["operation"]!.ToString() == "schedule")!["inputs"]?["duration_hours"]?.GetValue<int>() == 8,
+            "Production scheduling lost its example inputs.");
     }
 
     private static async Task CheckSettings(Window window, DesktopSession session)
