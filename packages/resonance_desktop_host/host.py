@@ -324,7 +324,7 @@ class DesktopHost:
         self._last_result = None
         self._stopping = False
         self._publish_state()
-        self._loop.call_soon(self._dispatch)
+        self._loop.call_soon(self._dispatch, request)
         return {"accepted": True, "task_ref": request.task_ref, "task_id": request.task_id, "mode": request.mode}
 
     def _set_active(self, request: RunRequest) -> None:
@@ -347,9 +347,9 @@ class DesktopHost:
         self._mark(request.step, "running", f"正在执行{request.label}", request=request)
         self._dispatch()
 
-    def _dispatch(self) -> None:
+    def _dispatch(self, expected: RunRequest | None = None) -> None:
         request = self._active
-        if request is None or self._shutdown or self._stopping:
+        if request is None or (expected is not None and request is not expected) or self._shutdown or self._stopping:
             return
         try:
             self._dispatch_request(request)

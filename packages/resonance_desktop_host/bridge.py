@@ -780,12 +780,14 @@ class RunnerBridge:
             self._poll_timer = self._loop.call_later(0.5, self._poll_tick)
 
     def _poll_tick(self) -> None:
-        self._poll_timer = None
+        timer = self._poll_timer
         try:
             self.poll_current()
         finally:
-            if self._current_cid and not self._shutdown_requested.is_set():
-                self._start_polling()
+            if timer is not None and self._poll_timer is timer:
+                self._poll_timer = None
+                if self._current_cid and not self._shutdown_requested.is_set():
+                    self._start_polling()
 
     def _stop_polling(self) -> None:
         if self._poll_timer is not None:

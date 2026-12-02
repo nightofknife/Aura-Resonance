@@ -107,6 +107,34 @@ def test_deferred_dispatch_failure_releases_workflow(tmp_path, monkeypatch, desk
     assert not host._workflow_active and not host._busy() and not host._pending
 
 
+def test_cancel_before_dispatch_cannot_start_its_replacement_twice(tmp_path, monkeypatch, desktop_loop):
+    host = DesktopHost(tmp_path, lambda msg: None, loop=desktop_loop)
+    launched = []
+    monkeypatch.setattr(host, "_dispatch_request", lambda request: launched.append(request.task_ref))
+    host._accept_run(RunRequest("mock:cancelled", "首项"))
+    assert host._cancel({})["accepted"]
+    host._accept_run(RunRequest("mock:replacement", "接续项"))
+    desktop_loop.run_until_complete(asyncio.sleep(0))
+    assert launched == ["mock:replacement"]
+
+
+def test_unconfirmed_battle_close_stops_timer_while_retaining_identity(desktop_loop):
+    bridge = RunnerBridge(loop=desktop_loop)
+    bridge._current_cid = "holding-cleanup-lock"
+    bridge._current_item = {"task_ref": logic.PC_BATTLE_TASK_REF, "label": "作战"}
+    bridge._close_after_battle = bridge._busy = True
+    bridge._runner = SimpleNamespace(poll_events=lambda **kwargs: [],
+                                     get_run=lambda cid: {"cid": cid, "status": "failed"})
+    failures = []
+    bridge.on("closeFailed", failures.append)
+    bridge._start_polling()
+    desktop_loop.run_until_complete(asyncio.sleep(1.1))
+    assert bridge.busy and bridge.current_cid == "holding-cleanup-lock"
+    assert len(failures) == 1 and bridge._poll_timer is None
+    bridge._reset_current()
+    bridge.close()
+
+
 @pytest.mark.parametrize("shutdown", [True, False], ids=["shutdown-with-open-stdin", "eof"])
 def test_real_host_jsonl_without_qt(tmp_path, shutdown):
     # Children use this path as well. An optional import caught in production must still fail this check.
