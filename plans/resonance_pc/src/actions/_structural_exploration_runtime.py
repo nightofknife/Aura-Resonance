@@ -263,6 +263,10 @@ class StructuralRuntime:
                 raise StructuralExplorationError('structural_native_template_unavailable', {'template': relative})
             self.native_images[relative] = native
         native = self.native_images[relative]
+        template_crop = item.get('template_crop')
+        if template_crop is not None:
+            left, top, right, bottom = map(int, template_crop)
+            native = native[top:bottom, left:right]
         x, y, w, h = map(int, roi)
         actual = frame.rgb_image()[y:y+h, x:x+w]
         if actual.shape[:2] != (h, w) or native.shape[:2] != (h, w):

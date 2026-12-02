@@ -1,10 +1,12 @@
-"""Exercise native hunt transitions with a scripted OCR stream and clock."""
+"""Exercise native structural hunt selection and monitoring."""
 
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from plans.resonance_pc.src.actions import _structural_exploration_runtime as structural
 
@@ -18,6 +20,29 @@ START_ONLY = [text("开始作战", 999, 629)]
 IN_FIGHT = [text("130", 560, 260)]
 VICTORY = [text("清剿完成", 635, 190)]
 STOPPED_MAP = [text("开启自动讨伐", 160, 640), text("全域勘测", 1100, 605)]
+
+
+@pytest.mark.parametrize(("state", "label_rgb", "expected"), [
+    ("selected", (40, 47, 46), True),
+    ("unselected", (255, 255, 255), False),
+])
+def test_card_selection_uses_the_configured_template_crop(state, label_rgb, expected):
+    runtime = structural.StructuralRuntime(["birch_buoy"], ui=None, execution=None)
+    card = runtime.native["cards"]["1"]
+    template = card[f"state_{state}"]
+    left, top, right, bottom = template["template_crop"]
+    with Image.open(structural.PLAN / template["template"]) as image:
+        native = np.asarray(image.convert("RGBA"))
+    crop = native[top:bottom, left:right]
+    alpha = crop[:, :, 3:4] / 255.
+
+    frame_rgb = np.full((720, 1280, 3), 80, dtype=np.uint8)
+    x, y, width, height = card["state_roi"]
+    frame_rgb[y:y+height, x:x+width] = np.rint(crop[:, :, :3] * alpha + 80 * (1 - alpha))
+    x, y, width, height = card["label_roi"]
+    frame_rgb[y:y+height//4, x:x+width] = label_rgb
+
+    assert runtime._card_selection(SimpleNamespace(rgb_image=lambda: frame_rgb), card) is expected
 
 
 def scripted_monitor(monkeypatch, samples):
