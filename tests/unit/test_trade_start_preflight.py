@@ -123,4 +123,4 @@ def test_carriage_inventory_pauses_before_releasing_the_drag(monkeypatch):
     assert browser.read_formation(VIEW, check_length=True, first_view_ready=True) == [
         str(number) for number in range(1, 11)
     ]
-    assert swipes == [(820, .30), (820, .30)]
+    assert swipes == [(820, .40), (820, .40)]
