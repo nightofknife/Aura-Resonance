@@ -103,8 +103,12 @@
                             <TextBlock x:Name="RecentReceipt" Style="{StaticResource OptionalCaption}"
                                        Foreground="{DynamicResource SupportAccentBrush}" />
                         </StackPanel>
-                        <Button x:Name="ResetButton" Grid.Column="1" Content="复位视角" Click="ResetCamera" Margin="8,0,0,0"
-                                Style="{DynamicResource QuietButtonStyle}" Padding="7,4" VerticalAlignment="Top" AutomationProperties.Name="复位棋盘视角" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                            <TextBlock x:Name="RunStrategy" Style="{StaticResource OptionalCaption}"
+                                       VerticalAlignment="Center" AutomationProperties.Name="本局运行打法" />
+                            <Button x:Name="ResetButton" Content="复位视角" Click="ResetCamera" Margin="8,0,0,0"
+                                    Style="{DynamicResource QuietButtonStyle}" Padding="7,4" AutomationProperties.Name="复位棋盘视角" />
+                        </StackPanel>
                     </Grid>
                     <Grid Grid.Row="1" x:Name="Viewport" ClipToBounds="True" MinHeight="140" SizeChanged="ViewportResized">
                         <local:DiveCubeCanvas x:Name="Board" RenderTransformOrigin="0.5,0.5">

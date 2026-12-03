@@ -2,7 +2,7 @@
 
 入口：`tasks:consciousness_deep_dive_loop_pc.yaml:consciousness_deep_dive_loop_pc`，方案 `resonance_pc`。
 
-在 GUI 的「小任务 → 识海深潜」里选择下潜深度、开局策略和循环次数，然后点「开始完整循环」。任务启动时保存配置，每局开局都用同一组选择。
+在 WPF 的「独立功能 → 识海深潜 → 完整循环」选择下潜深度、开局策略、运行打法和循环次数，再点「开始深潜循环」。每局都使用本次启动时的选择。运行打法会保留至下次使用，也适用于「运行当前关卡」。
 
 | 任务输入 | 可选值 | 默认值 |
 | --- | --- | --- |
@@ -10,6 +10,7 @@
 | `count_failed_runs` | 是否把已结算并返回首页的失败局也计入循环次数。 | `false` |
 | `dive_depth` | 整数 `1`～`7` 对应深度Ⅰ～Ⅶ。是否解锁由游戏当前账号决定。 | `1` |
 | `opening_strategy` | 源流之策 `source`、盈缺之策 `waxing_waning`、回生之策 `revival`、捍卫之策 `defense` | `source` |
+| `strategy` | 刷灵感 `encounter_then_inspiration`、刷分 `score`、速通 `speedrun` | `encounter_then_inspiration` |
 
 启动时必须在识海深潜活动首页，连续两次读取客户端页面确认。通过桥接进入「开始下潜」后，如果游戏打开上次未提交的策略或编队草稿，确认页面后返回深度页并应用本轮设置。
 

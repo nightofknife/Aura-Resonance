@@ -12,7 +12,7 @@ internal sealed partial class DiveSceneReader(DiveDisplayCatalog catalog)
     private DiveBoard? _cachedBoard;
     internal DiveScene? Current { get; private set; }
 
-    internal DiveScene Read(JsonObject outer, bool loop, string routeCid, string outcome = "running")
+    internal DiveScene Read(JsonObject outer, bool loop, string routeCid, string outcome = "running", string requestedStrategy = "")
     {
         bool terminal = outcome is "success" or "completed" or "failed" or "blocked" or "stopped" or "cancelled";
         if (!loop && outer["desktop_progress"] is JsonObject persisted &&
@@ -108,7 +108,9 @@ internal sealed partial class DiveSceneReader(DiveDisplayCatalog catalog)
             Remaining(hud, "moves"), Remaining(hud, "rotations"), Nonnegative(hud, "collected_count"),
             Nonnegative(hud, "inspiration_total"), prediction, probability, headline, detail, board,
             terminal && action?.State != "confirmed" ? null : action, panel, members,
-            lastPanel?.Receipt.Length > 0 ? lastPanel : null);
+            lastPanel?.Receipt.Length > 0 ? lastPanel : null,
+            First(Field(sample, "strategy"), Field(outer, "strategy"), requestedStrategy,
+                Current?.RunKey == runKey ? Current.Strategy : ""));
     }
 
     private static int? Nonnegative(JsonNode? data, string field) => Int(Get(data, field)) is >= 0 and var n ? n : null;

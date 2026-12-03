@@ -115,6 +115,8 @@ public partial class DiveSceneView : UserControl
         Prediction.Text = string.IsNullOrWhiteSpace(scene?.Prediction) ? "暂无预测" : scene.Prediction;
         Probability.Text = scene?.Probability ?? "";
         Phase.Text = string.IsNullOrWhiteSpace(scene?.Phase) ? "识海深潜" : scene.Phase;
+        RunStrategy.Text = ToolsView.DiveRunStrategies.TryGetValue(scene?.Strategy ?? "", out var strategy)
+            ? $"打法　{strategy}" : "";
         Detail.Text = scene?.Detail ?? "";
         RecentReceipt.Text = panel == null && scene?.LastReceipt is { Receipt.Length: > 0 } lastReceipt
             ? $"最近结果 · {lastReceipt.Receipt}" : "";

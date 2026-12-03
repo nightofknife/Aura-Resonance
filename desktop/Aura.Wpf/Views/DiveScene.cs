@@ -11,4 +11,4 @@ internal sealed record DiveMember(int Id, string Name);
 internal sealed record DiveScene(string RunKey, int? Wins, int? Round, int? Plane, int? RoundsLeft,
     int? Moves, int? Rotations, int? InspirationCount, int? InspirationTotal, string Prediction,
     string Probability, string Phase, string Detail, DiveBoard? Board, DiveAction? Action,
-    DivePanel? Panel, IReadOnlyList<DiveMember> Party, DivePanel? LastReceipt = null);
+    DivePanel? Panel, IReadOnlyList<DiveMember> Party, DivePanel? LastReceipt = null, string Strategy = "");

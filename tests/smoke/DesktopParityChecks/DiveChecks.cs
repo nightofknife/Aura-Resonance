@@ -44,7 +44,7 @@ internal static partial class Program
         var runtime = new RuntimeStatusView(model, session);
         var sample = BoardPacket(3,"child","cycle4");
         var outer = new JsonObject { ["cid"]=cid, ["cycle_cid"]="cycle4", ["stage"]="single", ["status"]="running",
-            ["completed_runs"]=3, ["run_index"]=4, ["attempt_index"]=4, ["wins"]=2, ["sequence"]=3, ["planned_run"]=sample };
+            ["strategy"]="score", ["completed_runs"]=3, ["run_index"]=4, ["attempt_index"]=4, ["wins"]=2, ["sequence"]=3, ["planned_run"]=sample };
         async Task<DiveScene> Send()
         {
             await session.CallAsync("test_dive_progress", new { sample=outer });
@@ -55,7 +55,8 @@ internal static partial class Program
         Require(scene is { Round:4, Wins:2, Moves:1, Rotations:1, Board.Size:3, Action.State:"planned" } &&
             scene.Board.Nodes.Count==54 && scene.Prediction.Contains("2.3") && scene.Probability.Contains("76") &&
             scene.Party.Count==2 && scene.Party.All(p=>!p.Name.StartsWith("角色 #")), "Unconfirmed or incomplete board readings");
-        Require(Controls<DiveSceneView>(tools).Any(view=>view.IsVisible),"Independent tool report did not show the cube");
+        Require(scene.Strategy == "score" && Controls<DiveSceneView>(tools).Any(view => view.IsVisible &&
+            view.RunStrategy.Text.Contains("刷分")), "Independent tool report did not show the cube and the active strategy");
 
         window.Content=runtime;
         await Until(()=>Controls<DiveSceneView>(runtime).Any(view=>view.IsVisible),"Runtime status did not show the same dive");
@@ -118,11 +119,13 @@ internal static partial class Program
         var progress=route.DeepClone().AsObject();
         progress["name"]="task.resonance_pc_deep_dive_planned_run_progress";progress["phase"]="event";
         progress["payload"]=BoardPacket(5,cid,"");
+        progress["payload"]!["strategy"]="speedrun";
         var state=route.DeepClone().AsObject();state["busy"]=true;state["workflow_active"]=false;state["latest_progress"]=progress.DeepClone();
         var publish=typeof(DesktopSession).GetMethod("Publish",BindingFlags.NonPublic|BindingFlags.Instance)!;
         void Send(string name,JsonObject data) => publish.Invoke(session,[new JsonObject { ["event"]=name,["data"]=data }]);
         Send("state",state);
-        Require(model.Current.Dive is { Board.Size:5, Round:1, Wins:0 },"Restoring a standalone task lost its observed five-layer board");
+        Require(model.Current.Dive is { Board.Size:5, Round:1, Wins:0, Strategy:"speedrun" },
+            "Restoring a standalone task lost its observed five-layer board or running strategy");
         progress["cid"]="retired-single";progress["payload"]!["plane_index"]=8;Send("progress",progress);
         Require(model.Current.Dive?.Plane==1,"Foreign standalone task changed the restored view");
     }

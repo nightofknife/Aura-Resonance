@@ -17,6 +17,12 @@ namespace Aura.Wpf;
 public partial class ToolsView
 {
     private static readonly string[] DiveDepths = ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ"];
+    internal static readonly IReadOnlyDictionary<string, string> DiveRunStrategies = new Dictionary<string, string>
+    {
+        ["encounter_then_inspiration"] = "刷灵感",
+        ["score"] = "刷分",
+        ["speedrun"] = "速通"
+    };
     private static readonly Dictionary<string, string> OpeningStrategies = new()
     {
         ["source"] = "源流之策", ["waxing_waning"] = "盈缺之策",
@@ -79,7 +85,7 @@ public partial class ToolsView
         content.Children.Add(loopOptions);
 
         var plannedOptions = Stack();
-        plannedOptions.Children.Add(Caption("从当前棋盘或位面间隙开始。每回合重新读盘，优先提高限期内遇到奇点的概率，同概率时优先获取灵感。无法补齐五人时停在结算画面。"));
+        plannedOptions.Children.Add(Caption("从当前棋盘或位面间隙开始，每回合按所选打法重新规划。无法补齐五人时停在结算画面。"));
         var safety = new IntegerBox("自动运行回合安全上限", 1, 100, 100)
         {
             ToolTip = "跨位面累计棋盘回合。达到上限后停在关卡内。完整循环的每局默认上限为 100 回合。"
@@ -87,6 +93,10 @@ public partial class ToolsView
         Row(plannedOptions, "自动运行回合安全上限", safety);
         content.Children.Add(plannedOptions);
 
+        var runStrategy = Choice(DiveRunStrategies.Select(pair => new Option<string>(pair.Key, pair.Value)),
+            First(Field(config, "strategy"), "encounter_then_inspiration"));
+        runStrategy.ToolTip = "优先确保能在剩余回合内遇到奇点。刷灵感优先收集灵感，刷分尽量多走回合，速通尽早相遇。";
+        Row(content, "运行打法", runStrategy);
         var retry = new IntegerBox("每场最多重打次数", 0, int.MaxValue, Int(Get(config, "battle_retry_limit")) ?? 0)
         {
             ToolTip = "每场分别计数。完整循环在结算后继续下一局。"
@@ -96,6 +106,7 @@ public partial class ToolsView
         JsonObject Persisted()
         {
             var inputs = policies!.Collect();
+            inputs["strategy"] = Pick<string>(runStrategy);
             inputs["battle_retry_limit"] = retry.Value;
             inputs["count_failed_runs"] = countFailed.IsChecked == true;
             return inputs;
@@ -110,6 +121,11 @@ public partial class ToolsView
             Margin = new Thickness(0, 8, 0, 0)
         });
         retry.Changed += Persist;
+        runStrategy.SelectionChanged += async (_, _) =>
+        {
+            Persist();
+            await SavePendingConfigAsync();
+        };
         countFailed.Checked += (_, _) => Persist();
         countFailed.Unchecked += (_, _) => Persist();
 
@@ -228,7 +244,7 @@ public partial class ToolsView
     private Report DiveRunReport(ToolRun run, JsonObject payload, string outcome, string reason = "")
     {
         var loop = run.Action.Mode == "loop";
-        var scene = (run.DiveReader ??= CreateDiveReader()).Read(payload, loop, run.Cid, outcome);
+        var scene = (run.DiveReader ??= CreateDiveReader()).Read(payload, loop, run.Cid, outcome, Field(run.Inputs, "strategy"));
         var completed = Int(payload["completed_runs"]);
         var goal = Int(payload["loop_count"] ?? run.Inputs["loop_count"]);
         return new Report(outcome, scene.Phase, DiveReason(First(reason, Field(payload, "reason"))),

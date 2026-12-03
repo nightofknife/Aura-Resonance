@@ -12,6 +12,7 @@ from packages.resonance_desktop.hotkeys import validate_hotkeys
 from packages.resonance_desktop.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS, selected_reward_components
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
+from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
 
 
@@ -35,7 +36,7 @@ TOOL_KEYS = {
     "affix_refresh": ("affix_refresh/inputs_json",),
     "eternal_scuffle": ("eternal_scuffle/coins_per_run", "eternal_scuffle/run_count"),
     "calculation_recording": ("calculation_recording/target_progress",),
-    "deep_dive": ("deep_dive/battle_retry_limit", "deep_dive/count_failed_runs"),
+    "deep_dive": ("deep_dive/battle_retry_limit", "deep_dive/count_failed_runs", "deep_dive/strategy"),
 }
 TOOL_ALIASES = {"player_data_refresh": "player_data", "consciousness_deep_dive": "deep_dive"}
 DEEP_DIVE_POLICIES = {
@@ -171,7 +172,12 @@ class Settings:
         }
 
     def _deep_dive(self) -> dict[str, Any]:
+        try:
+            strategy = normalize_run_strategy(self.storage.value("deep_dive/strategy", ENCOUNTER_THEN_INSPIRATION))
+        except ValueError:
+            strategy = ENCOUNTER_THEN_INSPIRATION
         result = {
+            "strategy": strategy,
             "battle_retry_limit": self._read_int("deep_dive/battle_retry_limit", 0, 0, 2_147_483_647),
             "count_failed_runs": bool_setting(self.storage.value("deep_dive/count_failed_runs", False)),
         }
@@ -337,10 +343,12 @@ class Settings:
                 raise ValueError("虚演刻录目标进度必须为 20、40、60、80 或 100。")
             self.repository.save_calculation_recording_target(target)
         elif task_id == "deep_dive":
+            strategy = normalize_run_strategy(value["strategy"])
             retries = integer(value["battle_retry_limit"], 0, 2_147_483_647, "每场最多重打次数")
             count_failed = value["count_failed_runs"]
             if type(count_failed) is not bool:
                 raise ValueError("失败局是否记录必须为布尔值。")
+            self.storage.setValue("deep_dive/strategy", strategy)
             self.storage.setValue("deep_dive/battle_retry_limit", retries)
             self.storage.setValue("deep_dive/count_failed_runs", count_failed)
             for key, normalize in DEEP_DIVE_POLICIES.items():

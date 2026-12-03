@@ -164,12 +164,7 @@ public partial class ToolsView : UserControl
         InitializeComponent();
 
         _configTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        _configTimer.Tick += async (_, _) =>
-        {
-            _configTimer.Stop();
-            try { await FlushConfigAsync(); }
-            catch (Exception error) { SetNotice("保存工具设置失败：" + error.Message, error: true); }
-        };
+        _configTimer.Tick += async (_, _) => await SavePendingConfigAsync();
 
         InitializeCatalog();
         ReportToggle.Click += (_, _) => ToggleReport(PointerNavigation);
@@ -606,6 +601,13 @@ public partial class ToolsView : UserControl
             // Keep the last valid configuration while a numeric field is being edited.
             _invalidConfigDrafts.Add(key);
         }
+    }
+
+    private async Task SavePendingConfigAsync()
+    {
+        _configTimer.Stop();
+        try { await FlushConfigAsync(); }
+        catch (Exception error) { SetNotice("保存工具设置失败：" + error.Message, error: true); }
     }
 
     private async Task FlushConfigAsync()
