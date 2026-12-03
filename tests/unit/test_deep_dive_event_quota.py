@@ -104,6 +104,73 @@ def test_losing_a_round_cannot_confirm_a_move_from_reset_counters():
     assert not state['actions']
 
 
+@pytest.mark.parametrize('callback_request,rounds_used,moves_total', [(229, 7, 1), (229, 8, 2), (228, 7, 1)])
+def test_elite_battle_move_replans_from_the_returned_board(
+        tmp_path, monkeypatch, callback_request, rounds_used, moves_total):
+    now = 0.
+    monkeypatch.setattr(run, 'time', SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    before = dict(BEFORE, plane_index=3, rounds_used=7, rounds_remaining=3, rotations_used=0,
+                  collected_count=2, inspiration_total=2)
+    destination = dict(face=4, row=1, col=3)
+    action = dict(action_id='move', kind='move', phase='node_entered', before_hud=before,
+                  binding={'native_cell': destination})
+    context = create_context('elite_battle', 'player_move_node', now, source_action_id='move')
+    context.update(native_entry_submitted=True, entry_event_check={})
+    map_id = 89400010
+    state = dict(status='running', phase='event_dispatch', pending_action=action, event_stack=[context],
+                 observation_backend='bridge', layout={'native_board': {'map_id': map_id}}, plan={'old': True},
+                 output_dir=str(tmp_path), event_history=[], actions=[], reward_ledger={}, scan_epoch=31,
+                 plane_index=3, plane_epoch='third', map_revision=80, pose_epoch=0, turns_completed=13,
+                 plane_turns=7, safety_round_limit=25)
+    trace = dict(status='active', map_id=map_id, player=destination, records=[
+        dict(protocol='cube.move', coord='1:3:4', stage='send', sequence=229),
+        dict(protocol='cube.move', coord='1:3:4', stage='callback_returned', request=callback_request),
+    ])
+    run._read_entered_node_event(state, context, trace)
+    context.update(phase='battle_rewards', victory=True)
+    board = dict(valid=True, scene='board', player_turn=True, source='bridge', map_id=map_id)
+    enemy = dict(board, scene='enemy_turn', player_turn=False, enemy_turn=True)
+    fresh = dict(before, rounds_used=rounds_used, moves_total=moves_total)
+    native_board = dict(map_id=map_id, size=4, turn=dict(fresh, move_distance=1))
+    bridge = SimpleNamespace(read_deep_dive_board=lambda: native_board)
+    app = SimpleNamespace(controller=SimpleNamespace(bridge=bridge))
+    layout = dict(coordinate_frame='native_board', status='complete', layout_complete=True, cells=[],
+                  singularity_cell=dict(face=1, row=1, col=1), player_cell=destination, known_cells=96,
+                  native_board=native_board)
+    monkeypatch.setattr(run, 'layout_from_board', lambda _board: layout)
+
+    async def poll(observation, hud=None):
+        nonlocal now
+        now += .5
+        await run._advance_state(state, app, None, None, None, observation, hud or {})
+
+    async def play():
+        for _ in range(4):
+            await poll(enemy)
+        assert state['phase'] == 'verify_move' and not state['actions']
+        for _ in range(4):
+            await poll(board, dict(before, moves_used=2, rotations_used=1))
+        assert state['phase'] == 'verify_move' and not state['actions']
+        await poll(board, fresh)
+        assert state['phase'] == 'verify_move' and not state['actions']
+        await poll(board, fresh)
+        if callback_request != 229:
+            assert state['phase'] == 'verify_move' and not state['actions']
+            return
+        assert state['phase'] == 'scan_turn'
+        assert state['layout'] is state['plan'] is None
+        assert state['turns_completed'] == 13 + (rounds_used - 7)
+        assert state['actions'][0]['confirmation_evidence']['move_receipt']['request'] == 229
+        for _ in range(4):
+            await poll(board, fresh)
+        assert state['phase'] == 'planning'
+        assert state['layout']['planning_state']['moves_left'] == moves_total
+        assert state['layout']['planning_state']['rotations_left'] == 1
+        assert len(state['actions']) == 1
+
+    asyncio.run(play())
+
+
 def test_priority_editor_exposes_the_power_outage_fallback_in_default_order():
     plan = Path(__file__).resolve().parents[2] / 'plans/resonance_pc'
     options = load_event_option_groups(plan)['突发停电']

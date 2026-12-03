@@ -765,11 +765,20 @@ def _read_entered_node_event(state, context, trace):
 
     coord = '{row}:{col}:{face}'.format(**destination)
     for record in trace.get('records', ()):
-        if record.get('coord') != coord or record.get('stage') != 'callback_returned':
+        if record.get('coord') != coord:
             continue
+        stage = record.get('stage')
         if record.get('protocol') == 'cube.move':
-            check['move_completed'] = True
-        elif record.get('protocol') == 'cube.event':
+            if stage == 'send' and type(record.get('sequence')) is int:
+                check['move_request'] = record['sequence']
+            elif stage == 'callback_returned':
+                check['move_completed'] = True
+                request = check.get('move_request')
+                player = trace.get('player') or {}
+                if (request is not None and record.get('request') == request
+                        and all(player.get(key) == value for key, value in destination.items())):
+                    action.setdefault('move_receipt', dict(request=request, map_id=map_id, native_cell=destination))
+        elif record.get('protocol') == 'cube.event' and stage == 'callback_returned':
             event_type, _ = NODE_INFO.get(record.get('node_type'), (None, None))
             event_id, level = record.get('event_id'), record.get('level_id')
             if event_type and type(event_id) is int and event_id > 0:
@@ -1471,6 +1480,22 @@ def _action_outcome(state, image, observation, hud):
     if hud['plane_index'] != before['plane_index']:
         _stop(state, 'unexpected_plane_during_action_outcome', image)
         return
+    battle = action.get('completed_move_battle')
+    if (battle and observation.get('scene') == 'board' and observation.get('player_turn')
+            and observation.get('map_id') == action['move_receipt']['map_id']):
+        if hud['moves_used'] > hud['moves_total'] or hud['rotations_used'] > hud['rotations_total']:
+            return  # The first readings after rewards can still contain transitional counters.
+        before_round = before.get('rounds_used')
+        current_round = hud.get('rounds_used')
+        if type(before_round) is int and current_round in (before_round, before_round + 1):
+            _commit_action(state, dict(move_receipt=action['move_receipt'], battle_context_id=battle, quota=hud))
+            _progress_ledger(state, hud)
+            if current_round > before_round:
+                _next_player_round(state, hud, 'battle_move_confirmed')
+            else:
+                _invalidate(state, 'battle_move_confirmed')
+                _phase(state, 'scan_turn')
+            return
     if hud[expected_spent] == before[expected_spent] + 1:
         if hud[other_spent] != before[other_spent]:
             _stop(state, 'action_quota_changed_unexpectedly', image)
@@ -1824,6 +1849,10 @@ async def _events(state, app, image, observation, hud=None):
         if direct_boss:
             _handoff_to_enemy_boss_formation(state, node_completed=True)
         else:
+            if (working['event_type'] in {'battle', 'elite_battle'} and working.get('victory')
+                    and move.get('move_receipt') and move['action_id'] == working['source_action_id']):
+                move['completed_move_battle'] = working['context_id']
+                state['hud_stable'] = 0
             _phase(state, 'verify_move')
     else:
         if state['event_stack']:
