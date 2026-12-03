@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Aura.Wpf;
 
-internal static class ProgressIntegrity
+internal static partial class ProgressIntegrity
 {
     internal static void Check(string path)
     {
@@ -22,6 +22,7 @@ internal static class ProgressIntegrity
             Require(prep.Children.Any(n => n.Id.EndsWith("/passenger_startup", StringComparison.Ordinal)) == attached,
                 "forecasted a passenger check for the wrong configuration");
         }
+        CheckStartupPreparation(taskStart);
         var plans = events.Where(e => Is(e, "planning", "completed")).ToArray();
         var arrivals = events.Where(e => Is(e, "arrival", "completed")).ToArray();
         Require(plans.Length >= 2 && arrivals.Length == 2, "expected two planned revisions and a round trip");
@@ -33,6 +34,7 @@ internal static class ProgressIntegrity
         CheckReplanning(events, plans[1], start, middle);
         CheckTrailer(events, start, middle);
         CheckTrade(events, start);
+        CheckFocusReceipts(events);
     }
 
     private static void CheckEventOwnership(List<JsonObject> events, string start)

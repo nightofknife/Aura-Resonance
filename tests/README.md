@@ -35,3 +35,21 @@ $success = (Get-ChildItem $traces -Recurse -Filter runner.jsonl).FullName
 $failure = (Get-ChildItem $traces -Recurse -Filter failure.jsonl).FullName
 dotnet run --project tests/smoke/FreightProgressTreeChecks -- $success $failure --screenshots .pytest_tmp/freight-tree-check/screenshots
 ```
+
+With FFmpeg on PATH, the same WPF harness can record two focused clips from
+the successful offline trace. The first follows market refresh into planning.
+The second follows recruitment, departure and passenger settlement. The
+recorder feeds the original packets in order and holds selected receipts long
+enough to read. Both MP4 and looping GIF preserve the camera animation.
+
+```powershell
+dotnet run --project tests/smoke/FreightProgressTreeChecks -- --record $success .pytest_tmp/freight-ergonomics/media
+```
+
+Use the entrance replay to see child steps unfold from their parent. This saves
+a short GIF and MP4, along with the per-frame opacity and position samples in
+the adjacent recording-frames directory.
+
+```powershell
+dotnet run --project tests/smoke/FreightProgressTreeChecks -- --record-reveal $success .pytest_tmp/freight-reveal/media
+```

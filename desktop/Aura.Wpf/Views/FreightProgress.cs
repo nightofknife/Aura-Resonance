@@ -8,7 +8,7 @@ using static Aura.Wpf.WorkflowUi;
 
 namespace Aura.Wpf;
 
-internal sealed partial class FreightProgress(JsonObject inputs)
+internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPreflight = false)
 {
     internal sealed class Phase(string key, string state = "waiting", string detail = "")
     {

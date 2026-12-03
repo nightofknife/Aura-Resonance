@@ -9,9 +9,13 @@ internal sealed partial class FreightProgress
     private const string PreparationId = "freight/preparation", PendingRouteId = "freight/route",
         RepositionId = "freight/reposition", FinishId = "freight/finish";
     private const string TargetId = PreparationId + "/target", CityReadId = PreparationId + "/city";
-    private static readonly string[] RunPreparation = ["passenger_startup", "target", "city", "market", "planning"];
+    private static readonly string[] RunPreparation = ["startup_profile", "passenger_startup", "carriages", "target", "city", "market", "planning"];
     private static readonly string[] PreviewPreparation = ["market", "planning"];
-    private sealed record TreeFact(string Id, string Parent, string Label, string State, string Detail, string? Branch, long FirstSequence);
+    private sealed record TreeFact(string Id, string Parent, string Label, string State, string Detail, string? Branch, long FirstSequence)
+    {
+        internal FreightFocusSummary? Focus { get; init; }
+        internal (long? Current, long? Confirmed)? Cups { get; init; }
+    }
     private readonly Dictionary<string, TreeFact> treeFacts = new();
     private string treeFocus = PreparationId;
     private string terminalTreeDetail = "";
@@ -75,12 +79,24 @@ internal sealed partial class FreightProgress
         }
 
         bool previewOnly = Text(Summary["request_kind"]) == "preview" || Yes(Summary["preview"]);
-        var expected = (previewOnly ? PreviewPreparation : RunPreparation).Where(key =>
-            key != "passenger_startup" || treeFacts.ContainsKey(PreparationId + "/" + key) ||
-            Text(Summary["trade_mode"] ?? inputs["trade_mode"]) != "fixed" &&
-            Flag(inputs["auto_passenger"] ?? Summary["auto_passenger"])).ToArray();
         var preparation = new List<ProgressTreeNode>();
         var preparationFacts = factsByParent[PreparationId].ToDictionary(f => f.Id);
+        var selected = Keys(inputs["startup_refresh"]).ToHashSet(StringComparer.Ordinal);
+        bool attached = Text(Summary["trade_mode"] ?? inputs["trade_mode"]) != "fixed" &&
+            Flag(inputs["auto_passenger"] ?? Summary["auto_passenger"]);
+        bool passengerCheck = selected.Contains("passenger") || attached;
+        // The desktop refreshes profile data in its preceding workflow step. The
+        // public task always passes the preflight carriage inventory into the flow.
+        bool Expected(string key) => preparationFacts.ContainsKey(PreparationId + "/" + key) || (key switch
+        {
+            "startup_profile" => !desktopPreflight && inputs["startup_refresh"] != null &&
+                inputs["recovery_snapshot"] == null && FreightEditor.HasStartupProfileRefresh(inputs),
+            "passenger_startup" => passengerCheck,
+            "carriages" => desktopPreflight || selected.Contains("carriages") ||
+                inputs["preflight_carriage_snapshot"] is JsonObject || (!passengerCheck && inputs["carriage_pool"] is JsonObject { Count: > 0 }),
+            _ => true
+        });
+        var expected = previewOnly ? PreviewPreparation : RunPreparation.Where(Expected).ToArray();
         int latest = System.Array.FindLastIndex(expected, key => preparationFacts.ContainsKey(PreparationId + "/" + key));
         for (int i = 0; i < expected.Length; i++)
         {
@@ -89,7 +105,9 @@ internal sealed partial class FreightProgress
             bool past = i < latest || HasPlan || done;
             string detail = past ? "未收到本步回执" : key switch
             {
-                "passenger_startup" => "若启用附加客运，核对客舱和传单",
+                "startup_profile" => "等待刷新已选个人数据",
+                "passenger_startup" => "等待核对客运信息",
+                "carriages" => "等待列车和车库盘点回执",
                 "target" => "等待准备游戏窗口",
                 "city" => "等待读取当前城市",
                 "market" => "等待刷新商品行情",
@@ -176,7 +194,25 @@ internal sealed partial class FreightProgress
         nodes.Add(Node(FinishId, "货运收尾", executed ? "completed" : done ? "skipped" : focus == FinishId && frozen ? runtime : "waiting",
             executed ? "任务已结束" : done ? "本次没有执行货运路线" : terminalTreeDetail, []));
         cachedRuntimeState = runtimeState;
-        return cachedTree = new(nodes, focus);
+        var snapshot = new ProgressTreeSnapshot(nodes, focus);
+        return cachedTree = snapshot with { FreightSummary = DescribeFocus(snapshot, runtime) };
+    }
+
+    // DesktopHost verifies the profile in a separate workflow request and passes its snapshot to trade.
+    // Both forms of the receipt belong to the same preparation step in the status view.
+    internal bool ObserveWorkflowProfile(string rawState, string detail)
+    {
+        if (sequence >= 0 || taskSucceeded) return false;
+        var state = ViewState(rawState);
+        cachedTree = null;
+        WriteFact(PreparationId, "startup_profile", StageLabel("startup_profile"), state, detail);
+        if (state == "waiting") return true;
+        Stage = "startup_profile";
+        treeFocus = PreparationId + "/startup_profile";
+        State = Preparation.State = "running";
+        Preparation.Detail = detail;
+        if (Failure(state) || Stop(state)) StopActive(state, detail);
+        return true;
     }
 
     private static string ReadableTreeDetail(string text) => string.Join(" · ", text.Split(" · ").Select(part => First(RuntimeText(part), part)));
@@ -303,10 +339,18 @@ internal sealed partial class FreightProgress
             }
             string note = TreeDescription(data, detail);
             if (stage == "city" && state == "completed") note = First(Text(payload["current_city"]), note);
-            if (stage == "passenger_startup" && state == "skipped") note = First(PassengerReason(Text(Object(data["passenger"])["stop_reason"])), note);
+            var passenger = Object(data["passenger"]);
+            bool skipPassenger = Text(passenger["status"]) == "skipped" || state == "skipped";
+            if (stage == "passenger_startup" && skipPassenger)
+                note = First(PassengerReason(Text(passenger["stop_reason"])), note);
             string? branch = stage == "passenger_startup" ? state switch
             {
-                "skipped" => "跳过", "completed" => "附加客运", "running" => "检查客舱与传单", _ => ""
+                "skipped" => "跳过",
+                "completed" when skipPassenger => "跳过附加客运",
+                "completed" when Yes(passenger["enabled"]) => "附加客运",
+                "completed" => "读取客运信息",
+                "running" => "检查客运信息",
+                _ => ""
             } : null;
             WriteFact(PreparationId, stage, StageLabel(stage), state, note, branch);
             if (state != "skipped" && !(stage == "target" && state == "completed" &&
@@ -383,7 +427,7 @@ internal sealed partial class FreightProgress
             {
                 // A quote can fail its guard after recruitment started but before submission.
                 if (stage == "passenger_recruit" && treeFacts.TryGetValue(group + "/submit", out var submit) &&
-                    submit.State == "running") treeFacts[submit.Id] = submit with { State = "skipped", Detail = TreeDescription(data, detail) };
+                    submit.State == "running") treeFacts[submit.Id] = submit with { State = "skipped", Detail = TreeDescription(data, detail), Focus = null };
                 return;
             }
         }
@@ -421,9 +465,12 @@ internal sealed partial class FreightProgress
                 });
             }
             if (key == "buy.confirming" && state == "completed" && !Yes(detail["bought_confirmed"]) ||
-                key == "sell.confirming" && state == "completed" && !Yes(detail["sold_confirmed"])) state = "unconfirmed";
+                key == "sell.confirming" && state == "completed" && !Yes(detail["sold_confirmed"]) ||
+                key == "travel.road_visible" && state == "completed" && !Yes(detail["horn_observed"])) state = "unconfirmed";
             WriteFact(group, action, label, state, description, branch);
             treeFocus = group + "/" + action;
+            if (DescribeTravel(action, state, detail) is { } travelFocus)
+                treeFacts[treeFocus] = treeFacts[treeFocus] with { Focus = travelFocus };
         }
         else if (Failure(state) || Stop(state)) RecordTreeFailure(group, data, detail);
         else if (state != "completed" || !Below(treeFocus, group)) treeFocus = group;

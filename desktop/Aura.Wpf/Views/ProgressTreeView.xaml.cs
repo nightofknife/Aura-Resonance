@@ -21,8 +21,8 @@ internal partial class ProgressTreeView : UserControl
 
     private readonly record struct LayoutKey(string Id, int Depth, bool HasChildren, bool Expanded, int Ordinal);
     private sealed record NodeFace(string Label, string Status, string Glyph, string Chevron, string Depth,
-        string Detail, string BranchCaption, string ChildrenCaption, string Tone, bool Current, string Number);
-    private sealed record Edge(Border Line, string From, string To, bool IsStem, System.Windows.Shapes.Path? Arrow = null);
+        string Detail, string BranchCaption, string ChildrenCaption, string Tone, bool Current, string Note);
+    private sealed record Edge(Border Line, string From, string To, bool IsStem, System.Windows.Shapes.Path? Arrow = null, int? ChildDepth = null);
 
     private readonly Dictionary<string, bool> _branchChoices = new();
     private readonly string _nodeAutomationPrefix;
@@ -33,14 +33,30 @@ internal partial class ProgressTreeView : UserControl
     private IReadOnlyList<ProgressTreeNode> _nodes = [];
     private List<LayoutKey> _layout = [];
     private List<ProgressTreeNode> _targetPath = [];
+    private FreightFocusSummary? _freightSummary;
     private bool _pendingReveal;
     private bool _revealQueued;
 
-    internal ProgressTreeView(string scope, string name, bool keepAncestorsVisible = false)
+    internal ProgressTreeView(string scope, string name, bool keepAncestorsVisible = false, Func<bool>? revealEnabled = null)
     {
+        _revealEnabled = revealEnabled ?? (() => SurfaceMotion.Enabled);
         InitializeComponent();
         _nodeAutomationPrefix = scope + "ProgressNode-";
         _keepAncestorsVisible = keepAncestorsVisible;
+        if (keepAncestorsVisible)
+        {
+            TrackingBar.Padding = new Thickness(14, 9, 14, 10);
+            TrackingBar.BorderThickness = new Thickness(0, 0, 0, 1);
+            TrackingBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+            PathCaption.FontWeight = FontWeights.SemiBold;
+            AppearanceTypography.UseSize(PathCaption, 20);
+            PathCaption.TextTrimming = TextTrimming.None;
+            AppearanceTypography.UseSize(NextCaption, 14);
+            AutomationProperties.SetAutomationId(PathCaption, "FreightCurrentAction");
+            AutomationProperties.SetAutomationId(NextCaption, "FreightNextAction");
+            AutomationProperties.SetAutomationId(FreightEvidenceCaption, "FreightLastReceipt");
+            AutomationProperties.SetAutomationId(FreightDetailCaption, "FreightStatusReason");
+        }
         AutomationProperties.SetAutomationId(this, scope + "ProgressTree");
         AutomationProperties.SetName(this, name);
         AutomationProperties.SetName(Diagram, name + "，可滚动查看其他分支");
@@ -62,11 +78,22 @@ internal partial class ProgressTreeView : UserControl
         Unloaded += (_, _) => _cameraTimer.Stop();
         Diagram.SizeChanged += (_, _) => RequestCameraFrame();
         if (_keepAncestorsVisible)
+        {
             Diagram.ScrollChanged += (_, _) => UpdateSequenceContexts();
+            _entranceTimer.Tick += (_, _) => PaintEntrances();
+            Loaded += (_, _) => PresentFreightIfReady();
+            IsVisibleChanged += (_, _) =>
+            {
+                if (IsVisible) PresentFreightIfReady();
+                else EndEntrances();
+            };
+            Unloaded += (_, _) => EndEntrances();
+        }
     }
 
-    internal void SetNodes(IReadOnlyList<ProgressTreeNode> nodes, string activeNodeId = "")
+    internal void SetNodes(IReadOnlyList<ProgressTreeNode> nodes, string activeNodeId = "", FreightFocusSummary? summary = null)
     {
+        _freightSummary = summary;
         var anchors = nodes.Count > 0 ? CaptureAnchors() : [];
         var previousContent = Diagram.Content;
         if (nodes.Count == 0)
@@ -83,13 +110,14 @@ internal partial class ProgressTreeView : UserControl
             ExpandTargetPath();
         RefreshDiagram();
         bool reflow = !ReferenceEquals(previousContent, Diagram.Content);
+        bool lookaheadChanged = FreightLookaheadChanged();
         if (target == null || !IsFollowing)
         {
             _pendingReveal = false;
             _cameraTimer.Stop();
             if (reflow && previousContent is Border prior) HoldBrowsingFrame(prior, anchors);
         }
-        else if (reflow || target.Id != oldTarget?.Id || (target.State == "failed" && oldTarget?.State != "failed"))
+        else if (reflow || lookaheadChanged || target.Id != oldTarget?.Id || (target.State == "failed" && oldTarget?.State != "failed"))
         {
             if (anchors.Count > 0) _startAnchors = anchors;
             _pendingReveal = true;
@@ -148,9 +176,11 @@ internal partial class ProgressTreeView : UserControl
         var nextLayout = new List<LayoutKey>();
         var visible = new List<ProgressTreeNode>();
         CollectVisible(_nodes, 0);
+        HashSet<string>? previousIds = null;
         if (!_layout.SequenceEqual(nextLayout))
         {
             var focusedId = IsKeyboardFocusWithin ? (Keyboard.FocusedElement as Button)?.Tag as string : null;
+            if (_keepAncestorsVisible) previousIds = _cards.Keys.ToHashSet(StringComparer.Ordinal);
             _layout = nextLayout;
             _cards.Clear();
             _edges.Clear();
@@ -166,6 +196,7 @@ internal partial class ProgressTreeView : UserControl
         for (var index = 0; index < visible.Count; index++)
             UpdateFace(_cards[visible[index].Id], visible[index], nextLayout[index]);
         UpdateEdges(visible);
+        if (previousIds != null) StartEntrances(previousIds);
 
         void CollectVisible(IReadOnlyList<ProgressTreeNode> lane, int depth)
         {
@@ -201,14 +232,51 @@ internal partial class ProgressTreeView : UserControl
         }
         var lead = target is null ? "" : target.State == "failed" ? "失败位置　" : "当前位置　";
         var fullPath = lead + string.Join(" › ", path);
-        var next = _keepAncestorsVisible ? NextInSequence() : null;
-        NextCaption.Text = next == null ? "" : "后续　" + next.Label;
-        NextCaption.ToolTip = next?.Label;
-        NextCaption.Visibility = next == null ? Visibility.Collapsed : Visibility.Visible;
+        if (_keepAncestorsVisible)
+        {
+            ShowFreightSummary(target, fullPath);
+            return;
+        }
         if (Equals(PathCaption.ToolTip, fullPath)) return;
         PathCaption.Text = path.Length > 5
             ? $"{lead}{path[0]} › {path[1]} › … › {path[^2]} › {path[^1]}" : fullPath;
         PathCaption.ToolTip = fullPath;
+    }
+
+    private void ShowFreightSummary(ProgressTreeNode? target, string fullPath)
+    {
+        var summary = _freightSummary;
+        var state = summary?.State ?? target?.State ?? "";
+        var next = NextInSequence();
+        // Use ancestry for location and leave the last action to the headline.
+        var location = string.Join("  ›  ", _targetPath.SkipLast(1).Select(n => n.Label));
+        if (location.Length == 0 && target != null) location = "货运";
+        var detail = summary?.Detail ?? "";
+        bool needsExplanation = state is "failed" or "blocked" or "unconfirmed" or "disconnected"
+            or "partial" or "partially_completed" or "cancelled" or "stopped" or "awaiting_confirmation" or "waiting_confirmation";
+        // A routine status change must not push the whole diagram down by a line.
+        // Keep its short qualifier alongside the location; errors get a full wrapping line.
+        if (!needsExplanation && detail.Length > 0 && detail != location)
+            location = location.Length > 0 ? $"{location}  ·  {detail}" : detail;
+        SetLine(FreightContextCaption, location);
+        PathCaption.Text = summary?.Action ?? target?.Label ?? "";
+        PathCaption.ToolTip = fullPath;
+        PathCaption.SetResourceReference(TextBlock.ForegroundProperty, state is "failed" or "blocked"
+            ? $"Battle{Presentation(state).Tone}Brush" : "ForegroundBrush");
+        // An unresolved itinerary is a placeholder, not an executable next action.
+        // "Waiting to verify the flyer debit" already names the upcoming receipt.
+        bool nextIsNamed = next != null && PathCaption.Text == "等待" + next.Label;
+        SetLine(NextCaption, next == null || next.Id == "freight/route" || nextIsNamed ? "" :
+            $"→  {(next.State == "preview" ? "后续预览" : "下一步")}　{next.Label}");
+        NextCaption.ToolTip = next?.Label;
+        SetLine(FreightEvidenceCaption, summary?.Evidence ?? "");
+        SetLine(FreightDetailCaption, needsExplanation ? detail : "");
+
+        static void SetLine(TextBlock text, string value)
+        {
+            if (text.Text != value) text.Text = value;
+            text.Visibility = value.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     // A subtree occupies one auto-sized column. Its following sibling therefore starts
@@ -278,8 +346,8 @@ internal partial class ProgressTreeView : UserControl
 
         card.Width = NodeWidth;
         card.HorizontalAlignment = HorizontalAlignment.Left;
-        card.SetResourceReference(StyleProperty, "TreeNodeStyle");
-        card.SetResourceReference(ContentControl.ContentTemplateProperty, "TreeNodeFace");
+        card.SetResourceReference(StyleProperty, _keepAncestorsVisible ? "FreightStepStyle" : "TreeNodeStyle");
+        card.SetResourceReference(ContentControl.ContentTemplateProperty, _keepAncestorsVisible ? "FreightStepFace" : "TreeNodeFace");
         AutomationProperties.SetAutomationId(card, _nodeAutomationPrefix + node.Id);
         _cards.Add(node.Id, card);
         return card;
@@ -370,7 +438,8 @@ internal partial class ProgressTreeView : UserControl
             var from = byId[edge.From];
             var to = edge.IsStem && edge.From == edge.To ? ObservedChild(from) : byId[edge.To];
             bool traversed = to is not null && WasVisited(from) && WasVisited(to);
-            var brush = !traversed ? "BattleLinkBrush" :
+            var brush = edge.ChildDepth is int depth ? FluentPalette.BattleDepthKey(depth) :
+                !traversed ? "BattleLinkBrush" :
                 to!.State == "running" && _autoExpanded.Contains(to.Id) ? "BattleActivePathBrush" :
                 $"Battle{Presentation(to.State).Tone}Brush";
             if (Equals(edge.Line.Tag, brush)) continue;
@@ -400,9 +469,17 @@ internal partial class ProgressTreeView : UserControl
         if (seen is not null && choice.Length == 0)
             children += seen.State is "running" or "stopping" ? $" · 当前 {seen.Label}" : $" · 已走 {seen.Label}";
 
+        // The diagram carries succinct results; the complete detail, order and branch
+        // history remain available to keyboard/screen-reader users and on hover.
+        string note = status;
+        if (node.State is "failed" or "blocked")
+            note = string.IsNullOrWhiteSpace(node.Detail) ? status : $"{status} · {node.Detail}";
+        else if (node.Branch != null && node.State != "skipped")
+            note = node.Branch.Length > 0 ? $"{status} · {node.Branch}" : $"{status} · 分支待定";
+        else if (node.Children.Count == 0 && node.State == "completed" && node.Detail.Length > 0)
+            note = node.Detail;
         var face = new NodeFace(node.Label, status, glyph, layout.HasChildren ? (layout.Expanded ? "\uE70E" : "\uE76C") : "",
-            depth, node.Detail, choice, children, tone, node.Id == _targetPath.LastOrDefault()?.Id,
-            _keepAncestorsVisible ? $"{layout.Ordinal:00}  " : "");
+            depth, node.Detail, choice, children, tone, node.Id == _targetPath.LastOrDefault()?.Id, note);
         if (Equals(card.Content, face)) return;
         card.Content = face;
         card.SetResourceReference(ForegroundProperty, $"Battle{tone}Brush");
@@ -412,7 +489,8 @@ internal partial class ProgressTreeView : UserControl
         AutomationProperties.SetName(card, node.Label + "，" + status);
         AutomationProperties.SetItemStatus(card, status);
         var hint = layout.HasChildren ? (layout.Expanded ? "收起下级步骤" : "展开下级步骤") : "";
-        var description = string.Join("。", new[] { depth, node.Detail, choice, children, hint }
+        var order = _keepAncestorsVisible ? $"本层第 {layout.Ordinal} 步" : "";
+        var description = string.Join("。", new[] { depth, order, node.Detail, choice, children, hint }
             .Where(text => !string.IsNullOrWhiteSpace(text)));
         AutomationProperties.SetHelpText(card, description);
         card.ToolTip = new TextBlock { MaxWidth = 360, TextWrapping = TextWrapping.Wrap,

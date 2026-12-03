@@ -21,6 +21,9 @@ internal partial class ProgressTreeView
     private bool _framing;
     private Point? _panOrigin;
     private Point _scrollOrigin;
+    private string? _framedFreightSection;
+    private string? _framedFreightNext;
+    private Size _framedFreightSize;
 
     private void StartPan(object sender, MouseButtonEventArgs e)
     {
@@ -82,6 +85,7 @@ internal partial class ProgressTreeView
     internal void ResumeFollow()
     {
         _startAnchors = CaptureAnchors();
+        _framedFreightSection = null;
         SetFollowing(true);
         foreach (var node in _targetPath)
             if (_branchChoices.TryGetValue(node.Id, out bool expanded) && !expanded)
@@ -105,7 +109,11 @@ internal partial class ProgressTreeView
         _edgeShift.X = _edgeShift.Y = 0;
         _startAnchors = [];
         _pendingReveal = false;
+        _framedFreightSection = _framedFreightNext = null;
     }
+
+    private bool FreightLookaheadChanged() =>
+        _keepAncestorsVisible && NextInSequence()?.Id != _framedFreightNext;
 
     private void RequestCameraFrame()
     {
@@ -156,8 +164,8 @@ internal partial class ProgressTreeView
             if (Diagram.ViewportWidth <= 0 || Diagram.ViewportHeight <= 0) return;
             _pendingReveal = false;
             if (_startAnchors.Count == 0) _startAnchors = CaptureAnchors();
-            var incomingVelocity = _cameraTimer.IsEnabled ? _velocity : new Vector();
-            _cameraTimer.Stop();
+            bool moving = _cameraTimer.IsEnabled;
+            var incomingVelocity = moving ? _velocity : new Vector();
             if (!ReferenceEquals(content.RenderTransform, _edgeShift))
             {
                 _edgeShift.X = _edgeShift.Y = 0;
@@ -180,29 +188,42 @@ internal partial class ProgressTreeView
             var left = focus.X - Diagram.ViewportWidth / 2;
             if (_keepAncestorsVisible)
             {
-                // Keep a little more space ahead of the current action. When a long row
-                // cannot fit, its ancestry remains available in the fixed breadcrumb.
                 double width = Diagram.ViewportWidth, height = Diagram.ViewportHeight;
                 var leaf = BoundsOf(card, content);
-                double low = leaf.Left, high = leaf.Right;
-                void Include(Rect candidate)
+                var required = leaf;
+                var next = NextInSequence();
+                if (next != null && _cards.TryGetValue(next.Id, out var upcoming))
+                    required = IncludeIfItFits(required, BoundsOf(upcoming, content), width, height);
+
+                // A station (or travel leg) is one continuous sequence. If both actions already
+                // fit, highlighting the next card need not change the reader's point of view.
+                var section = _targetPath[0].Id;
+                bool sameView = _framedFreightSection == section && _framedFreightSize == Diagram.RenderSize;
+                _framedFreightSection = section;
+                _framedFreightSize = Diagram.RenderSize;
+                _framedFreightNext = next?.Id;
+                // ScrollViewer rounds offsets to layout pixels. A subpixel at the edge is still visible.
+                bool InView(Point pose) => new Rect(pose.X - .5, pose.Y - .5, width + 1, height + 1).Contains(required);
+                if (sameView && start.X >= 0 && start.X <= Diagram.ScrollableWidth &&
+                    start.Y >= 0 && start.Y <= Diagram.ScrollableHeight && InView(start))
                 {
-                    double nextLow = Math.Min(low, candidate.Left), nextHigh = Math.Max(high, candidate.Right);
-                    if (nextHigh - nextLow <= width - 12) (low, high) = (nextLow, nextHigh);
+                    var currentPose = new Point(Diagram.HorizontalOffset - _edgeShift.X, Diagram.VerticalOffset - _edgeShift.Y);
+                    if (moving && (currentPose - start).Length < 1 && InView(_cameraTo)) return;
+                    _cameraTimer.Stop();
+                    MoveCamera(start);
+                    return;
                 }
-                if (NextInSequence() is { } next && _cards.TryGetValue(next.Id, out var upcoming))
-                    Include(BoundsOf(upcoming, content));
-                var visibleTop = leaf.Top;
+
+                // Keep some space ahead. Ancestors join the frame when their cards also fit.
                 for (int i = _targetPath.Count - 2; i >= 0; i--)
                 {
                     if (!_cards.TryGetValue(_targetPath[i].Id, out var parent)) continue;
-                    var bounds = BoundsOf(parent, content);
-                    Include(bounds);
-                    if (leaf.Bottom - bounds.Top <= height - 12) visibleTop = bounds.Top;
+                    required = IncludeIfItFits(required, BoundsOf(parent, content), width, height);
                 }
-                left = FrameSpan(focus.X - width * .40, low, high, width);
-                top = FrameSpan(visibleTop - 16, visibleTop, leaf.Bottom, height);
+                left = FrameSpan(focus.X - width * .40, required.Left, required.Right, width);
+                top = FrameSpan(required.Top - 16, required.Top, required.Bottom, height);
             }
+            _cameraTimer.Stop();
             _cameraTo = new Point(Math.Clamp(left, 0, Diagram.ScrollableWidth),
                 Math.Clamp(top, 0, Diagram.ScrollableHeight));
             double distance = (_cameraTo - start).Length;
@@ -223,6 +244,14 @@ internal partial class ProgressTreeView
             _cameraTimer.Start();
         }
         finally { _framing = false; }
+    }
+
+    private static Rect IncludeIfItFits(Rect required, Rect candidate, double width, double height)
+    {
+        var union = Rect.Union(required, candidate);
+        bool horizontal = union.Width <= width, vertical = union.Height <= height;
+        return new Rect(horizontal ? union.X : required.X, vertical ? union.Y : required.Y,
+            horizontal ? union.Width : required.Width, vertical ? union.Height : required.Height);
     }
 
     private static double FrameSpan(double preferred, double start, double end, double viewport)

@@ -19,7 +19,7 @@ public partial class WorkflowView
 
     private readonly Dictionary<string, StepRow> stepRows = new();
     private readonly Queue<string> logLines = new();
-    private FreightProgress freightProgress = new(new());
+    private FreightProgress freightProgress = new(new(), desktopPreflight: true);
     private BattleProgress? battleProgress;
     private string workflowId = "";
     private string activeStep = "";
@@ -167,7 +167,7 @@ public partial class WorkflowView
         RunTree.Items.Clear();
         stepRows.Clear();
         foreach (var key in Titles.Keys) MarkRail(key, "not_started");
-        freightProgress = new(trade ?? new());
+        freightProgress = new(trade ?? new(), desktopPreflight: true);
         battleProgress = null;
         SetInnerProgress(null);
         Visible(ProgressMetrics, false);
@@ -236,6 +236,8 @@ public partial class WorkflowView
         if (previous == "stopping" && !IsWorkflowTerminal(state) && state != "stopping") return;
         if (!BindWorkflowStepCid(id, Text(data["cid"]), data)) return;
         row.State = state;
+        if (id == "refresh_recovery" && parent == "trade" && freightProgress.ObserveWorkflowProfile(state, message))
+            runtimeFreightRevision++;
         if (id == "battle" && (state != "waiting" || battleProgress is not null))
         {
             battleProgress ??= battle.CreateProgress();
