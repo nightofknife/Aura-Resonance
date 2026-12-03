@@ -18,6 +18,7 @@ from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 
 VIEW = "formation_view"
 EDIT = "formation_edit"
+_FORMATION_DRAG_HOLD_SECONDS = 0.4
 _GARAGE_DRAG = 88
 _GARAGE_MAX_SHIFT = 125
 
@@ -153,7 +154,7 @@ class TrainFormationBrowser:
         if check_length and self.frame["train_length"] != self.length:
             self.fail(f"编组浏览期间的列车节数不一致，先后读到 {self.length} 和 {self.frame['train_length']} 节。")
 
-    def pan(self, y, delta, *, duration=.25, hold=.30):
+    def pan(self, y, delta, *, duration=.25, hold=_FORMATION_DRAG_HOLD_SECONDS):
         # A moving gesture in the scroll area avoids holding a carriage to reorder it.
         # Pause at the endpoint before releasing to stop the carousel's inertia.
         self.scope.checkpoint()
@@ -191,8 +192,7 @@ class TrainFormationBrowser:
                 previous_low, previous_high = low, high
                 previous_numbers = tuple(car["number"] for car in self.frame["cars"]) if check_length else ()
                 delta = -self.pan_distance if end == 1 else self.pan_distance
-                # The browsing carousel keeps moving if released at the end of a fast drag.
-                self.pan(391, delta, hold=.30 if check_length else .04)
+                self.pan(391, delta)
                 self.read_cars(page, check_length=check_length, previous_numbers=previous_numbers)
                 low, high = record_visible()
                 if high < previous_low - 1 or low > previous_high + 1:
@@ -321,8 +321,8 @@ class _CarriageChange(TrainFormationBrowser):
         if self.frame["page"] != VIEW:
             self.fail("请先完成或取消当前编组编辑，再读取编组。")
 
-    def pan(self, y, delta):
-        super().pan(y, delta, duration=.36, hold=.14)
+    def pan(self, y, delta, *, hold=_FORMATION_DRAG_HOLD_SECONDS):
+        super().pan(y, delta, duration=.36, hold=hold)
         self.scope.sleep(.25)
 
     def find_car(self, page, number):
@@ -383,7 +383,7 @@ class _CarriageChange(TrainFormationBrowser):
                     self.fail(f"车库中没有可识别的「{self.install_type}」。")
                 if step == used:
                     break
-                self.pan(601, delta)
+                self.pan(601, delta, hold=.14)
                 self.garage(page, used, expected_cards)
         self.fail(f"未能在车库定位「{self.install_type}」。")
 
