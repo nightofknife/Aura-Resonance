@@ -43,13 +43,39 @@ def test_native_assets_stage_by_content(tmp_path, monkeypatch):
     assert a != b
     assert (cache / "host" / a / HOST_DLL).read_bytes() == b"version A"
     assert (cache / "host" / b / HOST_DLL).read_bytes() == b"version B"
+    rejected_cache = tmp_path / "rejected"
+    with pytest.raises(TargetRuntimeError) as rejected:
+        stage_host(assets, str(rejected_cache), approved_hash=b)
+    assert rejected.value.code == "bridge_restart_required"
+    assert not rejected_cache.exists()
+
+
+@pytest.mark.parametrize("trusted", [None, "0" * 64])
+def test_previous_or_mixed_bundle_requires_restart_before_staging_or_unload(tmp_path, trusted):
+    service = input_bridge_service.ResonancePcInputBridgeService(config={})
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / HOST_DLL).write_bytes(b"this release")
+    service._assets = assets
+    cache = tmp_path / "cache"
+    calls = []
+
+    def request(operation, **kwargs):
+        calls.append(operation)
+        return {"result": {"bootstrap_abi": 1, "trusted_host_hash": trusted, "state": "ready",
+                           "host_state": "loaded", "host_hash": trusted, "cache_root": str(cache)}}
+
+    with pytest.raises(TargetRuntimeError) as rejected:
+        service._connect_bridge(SimpleNamespace(request=request), reinstall=True)
+    assert rejected.value.code == "bridge_restart_required"
+    assert calls == ["status"] and not cache.exists()
 
 
 def test_bridge_waits_for_host_swap_before_hello(monkeypatch, tmp_path):
     service = input_bridge_service.ResonancePcInputBridgeService(config={})
     monkeypatch.setattr(service, "_bridge_target", lambda: (222, 333))
     monkeypatch.setattr(input_bridge_service.win32gui, "IsIconic", lambda _: False)
-    monkeypatch.setattr(input_bridge_service, "stage_host", lambda assets, cache: "B" * 64)
+    monkeypatch.setattr(input_bridge_service, "stage_host", lambda assets, cache, *, approved_hash: approved_hash)
     monkeypatch.setattr(input_bridge_service.time, "sleep", lambda _: None)
     calls = []
     installed = False
@@ -59,8 +85,8 @@ def test_bridge_waits_for_host_swap_before_hello(monkeypatch, tmp_path):
         nonlocal installed
         calls.append(op)
         if op == "status":
-            return {"result": {"bootstrap_abi": 1, "host_state": "loaded", "state": "ready",
-                               "cache_root": str(tmp_path), "host_instance": 2 if installed else 1,
+            return {"result": {"bootstrap_abi": 1, "trusted_host_hash": "B" * 64, "host_state": "loaded", "state": "ready",
+                               "cache_root": str(tmp_path), "host_hash": "B" * 64, "host_instance": 2 if installed else 1,
                                "capabilities": {"frame_stream": True}}}
         if op == "prepare_host":
             assert args == {"host_hash": "B" * 64}

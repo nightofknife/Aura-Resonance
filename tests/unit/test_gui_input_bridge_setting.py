@@ -53,9 +53,10 @@ def test_installation_status_does_not_record_or_open_a_task_session(monkeypatch,
     client = Mock()
     client.request.return_value = {"result": {
         "bootstrap_abi": 1,
+        "trusted_host_hash": hashlib.sha256(dll).hexdigest().upper(),
         "host_state": "loaded",
         "state": "ready",
-        "host_hash": "a" * 64,
+        "host_hash": hashlib.sha256(dll).hexdigest().upper(),
         "capabilities": {"frame_stream": True},
     }}
     new_client = Mock(return_value=client)
@@ -63,7 +64,7 @@ def test_installation_status_does_not_record_or_open_a_task_session(monkeypatch,
 
     assert service.installation_status() == {
         "state": "ready",
-        "host_hash": "A" * 64,
+        "host_hash": hashlib.sha256(dll).hexdigest().upper(),
         "bundled_hash": hashlib.sha256(dll).hexdigest().upper(),
     }
     new_client.assert_called_once_with(42, record_requests=False)
@@ -74,16 +75,17 @@ def test_installation_status_does_not_record_or_open_a_task_session(monkeypatch,
 def test_reinstall_swaps_the_host_and_flushes_its_log_without_acquiring_input(monkeypatch, tmp_path):
     service = ResonancePcInputBridgeService(config={})
     monkeypatch.setattr(service, "_find_bridge_target", lambda: (42, 123))
-    monkeypatch.setattr(input_bridge_service, "stage_host", lambda _assets, _cache: "B" * 64)
+    monkeypatch.setattr(input_bridge_service, "stage_host", lambda _assets, _cache, *, approved_hash: approved_hash)
     client = Mock()
     base_status = {
         "bootstrap_abi": 1,
+        "trusted_host_hash": "B" * 64,
         "cache_root": str(tmp_path),
         "state": "ready",
         "capabilities": {"frame_stream": True},
     }
     client.request.side_effect = [
-        {"result": {**base_status, "host_state": "loaded", "host_instance": 1, "host_hash": "A" * 64}},
+        {"result": {**base_status, "host_state": "loaded", "host_instance": 1, "host_hash": "B" * 64}},
         {"result": {}},
         {"result": {**base_status, "host_state": "unloaded"}},
         {"result": {"host_instance": 2}},

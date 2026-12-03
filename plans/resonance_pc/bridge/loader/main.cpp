@@ -1,4 +1,7 @@
 #include <windows.h>
+#include "file.hpp"
+#include "trusted_bootstrap_hash.hpp"
+#include "trusted_host_hash.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -31,9 +34,42 @@ uintptr_t remote_module(DWORD pid, const wchar_t *name) {
     } while (Module32NextW(snap.value, &e));
   return 0;
 }
+struct GameModules {
+  std::filesystem::path assembly, player, bootstrap;
+};
+GameModules game_modules(DWORD pid) {
+  GameModules modules;
+  Handle snapshot{CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)};
+  MODULEENTRY32W entry{sizeof(entry)};
+  if (!Module32FirstW(snapshot.value, &entry)) throw std::runtime_error("Cannot verify target game modules");
+  do {
+    if (!_wcsicmp(entry.szModule, L"GameAssembly.dll")) modules.assembly = entry.szExePath;
+    else if (!_wcsicmp(entry.szModule, L"UnityPlayer.dll")) modules.player = entry.szExePath;
+    else if (!_wcsicmp(entry.szModule, L"resonance_bridge_bootstrap.dll")) modules.bootstrap = entry.szExePath;
+  } while (Module32NextW(snapshot.value, &entry));
+  if (modules.assembly.empty() || modules.player.empty()) throw std::runtime_error("Target is not Resonance");
+  return modules;
+}
+std::filesystem::path process_image(HANDLE process) {
+  std::wstring path(32768, L'\0');
+  DWORD length = static_cast<DWORD>(path.size());
+  if (!QueryFullProcessImageNameW(process, 0, path.data(), &length))
+    throw std::runtime_error("Cannot verify the target game image");
+  path.resize(length);
+  return path;
+}
+constexpr wchar_t bootstrap_name[] = L"resonance_bridge_bootstrap.dll";
+constexpr wchar_t host_name[] = L"resonance_bridge_host.dll";
 } // namespace
 int wmain(int argc, wchar_t **argv) {
   try {
+    if (argc == 3 && std::wstring(argv[1]) == L"--verify-bundle") {
+      const auto root = std::filesystem::absolute(argv[2]);
+      bridge::trust::ApprovedLibrary bootstrap(root / bootstrap_name, bootstrap_name, bridge::trust::trusted_bootstrap_hash);
+      bridge::trust::ApprovedLibrary host(root / host_name, host_name, bridge::trust::trusted_host_hash);
+      std::cout << "verified_project_bridge\n";
+      return 0;
+    }
     DWORD pid{};
     std::filesystem::path dll;
     for (int i = 1; i < argc; i++) {
@@ -45,8 +81,10 @@ int wmain(int argc, wchar_t **argv) {
       else
         throw std::runtime_error("Usage: resonance_bridge_loader --pid PID --dll ABSOLUTE_DLL");
     }
-    if (!pid || dll.empty() || !dll.is_absolute() || !std::filesystem::is_regular_file(dll))
-      throw std::runtime_error("PID and existing absolute DLL path required");
+    if (!pid || dll.empty())
+      throw std::runtime_error("PID and the staged project bootstrap are required");
+    bridge::trust::ApprovedLibrary approved(dll, bootstrap_name, bridge::trust::trusted_bootstrap_hash);
+    dll = approved.path();
     auto mutex_name = L"Local\\AuraResonanceBridgeLoad-" + std::to_wstring(pid);
     LoadMutex load_lock{{CreateMutexW(nullptr, FALSE, mutex_name.c_str())}};
     if (!load_lock.handle.value)
@@ -55,9 +93,11 @@ int wmain(int argc, wchar_t **argv) {
     load_lock.acquired = lock_status == WAIT_OBJECT_0 || lock_status == WAIT_ABANDONED;
     if (!load_lock.acquired)
       throw std::runtime_error("Another bridge loader did not finish");
-    if (!remote_module(pid, L"GameAssembly.dll") || !remote_module(pid, L"UnityPlayer.dll"))
-      throw std::runtime_error("Target is not the expected IL2CPP process");
-    if (remote_module(pid, dll.filename().c_str())) {
+    bridge::trust::FileHandle identity(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    const auto modules = game_modules(pid);
+    bridge::trust::game_profile(process_image(identity.get()), modules.assembly, modules.player);
+    if (!modules.bootstrap.empty()) {
+      bridge::trust::ApprovedLibrary present(modules.bootstrap, bootstrap_name, bridge::trust::trusted_bootstrap_hash);
       std::cout << "already_loaded\n";
       return 0;
     }

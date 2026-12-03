@@ -66,13 +66,15 @@ def _host_hash(binary: bytes) -> str:
     return hashlib.sha256(binary).hexdigest().upper()
 
 
-def stage_host(assets: Path, cache_root: str) -> str:
+def stage_host(assets: Path, cache_root: str, *, approved_hash: str | None = None) -> str:
     try:
         cache = Path(cache_root)
         if not cache.is_absolute():
             raise ValueError("The bootstrap must report an absolute cache path")
         binary = (assets / HOST_DLL).read_bytes()
         digest = _host_hash(binary)
+        if approved_hash is not None and digest != approved_hash:
+            raise TargetRuntimeError("bridge_restart_required", "当前游戏使用的桥接器与安装包版本不同，请重启雷索纳斯。")
         _store(cache / "host" / digest / HOST_DLL, binary)
         return digest
     except (OSError, ValueError) as exc:

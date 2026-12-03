@@ -25,7 +25,6 @@ private:
   bool rpc_;
 };
 
-std::string sha256(const std::filesystem::path &path);
 void configure_host_cache(std::filesystem::path root, const Json &profile);
 Json bridge_request(const Json &request);
 void maintain_host();

@@ -1,6 +1,8 @@
 #include "lifecycle.hpp"
 #include "il2cpp.hpp"
 #include "unity_hooks.hpp"
+#include "file.hpp"
+#include "trusted_host_hash.hpp"
 #include <mutex>
 
 namespace fs = std::filesystem;
@@ -37,7 +39,7 @@ struct Lifecycle {
     case State::unloading: phase = "unloading"; break;
     case State::unload_failed: phase = "unload_failed"; break;
     }
-    return {{"bootstrap_abi", bootstrap_abi}, {"host_abi", host_abi},
+    return {{"bootstrap_abi", bootstrap_abi}, {"host_abi", host_abi}, {"trusted_host_hash", trust::trusted_host_hash},
             {"host_state", phase}, {"host_hash", hash}, {"host_instance", instance},
             {"cache_root", cache.u8string()}, {"in_flight_calls", calls}, {"lifecycle_error", error}};
   }
@@ -65,6 +67,8 @@ bool checksummed_name(const std::string &hash) {
 Json prepare(const std::string &hash) {
   if (!checksummed_name(hash))
     return rejected("protocol_invalid", "A SHA256 of the staged bridge DLL is required");
+  if (hash != trust::trusted_host_hash)
+    return rejected("bridge_untrusted_host", "The requested DLL is not the host approved by this build");
   if (auto error = unity_hook_error(); !error.empty())
     return rejected("bridge_failed", error);
   if (!unity_hooks_ready())
@@ -96,10 +100,9 @@ Json prepare(const std::string &hash) {
   void *object{};
   std::string error;
   try {
-    if (sha256(path) != hash)
-      throw Error("bridge_hash_mismatch", "Staged bridge DLL checksum does not match");
-    module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-                                                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    trust::ApprovedLibrary approved(path, L"resonance_bridge_host.dll", trust::trusted_host_hash);
+    path = approved.path();
+    module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module)
       throw Error("bridge_load_failed", "LoadLibraryEx failed: " + std::to_string(GetLastError()));
     auto get_api = reinterpret_cast<GetHostApi>(GetProcAddress(module, "AuraBridgeGetHostApi"));
