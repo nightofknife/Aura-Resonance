@@ -168,8 +168,8 @@ internal partial class ProgressTreeView
             var card = _cards[target.Id];
             var sceneSize = BoundsOf(scene, content).Size;
             var cardSize = BoundsOf(card, content).Size;
-            double xPad = CameraGutter(Diagram.ViewportWidth, sceneSize.Width, cardSize.Width);
-            double yPad = CameraGutter(Diagram.ViewportHeight, sceneSize.Height, cardSize.Height);
+            double xPad = _keepAncestorsVisible ? 12 : CameraGutter(Diagram.ViewportWidth, sceneSize.Width, cardSize.Width);
+            double yPad = _keepAncestorsVisible ? 16 : CameraGutter(Diagram.ViewportHeight, sceneSize.Height, cardSize.Height);
             content.Padding = new Thickness(xPad, yPad, xPad, yPad);
             Diagram.UpdateLayout();
 
@@ -177,22 +177,33 @@ internal partial class ProgressTreeView
             _startAnchors.Clear();
             var focus = CenterOf(card, content);
             var top = focus.Y - Diagram.ViewportHeight / 2;
+            var left = focus.X - Diagram.ViewportWidth / 2;
             if (_keepAncestorsVisible)
             {
-                // Retain the station/segment above the current operation whenever both fit.
-                var leafBottom = focus.Y + cardSize.Height / 2;
-                foreach (var ancestor in _targetPath)
+                // Keep a little more space ahead of the current action. When a long row
+                // cannot fit, its ancestry remains available in the fixed breadcrumb.
+                double width = Diagram.ViewportWidth, height = Diagram.ViewportHeight;
+                var leaf = BoundsOf(card, content);
+                double low = leaf.Left, high = leaf.Right;
+                void Include(Rect candidate)
                 {
-                    if (!_cards.TryGetValue(ancestor.Id, out var parent)) continue;
-                    var ancestorTop = BoundsOf(parent, content).Top;
-                    var spare = Diagram.ViewportHeight - (leafBottom - ancestorTop);
-                    if (spare < 0) continue;
-                    var margin = Math.Min(6, spare / 2);
-                    top = ancestorTop - Math.Clamp(ancestorTop - top, margin, spare - margin);
-                    break;
+                    double nextLow = Math.Min(low, candidate.Left), nextHigh = Math.Max(high, candidate.Right);
+                    if (nextHigh - nextLow <= width - 12) (low, high) = (nextLow, nextHigh);
                 }
+                if (NextInSequence() is { } next && _cards.TryGetValue(next.Id, out var upcoming))
+                    Include(BoundsOf(upcoming, content));
+                var visibleTop = leaf.Top;
+                for (int i = _targetPath.Count - 2; i >= 0; i--)
+                {
+                    if (!_cards.TryGetValue(_targetPath[i].Id, out var parent)) continue;
+                    var bounds = BoundsOf(parent, content);
+                    Include(bounds);
+                    if (leaf.Bottom - bounds.Top <= height - 12) visibleTop = bounds.Top;
+                }
+                left = FrameSpan(focus.X - width * .40, low, high, width);
+                top = FrameSpan(visibleTop - 16, visibleTop, leaf.Bottom, height);
             }
-            _cameraTo = new Point(Math.Clamp(focus.X - Diagram.ViewportWidth / 2, 0, Diagram.ScrollableWidth),
+            _cameraTo = new Point(Math.Clamp(left, 0, Diagram.ScrollableWidth),
                 Math.Clamp(top, 0, Diagram.ScrollableHeight));
             double distance = (_cameraTo - start).Length;
             if (!SurfaceMotion.Enabled || distance < 1)
@@ -212,6 +223,14 @@ internal partial class ProgressTreeView
             _cameraTimer.Start();
         }
         finally { _framing = false; }
+    }
+
+    private static double FrameSpan(double preferred, double start, double end, double viewport)
+    {
+        var room = viewport - (end - start);
+        if (room < 0) return start;
+        double margin = Math.Min(8, room / 2);
+        return Math.Clamp(preferred, end - viewport + margin, start - margin);
     }
 
     private void CameraTick(object? sender, EventArgs e)

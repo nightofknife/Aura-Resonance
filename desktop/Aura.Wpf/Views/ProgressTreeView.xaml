@@ -55,8 +55,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontWeight="SemiBold"
-                               Foreground="{DynamicResource ForegroundBrush}" FontSize="{DynamicResource Aura.FontSize.13}" />
+                    <TextBlock TextWrapping="Wrap" FontWeight="SemiBold"
+                               Foreground="{DynamicResource ForegroundBrush}" FontSize="{DynamicResource Aura.FontSize.13}"><Run Text="{Binding Number, Mode=OneWay}" Foreground="{DynamicResource CaptionBrush}" FontWeight="Normal"/><Run Text="{Binding Label, Mode=OneWay}"/></TextBlock>
                     <WrapPanel Margin="0,3,0,0">
                         <local:DecorativeNavigationGlyph Text="{Binding Glyph}" FontFamily="{DynamicResource ShellIconFontFamily}"
                             Margin="0,0,4,0" FontSize="{DynamicResource Aura.FontSize.11}" VerticalAlignment="Center" />
@@ -89,6 +89,9 @@
             <Button x:Name="ResumeTrackingButton" Content="回到当前" DockPanel.Dock="Right" Margin="8,0,0,0"
                     Style="{DynamicResource QuietButtonStyle}" Padding="8,3" Visibility="Collapsed"
                     Click="ResumeTrackingClicked" />
+            <TextBlock x:Name="NextCaption" DockPanel.Dock="Right" Margin="14,0,0,0" MaxWidth="160"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                       Style="{DynamicResource CaptionStyle}" />
             <TextBlock x:Name="PathCaption" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                        Style="{DynamicResource CaptionStyle}" TextWrapping="NoWrap" />
         </DockPanel>
