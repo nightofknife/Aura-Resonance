@@ -42,12 +42,13 @@ internal sealed partial class FreightProgress
         {
             string completed = key switch
             {
+                "startup_profile" => "开局个人数据已刷新", "carriages" => "车厢盘点完成",
                 "city" => "已识别当前城市", "market" => "市场行情已就绪", "planning" => "路线规划完成",
                 "arrival" or "travel.wait_arrival" => "已确认到站", "buy.confirming" => "已确认买入",
                 "sell.confirming" => "已确认售出", _ when label.StartsWith("已") || label.EndsWith("完成") => label,
                 _ => label + "完成"
             };
-            return new(state, completed, "", key is "city" or "buy.confirming" or "sell.confirming" ? target.Detail : "");
+            return new(state, completed, "", key is "startup_profile" or "carriages" or "city" or "buy.confirming" or "sell.confirming" ? target.Detail : "");
         }
         if (state == "running" && (id.StartsWith("freight/leg/") || id.StartsWith(RepositionId + "/")) &&
             label.Split(" → ", StringSplitOptions.None) is [var from, var to])
@@ -55,6 +56,7 @@ internal sealed partial class FreightProgress
                 ? $"正在从{from}前往{to}" : $"准备从{from}前往{to}", "", "");
         string action = state is "waiting" or "preview" or "not_started" ? label : key switch
         {
+            "startup_profile" => "正在刷新开局个人数据", "carriages" => "正在盘点车厢",
             "preparation" => "正在准备货运", "target" => "正在准备游戏窗口", "city" => "正在识别当前城市",
             "market" => "正在刷新市场", "planning" => "正在规划路线", "passenger_startup" => "正在检查客舱与传单",
             "arrival" => "正在确认到站", "travel.wait_arrival" => "正在等待到站",
