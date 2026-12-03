@@ -10,7 +10,7 @@ internal sealed record RuntimeStep(string Id, string Label, string State);
 internal sealed record RuntimeSnapshot(string Kind, string State, string Title, string Detail,
     IReadOnlyList<RuntimeStep> Steps, string ActiveStep, int CompletedSteps, int TotalSteps,
     double? Done, double? Total, string Unit, FreightProgress? Freight, bool CanStop, string? DetailsDestination,
-    ProgressTreeSnapshot? Battle = null);
+    ProgressTreeSnapshot? Battle = null, DiveScene? Dive = null);
 
 internal sealed class RunStatusModel
 {
@@ -24,6 +24,7 @@ internal sealed class RunStatusModel
         internal string Cid { get; set; } = "";
         internal bool HasLiveProgress { get; set; }
         internal BattleProgress? Battle { get; set; }
+        internal DiveSceneReader? Dive { get; set; }
 
         internal bool MatchesRoute(JsonObject data) => Text(data, "task_id") == TaskId &&
             Text(data, "task_ref") == TaskRef && Text(data, "mode") == Mode;
@@ -226,6 +227,8 @@ internal sealed class RunStatusModel
                 // replace an operation already observed on the live stream.
                 if (fromSnapshot) return;
                 _hostTool = host = new(taskId, taskRef, mode);
+                if (ToolsView.IsDiveRoute(taskId, taskRef, mode))
+                    host.Dive = _tools.CreateDiveReader();
             }
             else if (_hostOperation is { Active: false } || host.Cid.Length > 0 && cid.Length == 0) return;
             if (fromSnapshot && host.Cid.Length == 0) return;
@@ -240,7 +243,8 @@ internal sealed class RunStatusModel
                 var detail = state == "stopping" ? "等待执行端确认停止。" : current?.Detail ?? "执行端正在运行任务。";
                 Track(ref _hostOperation, host, (current ?? Status(state, title, detail, "tool")) with
                 {
-                    State = state, Detail = detail
+                    State = state, Detail = detail,
+                    Dive = current?.Dive ?? host.Dive?.Read(new(), mode == "loop", cid)
                 }, active: true);
             }
             if (host.Cid.Length > 0 && data["latest_progress"] is JsonObject progress)
@@ -297,7 +301,25 @@ internal sealed class RunStatusModel
             _ => First(Text(view, "headline"), reason, fallback.Detail)
         };
         var title = First(Text(data, "label"), Text(data["item"] as JsonObject, "label"), fallback.Title);
+        if (host.Dive is not null) detail = ToolsView.DiveReason(detail);
         var next = fallback with { State = state, Title = title, Detail = detail };
+        bool hasSample = name == "progress" && phase is "event" or "snapshot";
+        if (host.Dive is { } dive)
+        {
+            bool loop = host.Mode == "loop";
+            var resultKey = loop ? "deep_dive_loop" : "deep_dive_planned_run";
+            var eventName = Text(data, "name");
+            JsonObject? sample = null;
+            if (phase == "event" && eventName == (loop ? "task.resonance_pc_deep_dive_loop_progress" : "task.resonance_pc_deep_dive_planned_run_progress"))
+                sample = data["payload"] as JsonObject;
+            else if (finish || phase == "snapshot")
+                sample = ToolsView.FinalData(data)[resultKey] as JsonObject ?? (finish ? data["task_result"] as JsonObject : null);
+            hasSample = sample != null && (Text(sample, "cid").Length == 0 || Text(sample, "cid") == host.Cid);
+            if (sample != null && hasSample)
+                next = next with { Dive = dive.Read(sample, loop, host.Cid, state) };
+            else if (finish && dive.Current is { } previous)
+                next = next with { Dive = previous with { Phase = detail, Action = null } };
+        }
         if (Text(data, "active_kind") == "battle_run")
         {
             var battle = host.Battle ??= _workflow.CreateHostBattleProgress();
@@ -321,7 +343,7 @@ internal sealed class RunStatusModel
                 Total = measured ? total : null, Unit = measured && meter!.Count > 3 ? Text(meter[3]) : ""
             };
         }
-        if (!fromSnapshot && name == "progress" && phase is ("event" or "snapshot")) host.HasLiveProgress = true;
+        if (!fromSnapshot && name == "progress" && hasSample) host.HasLiveProgress = true;
         Track(ref _hostOperation, host, next, !finish);
         return true;
     }

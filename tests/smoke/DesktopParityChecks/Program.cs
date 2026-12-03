@@ -8,7 +8,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Aura.Wpf;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] args)
@@ -291,6 +291,7 @@ internal static class Program
         var loop = LastArgs("run_tool");
         Require(loop["mode"]?.ToString() == "loop" && loop["task_ref"]?.ToString() == "tasks:consciousness_deep_dive_loop_pc.yaml:consciousness_deep_dive_loop_pc",
             "Deep Dive UI selected a different operation");
+        await CheckDiveScenes(window, session, workflow, tools);
         await session.CallAsync("test_release");
         await Until(() => !tools.StopButton.IsVisible, "Successful tool still held the run");
     }

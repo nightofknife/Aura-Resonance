@@ -141,10 +141,15 @@ def test_recovery_rotation_dispatches_stone_then_resumes_next_turn(monkeypatch, 
     replay.open_stone()
     replay.until(options(), lambda: ('options', 'select', REST) in replay.commands())
     replay.until(options(selected=REST), lambda: ('options', 'confirm', REST) in replay.commands())
+    selected = runtime.desktop_choice.panels(replay.state)['event']
+    assert selected['id'] == STONE and selected['state'] == 'submitted'
+    assert selected['selected_ids'] == [REST] and selected['confirmed_ids'] == []
     for _ in range(12):  # Longer than the retry interval while the submitted option is still visible.
         replay.feed(options(selected=REST))
     ending = screen('event_ending', 'event_end', 'ready', subject_id=STONE, revision=555, rows=rows(STONE))
     replay.until(ending, lambda: ('event_end', 'confirm', STONE) in replay.commands())
+    confirmed = runtime.desktop_choice.panels(replay.state)['event']
+    assert confirmed['state'] == 'confirmed' and confirmed['confirmed_ids'] == [REST]
     if see_enemy:
         replay.until(screen('enemy_turn'), lambda: replay.state['phase'] == 'enemy_wait')
     replay.verify_next_turn()

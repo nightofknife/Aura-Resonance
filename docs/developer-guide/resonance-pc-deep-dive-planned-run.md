@@ -35,6 +35,8 @@
 
 位面序号、剩余回合、移动和层转额度、灵感进度及页面状态由桥接器读取。位面序号使用当前地图配置的 `faceIndex`。移动距离和有效额度包含客户端加成。每次读取棋盘同步取得行动额度，校验期间位面或额度变化则重新读取。
 
+WPF 的独立功能详情和运行状态页共用同一份棋盘进度。每个行动绑定来源棋盘，界面先显示方向，落点或层转得到确认后再播放动画。节点事件和奖励面板按实际候选、已选项、提交与反馈依次更新。收到物品反馈后才标为「已领取」；位面变化时清除上一位面的棋盘和选择。通关数单独统计已确认的胜利，当前轮次按实际开局累计。报告、JSON 和截图保存在运行目录。
+
 ## 代码对应
 
 | 能力 | 源码 |
@@ -45,7 +47,7 @@
 | 当前状态规划 | [规划入口](../../plans/resonance_pc/src/actions/_deep_dive_movement_planner.py) |
 | 页面与最终结算 | [原生页面](../../plans/resonance_pc/bridge/host/deep_dive_screen.hpp)、[最终结算](../../plans/resonance_pc/bridge/host/deep_dive_cleanup.hpp) |
 | 事件来源与恢复 | [运行时事件](../../plans/resonance_pc/src/actions/_deep_dive_runtime_events.py) |
-| GUI | [面板](../../packages/resonance_gui/widgets/consciousness_deep_dive_panel.py)、[桥接](../../packages/resonance_gui/bridge.py) |
+| WPF 运行展示 | [独立功能入口](../../desktop/Aura.Wpf/Views/ToolsView.Dive.cs)、[棋盘与回执](../../desktop/Aura.Wpf/Views/DiveSceneReader.cs)、[运行状态页](../../desktop/Aura.Wpf/Views/RuntimeStatusView.xaml.cs) |
 
 独立扫描及离线规划入口继续可用。旧视觉流程和模板的保留位置见[集成说明](resonance-pc-deep-dive-integration.md)。
 

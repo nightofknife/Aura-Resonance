@@ -45,6 +45,8 @@ from ._deep_dive_required_cell_reader import read_required_cells, promote_read_r
 from ._deep_dive_anchor_reader import propose_read_only_wide_reference, read_missing_registration_anchors
 from ._deep_dive_planner_rules import SUPPORTED_CUBE_SIZES, cell_to_slot, geometry, rotation_dict
 from . import _deep_dive_directed_operation_flow as directed
+from . import _deep_dive_board_progress as desktop_board
+from . import _deep_dive_choice_progress as desktop_choice
 from ._deep_dive_operation_frame import (
     build_operation_frame, build_wide_reference_frame, bind_move, bind_rotation, verify_rotation_preview,
 )
@@ -268,7 +270,7 @@ def _log(state, kind, **fields):
         ensure_ascii=False))
 
 
-def _summary(state):
+def _summary(state, *, for_desktop=False):
     keys = ('schema', 'session_key', 'cid', 'parent_cid', 'sequence', 'status', 'phase', 'reason', 'strategy',
             'plane_index', 'planes_completed', 'turns_completed', 'rounds_remaining',
             'scan_epoch', 'map_revision', 'known_cells', 'terminal_reached', 'terminal',
@@ -276,6 +278,11 @@ def _summary(state):
             'latest_scan', 'latest_plan', 'reward_ledger', 'recognition_elapsed_sec',
             'scan_route', 'scan_time_budget_sec', 'post_scan_recognition_elapsed_sec','scan_progress',
             'observed_party', 'observed_formation', 'encounter_level')
+    if for_desktop:
+        keys = ('schema', 'cid', 'parent_cid', 'sequence', 'status', 'phase', 'reason', 'strategy',
+                'plane_index', 'planes_completed', 'turns_completed', 'rounds_remaining', 'scan_epoch',
+                'map_revision', 'known_cells', 'terminal_reached', 'terminal', 'outcome',
+                'observed_party', 'observed_formation', 'encounter_level')
     result = {key: _jsonable(state.get(key)) for key in keys}
     result['encounter_confirmed'] = state.get('encounter_level') is not None
     result['current_plan'] = None
@@ -302,11 +309,38 @@ def _summary(state):
 async def _publish(state, event_bus):
     if event_bus is None:
         return
-    payload = _summary(state)
     try:
-        await event_bus.publish(Event(name=PROGRESS, payload=payload))
+        await event_bus.publish(Event(name=PROGRESS, payload=_progress_payload(state)))
     except Exception as exc:
         logger.warning('Deep Dive planned progress delivery failed: %s', exc)
+
+
+def _progress_payload(state):
+    payload = _summary(state, for_desktop=True)
+    # Reports stay on disk. Desktop receives the observed game fields only.
+    payload['reason'] = desktop_board.progress_reason(payload.get('reason'))
+    scan = state.get('scan_progress') or {}
+    if type(scan.get('view_index')) is int:
+        payload['scan_progress'] = {'view_index': scan['view_index']}
+    ledger = state.get('reward_ledger') or {}
+    payload['reward_ledger'] = {str(plane): {k: record[k] for k in ('initial', 'confirmed', 'gained')
+                                             if type(record.get(k)) is int}
+                                for plane in range(1, 4) if isinstance(record := ledger.get(str(plane)), dict)}
+    payload.update(desktop_board.board_progress(state))
+    hud = payload.get('hud') or {}
+    if hud.get('plane_index', state.get('plane_index')) == state.get('plane_index'):
+        payload.update(deepcopy(desktop_choice.panels(state)))
+    else:
+        payload.update(event=None, reward=None, last_event=None, last_reward=None)
+    plan = desktop_board.compact_plan(payload.get('current_plan'))
+    board = payload['board'] or payload['display_board']
+    if plan and board:
+        plan.update(source_key=board['source_key'], plane_index=board['plane_index'], stale=False)
+    payload['current_plan'] = plan
+    last = state.get('desktop_plan')
+    payload['last_plan'] = ({**last, 'stale': True} if not plan and board and last and
+                            last['plane_index'] == board['plane_index'] else None)
+    return payload
 
 
 async def _save(state, state_store, event_bus=None):
@@ -439,6 +473,8 @@ def _adopt_plane(state, hud):
             raise ValueError('unexpected_plane_change')
         _complete_plane(state)
     if previous != index:
+        for key in ('desktop_board', 'desktop_last_action', 'desktop_plan', 'desktop_panels', 'desktop_last_choices'):
+            state.pop(key, None)
         state.update(plane_index=index, plane_epoch=uuid4().hex, plane_turns=0,
                      awaiting_plane_end=False, collected_count=hud['collected_count'], encounter_level=None)
         state['reward_ledger'].setdefault(str(index), dict(initial=hud['collected_count'],
@@ -519,6 +555,9 @@ def _commit_action(state, evidence):
         evidence = dict(evidence, event_quota_options=action['event_quota_options'])
     action.update(confirmed=True, confirmed_at=time.time(), outcome='confirmed',
                   confirmation_evidence=evidence)
+    snapshot = desktop_board.action_progress(action, state.get('desktop_board'))
+    if snapshot:
+        state['desktop_last_action'] = snapshot
     record = {key: deepcopy(action.get(key)) for key in (
         'action_id', 'kind', 'destination_slot', 'rotation_id', 'snapshot_version',
         'target_occupant', 'confirmed_at', 'outcome', 'confirmation_evidence')}
@@ -738,6 +777,7 @@ def _read_entered_node_event(state, context, trace):
                     continue
                 check.setdefault('event', dict(event_type=event_type, event_id=event_id, level_id=level))
     if check.get('move_completed'):
+        action['desktop_landing'] = 'move_callback'
         return check.get('event')
     return None
 
@@ -788,6 +828,7 @@ def _read_rotation_event(layout, action, snapshot, stack):
         return None
     if owner:
         owner['active_option_page_id'] = subject
+    action['desktop_landing'] = 'rotation_event_and_player'
     return event
 
 
@@ -1044,6 +1085,7 @@ def _accept_scan_candidate(state, hud, image=None):
     state.pop('inspiration_conflict_retry', None)
     state['layout'] = state.pop('scan_candidate')
     state['layout']['inspiration_consistency'] = deepcopy(consistency)
+    desktop_board.remember_board(state)
     return True
 
 
@@ -1240,6 +1282,12 @@ def _begin_planned_action(state, primitive):
     state['pending_action'] = _jsonable(action)
     state['pose_epoch'] += 1
     _phase(state, 'operation')
+    board = state.get('desktop_board')
+    if board and state.get('plan'):
+        candidate = _summary(state, for_desktop=True).get('current_plan')
+        if candidate:
+            state['desktop_plan'] = dict(desktop_board.compact_plan(candidate), source_key=board['source_key'],
+                                         plane_index=board['plane_index'])
 
 
 def _native_action_parameters(state, action):
@@ -1642,6 +1690,7 @@ def _apply_entered_node_event(state, context, resolved, now):
                        trace=context['trace'])
         state['event_stack'][-1] = context = updated
     context.pop('entry_event_check', None)
+    context['desktop_event_id'] = resolved.get('event_id')
     if actual in BATTLES:
         context['battle_level'] = resolved['level_id']
     _log(state, 'node_event_reclassified' if actual != expected else 'node_event_confirmed',
@@ -1651,6 +1700,7 @@ def _apply_entered_node_event(state, context, resolved, now):
 
 async def _events(state, app, image, observation, hud=None):
     context = state['event_stack'][-1]
+    desktop_choice.observe(state, context, {})
     now = time.monotonic()
     if 'entry_event_check' in context and observation.get('resolved_node_event'):
         context = _apply_entered_node_event(state, context, observation['resolved_node_event'], now)
@@ -1668,6 +1718,7 @@ async def _events(state, app, image, observation, hud=None):
         if formation_level != pending['battle_level']:
             _stop(state, 'vortex_battle_level_mismatch', image)
             return
+        desktop_choice.option_battle_confirmed(state, context, pending)
         flow.pop('vortex_pending')
         flow.update(vortex_submitted=True, vortex_progress_at=now)
         if pending['native'].get('subject_id') is not None:
@@ -1713,6 +1764,8 @@ async def _events(state, app, image, observation, hud=None):
         _log(state, 'battle_node_consumed_after_reward', event_type=context['event_type'])
     step = ({'status': 'completed'} if direct_boss or consumed_node else
             advance_context(working, observation, now, event_option_policy=state.get('event_option_policy')))
+    desktop_choice.accepted(state, context, working, observation)
+    desktop_choice.observe(state, working, observation)
     if step['status'] == 'input_requested':
         if 'native' in step:
             target = step['native']
@@ -1722,6 +1775,7 @@ async def _events(state, app, image, observation, hud=None):
                 return
             status = await _execute_native_choice(app, target)
             if status in {'applied', 'submitted'}:
+                desktop_choice.submitted(state, working, target)
                 if status == 'submitted' and target['kind'] == 'options':
                     _record_quota_option(state, working, observation, target)
                 if step['action'] == 'battle_retry_confirm':
@@ -1747,6 +1801,7 @@ async def _events(state, app, image, observation, hud=None):
         return
     if step['status'] != 'completed':
         return
+    desktop_choice.finish(state, working, step.get('evidence'))
     state['event_stack'].pop()
     state['event_history'].append({key: deepcopy(working.get(key)) for key in (
         'context_id', 'event_type', 'owner', 'source_action_id', 'victory', 'trace', 'battle_retries', 'shop_purchases')})
@@ -2566,4 +2621,9 @@ async def finish_deep_dive_planned_run(session_key: str, app: Any = None,
     await _release_owned_input(state, app)
     _report(state)
     await _save(state, state_store, event_bus)
-    return _summary(state)
+    result = _summary(state)
+    try:
+        result['desktop_progress'] = _progress_payload(state)
+    except (TypeError, ValueError, KeyError, IndexError) as exc:
+        logger.warning('Deep Dive final desktop snapshot unavailable: %s', exc)
+    return result

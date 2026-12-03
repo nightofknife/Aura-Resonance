@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Encodings.Web;
@@ -52,7 +51,8 @@ public partial class ToolsView
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private Dictionary<int, string>? _diveMemberNames;
+    private DiveDisplayCatalog? _diveCatalog;
+    private DiveSceneView? _diveSceneView;
     private StackPanel _diveDeveloperResults = null!;
     private Button _scanReportButton = null!;
     private Button _planReportButton = null!;
@@ -135,6 +135,7 @@ public partial class ToolsView
         return new ToolPage("识海深潜", Scroll(content), loop, planned)
         {
             Modes = [new(0, "完整循环"), new(1, "关卡内自动运行")],
+            ResultContent = _ => _diveSceneView ??= new DiveSceneView(),
             ModeChanged = index =>
             {
                 loopOptions.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -179,7 +180,7 @@ public partial class ToolsView
             if (dialog.ShowDialog(Window.GetWindow(this)) == true)
             {
                 layoutPath = dialog.FileName;
-                layoutCaption.Text = layoutPath;
+                layoutCaption.Text = "已选择布局文件";
             }
         }));
         layoutActions.Children.Add(Button("使用最近扫描", () =>
@@ -211,144 +212,28 @@ public partial class ToolsView
         };
     }
 
+    internal static string DivePhaseLabel(string phase, string stage) =>
+        phase.Length > 0 ? DivePhases.GetValueOrDefault(phase, "识海深潜运行中") :
+        LoopStages.GetValueOrDefault(stage, "准备识海深潜");
+
+    internal DiveSceneReader CreateDiveReader() => new(_diveCatalog ??= new DiveDisplayCatalog(_session.RootPath));
+
+    internal static string DiveReason(string text) =>
+        text == "diagnostic_path_omitted" || System.Text.RegularExpressions.Regex.IsMatch(text, @"[A-Za-z]:[\\/]|\\\\|(?:^|\s)/(?:[^/\s]+/)+")
+            ? "详细原因已记录到运行日志。" : text;
+
+    internal static bool IsDiveRoute(string taskId, string taskRef, string mode) => taskId == Dive &&
+        (taskRef == DiveLoopRef && mode == "loop" || taskRef == DivePlannedRef && mode == "planned_run");
+
     private Report DiveRunReport(ToolRun run, JsonObject payload, string outcome, string reason = "")
     {
         var loop = run.Action.Mode == "loop";
-        var facts = new List<(string, string)>();
-        var groups = new List<DetailGroup>();
-        var stage = Field(payload, "stage");
-        JsonNode? sample = payload;
-        (string Label, double Done, double Total, string Unit)? meter = null;
-        if (loop)
-        {
-            var index = Int(payload["run_index"]);
-            var completed = Int(payload["completed_runs"]);
-            var target = Int(payload["loop_count"] ?? run.Inputs["loop_count"]);
-            var depth = Int(payload["dive_depth"] ?? run.Inputs["dive_depth"]);
-            var opening = First(Field(payload, "opening_strategy"), Field(run.Inputs, "opening_strategy"));
-            var cycle = new List<(string, string)>();
-            if (index is > 0)
-                cycle.Add(("当前局次", $"第 {index} 局"));
-            if (target is > 0 && completed.HasValue)
-                meter = ("已计入循环", completed.Value, target.Value, "局");
-            else if (target == 0)
-                cycle.Add(("已计入循环", $"{completed ?? 0} 局 · 持续循环"));
-            if (depth is >= 1 and <= 7)
-                cycle.Add(("下潜深度", DiveDepths[depth.Value - 1]));
-            if (opening.Length > 0)
-                cycle.Add(("开局策略", Translate(opening, OpeningStrategies)));
-            groups.Add(new DetailGroup("本次循环", cycle));
-
-            sample = null;
-            if (stage == "single" && payload["planned_run"] is JsonObject child)
-            {
-                var cycleCid = Field(payload, "cycle_cid");
-                if (cycleCid.Length > 0 && Field(child, "parent_cid") == cycleCid)
-                    sample = child;
-            }
-            if (stage is "cleanup" or "activity_home" || outcome != "running")
-            {
-                if (payload["last_result"] is JsonObject last &&
-                    (sample is null || last.ContainsKey("plane_index") || last.ContainsKey("turns_completed") || last.ContainsKey("outcome")))
-                    sample = last;
-            }
-        }
-
-        var phase = Field(sample, "phase");
-        if (sample is JsonObject { Count: > 0 })
-        {
-            facts.AddRange(Fields(sample, ("plane_index", "最近确认位面"), ("rounds_remaining", "最近读取的剩余回合"),
-                ("turns_completed", "本局累计已完成"), ("report_path", "运行报告"), ("json_path", "运行 JSON"),
-                ("final_frame", "停止截图"), ("output_dir", "输出目录")));
-            if (Get(sample, "observed_party") is JsonObject party && party["members"] is JsonArray members)
-            {
-                var names = DiveMemberNames();
-                facts.Add(("最近出战编队", members.Count > 0
-                    ? string.Join("、", Entries(members).Select(Int).OfType<int>()
-                        .Select(id => names.GetValueOrDefault(id, $"角色 #{id}")))
-                    : "上次读取时未选成员"));
-            }
-            else if (outcome == "running")
-                facts.Add(("最近出战编队", "尚未取得编队或位面间隙的名单"));
-            if (Int(Get(Get(sample, "observed_formation"), "level_id")) is > 0 and var level)
-                facts.Add(("最近战斗关卡", $"{(Bool(Get(Get(sample, "observed_formation"), "boss")) == true ? "奇点战 · " : "")}关卡 #{level}"));
-            if (phase.Length > 0)
-                facts.Add(("关卡阶段", Translate(phase, DivePhases)));
-            if (phase == "scan_turn" && Int(Get(Get(sample, "scan_progress"), "view_index")) is >= 1 and <= 4 and var angle)
-                facts.Add(("正在采集视角", $"{angle} / 4"));
-            if (Bool(Get(sample, "encounter_confirmed")) == true)
-                facts.Add(("本位面奇点", "已确认接触 · 已识别奇点战编队"));
-            else if (outcome == "running" && Field(sample, "status") == "running")
-            {
-                facts.Add(("本位面奇点", "尚未确认接触"));
-                if (Get(sample, "current_plan") is JsonObject currentPlan)
-                    groups.Add(new DetailGroup("本回合行动规划", DivePrediction(currentPlan)));
-            }
-            if (Bool(Get(sample, "terminal_reached")) == true || stage is "cleanup" or "activity_home" || outcome != "running")
-            {
-                var result = Field(sample, "outcome") switch
-                {
-                    "victory" => "胜利", "failure" => "失败", "unknown" => "胜负未确认", var raw => raw
-                };
-                if (result.Length > 0)
-                    facts.Add((loop ? "最近一局结果" : "本局结算", result));
-            }
-        }
-        if (loop && payload["last_frame"] is { } frame)
-            facts.Add(("最后截图", Str(frame)));
-
-        var headline = outcome switch
-        {
-            "success" => loop ? "循环完成，已回到活动首页" : "已到达关卡结算",
-            "cancelled" => loop ? "完整循环已取消" : "关卡内运行已取消",
-            "failed" or "blocked" => loop ? "完整循环已中止" : "关卡内运行已中止",
-            _ => loop ? First(Translate(stage, LoopStages), "检查活动首页") : First(Translate(phase, DivePhases), "准备关卡内运行")
-        };
-        return new Report(outcome, headline, First(reason, Field(payload, "reason"), Field(sample, "reason")), facts, groups, meter);
-    }
-
-    private static List<(string, string)> DivePrediction(JsonObject plan)
-    {
-        var fields = new List<(string, string)>();
-        var route = plan["encounter_route"];
-        if (Int(Get(route, "moves")) is > 0 and var moves && Int(Get(route, "cells")) is { } cells)
-        {
-            var rotations = Int(Get(route, "rotations")) is > 0 and var count ? $"，另需层转 {count} 次" : "";
-            fields.Add(("预计接触奇点", $"本回合再移动 {moves} 步（共 {cells} 格{rotations}）可接触"));
-        }
-        var remaining = Int(plan["remaining"]);
-        var horizon = Int(Get(plan["solver"], "completed_horizon")) ?? remaining;
-        var metrics = plan["metrics"];
-        if (Number(Get(metrics, "deadline_encounter_probability")) is >= 0 and <= 1 and var chance && horizon is >= 0)
-        {
-            var percent = chance.ToString("P1", CultureInfo.InvariantCulture);
-            if (chance is > 0 and < 1)
-                percent = chance > .9995 ? ">99.9%" : chance < .0005 ? "<0.1%" : percent;
-            fields.Add(($"{horizon} 回合内相遇概率", percent));
-            if (remaining is not null && horizon < remaining)
-                fields.Add(("已求解范围", $"{horizon} / {remaining} 个剩余回合"));
-        }
-        if (Number(Get(metrics, "expected_encounter_turns_given_deadline")) is >= 0 and var average)
-            fields.Add(("限时内相遇时的平均回合", $"{average:F2} 回合"));
-        if (Number(plan["solve_seconds"]) is >= 0 and var seconds)
-            fields.Add(("本次求解耗时", $"{seconds:F2} 秒"));
-        return fields;
-    }
-
-    private Dictionary<int, string> DiveMemberNames()
-    {
-        if (_diveMemberNames is not null)
-            return _diveMemberNames;
-        var names = new Dictionary<int, string>();
-        try
-        {
-            foreach (var role in Objects(ReadCatalog(_session.RootPath, "data/meta/love_bento.json")["roles"]))
-                if (Int(role["id"]) is { } id && Field(role, "name") is { Length: > 0 } name)
-                    names[id] = name;
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException) { }
-        _diveMemberNames = names;
-        return names;
+        var scene = (run.DiveReader ??= CreateDiveReader()).Read(payload, loop, run.Cid, outcome);
+        var completed = Int(payload["completed_runs"]);
+        var goal = Int(payload["loop_count"] ?? run.Inputs["loop_count"]);
+        return new Report(outcome, scene.Phase, DiveReason(First(reason, Field(payload, "reason"))),
+            Meter: loop && completed >= 0 && goal > 0 ? ("已计入循环", completed.Value, goal.Value, "局") : null,
+            Dive: scene);
     }
 
     private Report DiveDeveloperResult(ToolRun run, JsonObject payload, string framework, string reason)
@@ -379,8 +264,6 @@ public partial class ToolsView
                 facts.Add(("已观察", faces + " / 6 面"));
             if (targets)
                 facts.Add(("", "目标位置已确认，完整布局仍需另行核验。"));
-            facts.AddRange(Fields(payload, ("report_path", "报告"), ("json_path", "布局 JSON"),
-                ("output_dir", "输出目录"), ("last_frame", "最后截图"), ("report_error", "报告导出异常")));
             return new Report(outcome, headline, First(reason, Field(payload, "reason")), facts);
         }
 
@@ -406,7 +289,6 @@ public partial class ToolsView
                     ? number is > .9999995 and < 1 ? ">99.9999%" : $"{number * 100:F4}%"
                     : $"{number:F3}"));
         }
-        summary.AddRange(Fields(payload, ("report_path", "方案"), ("json_path", "方案 JSON"), ("output_dir", "输出目录")));
         var details = new JsonObject();
         foreach (var (key, label) in new[]
         {
@@ -443,7 +325,7 @@ public partial class ToolsView
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException or InvalidOperationException)
         {
-            MessageBox.Show(Window.GetWindow(this), error.Message, label, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(Window.GetWindow(this), "无法打开文件，请检查文件是否存在。", label, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 }

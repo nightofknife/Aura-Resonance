@@ -60,7 +60,7 @@ public partial class ToolsView
 
         return new RuntimeSnapshot("tool", state, page.Title, detail, [], meter?.Label ?? "", 0, 0,
             meter?.Done, meter?.Total, meter?.Unit ?? "", null, CanStopCurrentTool(),
-            CanOpenTool(run.PageId) ? "tool_details" : null);
+            CanOpenTool(run.PageId) ? "tool_details" : null, Dive: report?.Dive);
     }
 
     internal Task StopFromRuntimeStatusAsync() => StopAsync();
@@ -89,6 +89,8 @@ public partial class ToolsView
 
     private void SetTerminalReport(ToolRun run, Report report)
     {
+        if (report.Dive is null && run.DiveReader?.Current is { } previous)
+            report = report with { Dive = previous with { Phase = report.Headline, Action = null } };
         run.TerminalReport = report;
         _pages[run.PageId].SetReport(run.Action, report);
     }

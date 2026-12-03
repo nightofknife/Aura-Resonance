@@ -105,6 +105,13 @@ internal partial class RuntimeStatusView : UserControl
         UpdateCurrentStatusIcon(CurrentCardState(snapshot, showFreight),
             CurrentMeasurement.Visibility == Visibility.Visible || WorkflowMeasurement.Visibility == Visibility.Visible);
         UpdateFreightTree(snapshot, showFreight);
+        DiveHost.Visibility = VisibleIf(snapshot.Dive is not null);
+        if (snapshot.Dive is { } scene)
+        {
+            if (DiveHost.Content is not DiveSceneView) DiveHost.Content = new DiveSceneView();
+            ((DiveSceneView)DiveHost.Content).Present(scene, _session.RootPath);
+        }
+        else if (previous?.Dive is not null) DiveHost.Content = null;
 
         UpdateBattleTree(snapshot);
         _previous = snapshot;
