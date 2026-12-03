@@ -8,7 +8,9 @@
 
 运行识海深潜任务前，在 GUI 设置中启用并保存「使用桥接输入器」。命令行使用 `resonance_pc.input.mode: bridge`。移动和层转规划按桥接快照报告的阶数使用三阶、四阶或五阶规则。旧的拖动和扫描路线参数继续接受，棋盘读取统一走桥接快照。
 
-任务为 `consciousness_deep_dive_planned_run_pc`，采用 `initialize → advance → finish`。可设置扫描预算。实时规划预算默认 350 毫秒，也以 350 毫秒为上限。自动运行统一使用 `encounter_then_inspiration`，旧调用传入的 `chase` 或 `inspiration` 也会按这个目标运行。
+WPF 的「完整循环」和「关卡内自动运行」共用「运行打法」。首次使用默认刷灵感，重新打开页面或应用时恢复上次选择，魔方页显示本局实际使用的打法。
+
+任务 `consciousness_deep_dive_planned_run_pc` 采用 `initialize → advance → finish`。可设置扫描预算。实时规划预算默认 350 毫秒，也以 350 毫秒为上限。参数 `strategy` 支持刷灵感（`encounter_then_inspiration`）、刷分（`score`）和速通（`speedrun`）。旧调用传入的 `chase` 和 `inspiration` 仍按刷灵感处理。
 
 最后一回合预测遭遇率为零时，仍执行可用操作并等待奇点行动。若奇点撞上来，继续处理 Boss 战。胜负以客户端最终结算状态为准。
 
@@ -23,7 +25,7 @@
 ## 已接入的循环
 
 1. 每个新玩家回合从桥接器读取一份完整棋盘快照，核对玩家、奇点、灵感和六个面的全部节点。
-2. `plan_current_state` 使用当前棋盘和真实剩余回合、移动及层转额度。求解器先比较期限内碰上奇点的概率，概率相同时比较成功相遇分支的灵感期望。战斗胜负独立于路线评分。旧坐标和旧方案随重新读取失效。
+2. `plan_current_state` 使用当前棋盘和真实剩余回合、移动及层转额度。三种打法都先比较限期内遇到奇点的概率。概率相同时，刷灵感优先收集灵感，刷分尽量延后相遇以多走回合，速通尽早相遇。战斗胜负独立于路线评分。旧坐标和旧方案随重新读取失效。
 3. 桥接器调用客户端的移动和层转界面处理函数。移动从客户端可移动格列表中按原生面号和行列选择，层转按预览后玩家所在面匹配客户端方向。
 4. 每次调用前在客户端核对地图、棋盘阶数、位面、玩家格、移动距离和行动额度。识别节点确认卡后，通过桥接核对客户端已选格并确认进入。层转预览与目标一致后才调用客户端确认。
 5. 确认进入节点后，按同一地图和落点关联移动与事件回包，再用实际事件 ID 确认事件类型。进入战斗前还会比对编队页和事件的关卡 ID。节点、奖励、战斗各保留来源与恢复阶段。移动额度和节点完成分开记录。自身动作结束后如仍有额度，会读取真实棋盘并重新选择剩余动作，计算时可复用相同规则下的未来回合数值。额度耗尽后等待实际奇点阶段。
@@ -35,6 +37,8 @@
 
 位面序号、剩余回合、移动和层转额度、灵感进度及页面状态由桥接器读取。位面序号使用当前地图配置的 `faceIndex`。移动距离和有效额度包含客户端加成。每次读取棋盘同步取得行动额度，校验期间位面或额度变化则重新读取。
 
+WPF 的独立功能详情和运行状态页共用同一份棋盘进度。每个行动绑定来源棋盘，界面先显示方向，落点或层转得到确认后再播放动画。节点事件和奖励面板按实际候选、已选项、提交与反馈依次更新。收到物品反馈后才标为「已领取」；位面变化时清除上一位面的棋盘和选择。通关数单独统计已确认的胜利，当前轮次按实际开局累计。报告、JSON 和截图保存在运行目录。
+
 ## 代码对应
 
 | 能力 | 源码 |
@@ -45,7 +49,7 @@
 | 当前状态规划 | [规划入口](../../plans/resonance_pc/src/actions/_deep_dive_movement_planner.py) |
 | 页面与最终结算 | [原生页面](../../plans/resonance_pc/bridge/host/deep_dive_screen.hpp)、[最终结算](../../plans/resonance_pc/bridge/host/deep_dive_cleanup.hpp) |
 | 事件来源与恢复 | [运行时事件](../../plans/resonance_pc/src/actions/_deep_dive_runtime_events.py) |
-| GUI | [面板](../../packages/resonance_gui/widgets/consciousness_deep_dive_panel.py)、[桥接](../../packages/resonance_gui/bridge.py) |
+| WPF 运行展示 | [独立功能入口](../../desktop/Aura.Wpf/Views/ToolsView.Dive.cs)、[棋盘与回执](../../desktop/Aura.Wpf/Views/DiveSceneReader.cs)、[运行状态页](../../desktop/Aura.Wpf/Views/RuntimeStatusView.xaml.cs) |
 
 独立扫描及离线规划入口继续可用。旧视觉流程和模板的保留位置见[集成说明](resonance-pc-deep-dive-integration.md)。
 

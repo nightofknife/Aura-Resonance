@@ -102,7 +102,7 @@ public partial class ToolsView : UserControl
         IReadOnlyList<(string Label, string Value)>? Facts = null,
         IReadOnlyList<DetailGroup>? Groups = null,
         (string Label, double Done, double Total, string Unit)? Meter = null,
-        bool AwaitingGameConfirmation = false);
+        bool AwaitingGameConfirmation = false, DiveScene? Dive = null);
 
     private sealed record DetailGroup(string Name, IReadOnlyList<(string Label, string Value)> Rows);
 
@@ -123,6 +123,7 @@ public partial class ToolsView : UserControl
         internal string CancelError { get; set; } = "";
         internal string LastStage { get; set; } = "";
         internal int TradeSequence { get; set; } = -1;
+        internal DiveSceneReader? DiveReader { get; set; }
         internal Report? TerminalReport { get; set; }
 
         internal void Observe(JsonObject sample, bool replace)
@@ -163,12 +164,7 @@ public partial class ToolsView : UserControl
         InitializeComponent();
 
         _configTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        _configTimer.Tick += async (_, _) =>
-        {
-            _configTimer.Stop();
-            try { await FlushConfigAsync(); }
-            catch (Exception error) { SetNotice("保存工具设置失败：" + error.Message, error: true); }
-        };
+        _configTimer.Tick += async (_, _) => await SavePendingConfigAsync();
 
         InitializeCatalog();
         ReportToggle.Click += (_, _) => ToggleReport(PointerNavigation);
@@ -561,7 +557,7 @@ public partial class ToolsView : UserControl
         Field(data["payload"], "task_ref"), Field(Get(data["payload"], "gui_item"), "task_ref"),
         Field(data["run"], "task_ref"), Field(Get(data["run"], "summary"), "task_ref"));
 
-    private static JsonObject FinalData(JsonObject data)
+    internal static JsonObject FinalData(JsonObject data)
     {
         if (data["business"] is JsonObject business)
             return business;
@@ -605,6 +601,13 @@ public partial class ToolsView : UserControl
             // Keep the last valid configuration while a numeric field is being edited.
             _invalidConfigDrafts.Add(key);
         }
+    }
+
+    private async Task SavePendingConfigAsync()
+    {
+        _configTimer.Stop();
+        try { await FlushConfigAsync(); }
+        catch (Exception error) { SetNotice("保存工具设置失败：" + error.Message, error: true); }
     }
 
     private async Task FlushConfigAsync()
@@ -716,6 +719,8 @@ public partial class ToolsView : UserControl
         if (!viewChanged && ReferenceEquals(report, previous))
             return;
         _renderedReport = report;
+        if (result is DiveSceneView diveView)
+            diveView.Present(report.Dive, _session.RootPath);
         var recovery = RecoveryText(_selected, page.Action, report);
         RecoveryHint.Text = recovery;
         RecoveryHint.Visibility = recovery.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

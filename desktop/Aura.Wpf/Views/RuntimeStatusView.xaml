@@ -155,6 +155,9 @@
                                 </StackPanel>
                             </Border>
                         </ContentControl>
+                        <ContentControl x:Name="DiveHost" Visibility="Collapsed" Margin="0,12,0,0"
+                                        HorizontalContentAlignment="Stretch" Focusable="False"
+                                        AutomationProperties.AutomationId="RuntimeDeepDive" />
                         <Grid x:Name="TreeArea">
                             <Grid.RowDefinitions>
                                 <RowDefinition x:Name="FreightRow" Height="Auto" />

@@ -8,7 +8,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Aura.Wpf;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] args)
@@ -286,12 +286,41 @@ internal static class Program
         await Until(() => !tools.StopButton.IsVisible, "Cancelled tool still owned the run");
         tools.SelectTask("consciousness_deep_dive");
         await Until(() => tools.RunButton.IsVisible && tools.RunButton.IsEnabled, "Deep Dive could not run after cancellation");
+        ComboBox Strategy(ToolsView page) => Controls<ComboBox>(page)
+            .Single(control => AutomationProperties.GetName(control) == "运行打法");
+        var strategy = Strategy(tools);
+        Require(strategy.Items.Cast<object>().Select(item => item.ToString()).SequenceEqual(new[] { "刷灵感", "刷分", "速通" }) &&
+            strategy.SelectedItem?.ToString() == "刷灵感", "Fresh settings did not offer all three modes with inspiration selected");
+        strategy.SelectedIndex = 1;
+        await Until(() => Requests("save_config").Any(request =>
+            request["args"]?["value"]?["deep_dive"]?["strategy"]?.ToString() == "score"),
+            "Changing strategy did not save it before starting a task");
         Click(tools.RunButton);
         await Until(() => Requests("run_tool").Count() == 2 && tools.StopButton.IsEnabled, "Deep Dive did not start");
         var loop = LastArgs("run_tool");
-        Require(loop["mode"]?.ToString() == "loop" && loop["task_ref"]?.ToString() == "tasks:consciousness_deep_dive_loop_pc.yaml:consciousness_deep_dive_loop_pc",
+        Require(loop["mode"]?.ToString() == "loop" && loop["inputs"]?["strategy"]?.ToString() == "score" &&
+            loop["task_ref"]?.ToString() == "tasks:consciousness_deep_dive_loop_pc.yaml:consciousness_deep_dive_loop_pc",
             "Deep Dive UI selected a different operation");
+        await CheckDiveScenes(window, session, workflow, tools);
         await session.CallAsync("test_release");
         await Until(() => !tools.StopButton.IsVisible, "Successful tool still held the run");
+        Controls<RadioButton>(tools.ModeBar).Single(button => Equals(button.Content, "关卡内自动运行")).IsChecked = true;
+        Require(Strategy(tools).SelectedItem?.ToString() == "刷分", "Changing entry lost the selected strategy");
+        strategy.SelectedIndex = 2;
+        await Until(() => tools.RunButton.IsVisible && tools.RunButton.IsEnabled &&
+            Equals(tools.RunButton.Content, "运行当前关卡"), "Current level entry did not become available");
+        Click(tools.RunButton);
+        await Until(() => Requests("run_tool").Count() == 3 && tools.StopButton.IsEnabled, "Current level did not start");
+        var single = LastArgs("run_tool");
+        Require(single["mode"]?.ToString() == "planned_run" && single["inputs"]?["strategy"]?.ToString() == "speedrun" &&
+            single["inputs"]?["opening_strategy"] is null, "Current level submitted incorrect inputs");
+        await session.CallAsync("test_release");
+        await Until(() => !tools.StopButton.IsVisible && Requests("save_config").Any(request =>
+            request["args"]?["value"]?["deep_dive"]?["strategy"]?.ToString() == "speedrun"), "Strategy was not saved");
+        var reopened = new ToolsView(session);
+        window.Content = reopened;
+        reopened.SelectTask("consciousness_deep_dive");
+        await Until(() => Controls<ComboBox>(reopened).Any(control => AutomationProperties.GetName(control) == "运行打法" &&
+            control.SelectedItem?.ToString() == "速通"), "Reopening Deep Dive did not restore the saved strategy");
     }
 }

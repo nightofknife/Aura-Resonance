@@ -186,7 +186,7 @@ local function interval_subpage(panel, entry_id, entry, view, model, controller,
             buy = function()
                 controller.Select(position)
                 if model.CurSelect ~= position then return 'waiting' end
-                tracking.interval_intensify = true
+                tracking.interval_intensify = id
                 controller.ConfirmClick()
                 return 'submitted'
             end
@@ -254,10 +254,19 @@ local function read_rest_interval(url)
     elseif operation == 'feedback' then
         local prefix = 'UIItemGet/UIItemGet'
         local view = package.loaded[prefix .. 'View']
-        local buttons = package.loaded[prefix .. 'ViewFunction']
-        local dismiss = buttons and buttons.ItemGet_Btn__Click
-        if visible(view) and visible(view.Btn_) and type(dismiss) == 'function' then
-            interval_row(panel, panel.subject_id, 'dismiss', function() dismiss(nil, nil); return 'submitted' end)
+        local feedback_model = package.loaded[prefix .. 'DataModel']
+        local feedback = feedback_model and type(feedback_model.dataList) == 'table' and feedback_model.dataList[1]
+        if type(feedback) ~= 'table' or feedback.intensify ~= true
+            or reward_choice_id(feedback.id) ~= tracking.interval_intensify then return nil end
+        local controller = package.loaded[prefix .. 'Controller']
+        if visible(view) and visible(view.Btn_) and controller and type(controller.Clear) == 'function' then
+            interval_row(panel, panel.subject_id, 'dismiss', function()
+                -- The board's reward callback can start a second plane exit while the interval is open.
+                controller.Clear()
+                UIManager:GoBack(false)
+                tracking.interval_intensify = nil
+                return 'submitted'
+            end)
             panel.identity, panel.ready = view.self, true
         end
     else

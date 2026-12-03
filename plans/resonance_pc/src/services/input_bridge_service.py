@@ -286,12 +286,15 @@ class ResonancePcInputBridgeService:
             return {**result, "state": "unreachable", "error": "桥接器返回了无效的状态。"}
 
         result["host_hash"] = str(status.get("host_hash") or "").upper()
-        if status.get("bootstrap_abi") != 1:
+        if (status.get("bootstrap_abi") != 1 or not result["bundled_hash"]
+                or status.get("trusted_host_hash") != result["bundled_hash"]):
             return {**result, "state": "restart_required"}
         if status.get("state") == "failed" or status.get("host_state") == "unload_failed":
             error = status.get("error") or status.get("lifecycle_error")
             return {**result, "state": "failed", "error": str(error or "")}
         if status.get("host_state") == "loaded":
+            if result["host_hash"] != result["bundled_hash"]:
+                return {**result, "state": "restart_required"}
             if status.get("state") != "ready":
                 state = "starting"
             else:
@@ -338,13 +341,18 @@ class ResonancePcInputBridgeService:
             timeout = min(2.0, remaining)
             try:
                 status = client.request("status", timeout=timeout)["result"]
-                if status.get("bootstrap_abi") != 1:
-                    raise TargetRuntimeError("bridge_restart_required", "请重启雷索纳斯以载入支持热更新的桥接器。")
+                approved = status.get("trusted_host_hash")
+                if status.get("bootstrap_abi") != 1 or not isinstance(approved, str) or len(approved) != 64:
+                    raise TargetRuntimeError("bridge_restart_required", "请重启雷索纳斯以载入校验随包 DLL 的桥接器。")
                 host_state = status.get("host_state")
+                if host_state == "loaded" and status.get("host_hash") != approved:
+                    raise TargetRuntimeError("bridge_restart_required", "已载入的宿主不匹配，请重启雷索纳斯以使用随包桥接器。")
                 if status["state"] == "failed" and host_state == "unloaded":
                     raise TargetRuntimeError("bridge_failed", status["error"])
                 if host_hash is None:
-                    host_hash = stage_host(self._assets, status["cache_root"])
+                    host_hash = stage_host(self._assets, status["cache_root"], approved_hash=approved)
+                if approved != host_hash:
+                    raise TargetRuntimeError("bridge_restart_required", "当前游戏使用的桥接器与安装包版本不同，请重启雷索纳斯。")
                 if unload_pending:
                     if host_state == "loaded":
                         client.request("unload_host", {"host_instance": status["host_instance"]}, timeout=timeout)

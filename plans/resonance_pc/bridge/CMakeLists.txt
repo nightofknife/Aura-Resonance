@@ -13,6 +13,7 @@ include(FetchContent)
 FetchContent_Declare(minhook GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git GIT_TAG v1.3.4 GIT_SHALLOW TRUE)
 FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json.git GIT_TAG v3.11.3 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(minhook json)
+include(trust/profiles.cmake)
 add_library(resonance_bridge_bootstrap SHARED
   host/host.cpp host/lifecycle.cpp host/unity_hooks.cpp host/il2cpp.cpp)
 add_library(resonance_bridge_host SHARED
@@ -28,6 +29,26 @@ target_include_directories(resonance_bridge_bootstrap PRIVATE "${minhook_SOURCE_
 add_executable(resonance_bridge_loader loader/main.cpp)
 target_link_libraries(resonance_bridge_loader PRIVATE advapi32)
 target_compile_definitions(resonance_bridge_loader PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+foreach(target IN ITEMS resonance_bridge_loader resonance_bridge_bootstrap)
+  target_sources(${target} PRIVATE trust/file.cpp)
+  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/trust" "${CMAKE_CURRENT_BINARY_DIR}/trust"
+                                        "${CMAKE_CURRENT_BINARY_DIR}/trust/$<CONFIG>")
+  target_link_libraries(${target} PRIVATE bcrypt pathcch)
+endforeach()
+
+# Each consumer embeds the digest of the exact dependency it ships with, including on incremental builds.
+function(pin_bridge_component consumer component symbol)
+  set(header "${CMAKE_CURRENT_BINARY_DIR}/trust/$<CONFIG>/${symbol}.hpp")
+  add_custom_command(OUTPUT "${header}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_FILE:${component}>" "-DOUTPUT=${header}" "-DSYMBOL=${symbol}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/trust/pin.cmake"
+    DEPENDS ${component} "${CMAKE_CURRENT_SOURCE_DIR}/trust/pin.cmake" VERBATIM)
+  target_sources(${consumer} PRIVATE "${header}")
+endfunction()
+pin_bridge_component(resonance_bridge_bootstrap resonance_bridge_host trusted_host_hash)
+pin_bridge_component(resonance_bridge_loader resonance_bridge_bootstrap trusted_bootstrap_hash)
+add_dependencies(resonance_bridge_loader resonance_bridge_bootstrap)
+target_sources(resonance_bridge_loader PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/trust/$<CONFIG>/trusted_host_hash.hpp")
 if(MINGW)
   target_link_options(resonance_bridge_bootstrap PRIVATE -static-libgcc -static-libstdc++)
   target_link_options(resonance_bridge_host PRIVATE -static-libgcc -static-libstdc++)

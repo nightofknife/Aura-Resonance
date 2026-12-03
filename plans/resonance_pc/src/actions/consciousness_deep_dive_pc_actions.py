@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.engine import ExecutionEngine
+from packages.aura_core.observability.events import Event
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.runtime_trace import tracked_to_thread
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
@@ -23,6 +25,7 @@ from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._deep_dive_choice_target import (
     card_pick_changed, choice_signature, choice_target, native_key, next_card, selected_before_pick,
 )
+from ._deep_dive_choice_progress import opening_offer, opening_reward
 from ._deep_dive_native_choices import observe_choice
 from ._deep_dive_opening_options import DIVE_DEPTHS, OPENING_STRATEGIES, validate_opening_options
 
@@ -439,7 +442,30 @@ async def _dismiss_visual_opening_reward(
     )
 
 
-async def _submit_opening_boon(bridge, transitions=None) -> dict[str, Any]:
+class _OpeningProgress:
+    def __init__(self, bus, cid, parent_cid):
+        self.bus, self.cid, self.owner = bus, cid, parent_cid
+        self.sequence = 0
+        self.previous = None
+
+    async def emit(self, panel):
+        if not panel or self.bus is None or not self.cid or not self.owner or panel == self.previous:
+            return
+        self.sequence += 1
+        reward = dict(panel, owner_id=self.owner)
+        if reward['state'] in {'claimed', 'confirmed'}:
+            reward['receipt_sequence'] = self.sequence
+        try:
+            await self.bus.publish(Event(name='task.resonance_pc_deep_dive_opening_progress', payload={
+                'schema': 'resonance_pc.deep_dive_opening.v1', 'cid': self.cid, 'parent_cid': self.owner,
+                'sequence': self.sequence, 'reward': deepcopy(reward),
+            }))
+            self.previous = deepcopy(panel)
+        except Exception as exc:
+            logger.warning('Deep Dive opening progress delivery failed: %s', exc)
+
+
+async def _submit_opening_boon(bridge, transitions=None, progress=None) -> dict[str, Any]:
     deadline = time.monotonic() + _NEXT_STATE_TIMEOUT_SEC
     previous = None
     selection = None
@@ -456,6 +482,9 @@ async def _submit_opening_boon(bridge, transitions=None) -> dict[str, Any]:
             cards = observation["cards"]
             signature = choice_signature(observation)
             if signature == previous and cards:
+                offer = opening_offer(observation, progress.owner if progress else None)
+                if progress:
+                    await progress.emit(offer)
                 target = None
                 if selection is not None:
                     target = next((card for card in cards if native_key(card["native"]) == selection), None)
@@ -483,6 +512,10 @@ async def _submit_opening_boon(bridge, transitions=None) -> dict[str, Any]:
                     if observation["card_count_required"] > 1:
                         decision["boon_ids"] = [card["native"]["id"] for card in cards if card["selected"]]
                     logger.info("[DeepDiveEntry] opening boon selection %s", decision)
+                    if offer:
+                        decision['offer'] = dict(offer, state='submitted')
+                        if progress:
+                            await progress.emit(decision['offer'])
                     return decision
                 if status == "changed":
                     raise ConsciousnessDeepDiveError("deep_dive_boon_selection_changed", "开局推力候选已变化。")
@@ -549,6 +582,7 @@ async def _wait_for_boon_destination(
 @requires_services(
     app="plans/aura_base/app",
     vision="plans/aura_base/vision",
+    event_bus="core/event_bus",
 )
 async def resonance_pc_consciousness_deep_dive_enter_stage(
     app: Any = None,
@@ -556,6 +590,8 @@ async def resonance_pc_consciousness_deep_dive_enter_stage(
     engine: ExecutionEngine | None = None,
     dive_depth: int = 1,
     opening_strategy: str = "source",
+    event_bus: Any = None,
+    context: Any = None,
 ) -> Dict[str, Any]:
     if app is None or vision is None or engine is None:
         raise RuntimeError("app/vision services and engine are required")
@@ -567,7 +603,11 @@ async def resonance_pc_consciousness_deep_dive_enter_stage(
                 "reason_code": "deep_dive_opening_options_invalid"}
 
     try:
-        return await _enter_stage(app, vision, engine, dive_depth, opening_strategy)
+        scope = context.data if context is not None else {}
+        progress = _OpeningProgress(event_bus, scope.get('cid'), scope.get('parent_cid'))
+        result = await _enter_stage(app, vision, engine, dive_depth, opening_strategy, progress)
+        await progress.emit(opening_reward(result, progress.owner))
+        return result
     except (ConsciousnessDeepDiveError, TargetRuntimeError) as exc:
         logger.warning("[DeepDiveEntry] depth=%s opening_strategy=%s blocked: %s", dive_depth, opening_strategy, exc)
         return {
@@ -684,7 +724,7 @@ async def _dismiss_opening_reward(bridge, snapshot, previous, transitions):
     return signature
 
 
-async def _enter_stage_native(bridge, dive_depth: int, opening_strategy: str) -> Dict[str, Any]:
+async def _enter_stage_native(bridge, dive_depth: int, opening_strategy: str, progress=None) -> Dict[str, Any]:
     started_at = time.monotonic()
     transitions: list[Dict[str, Any]] = []
     returned_from = []
@@ -711,7 +751,7 @@ async def _enter_stage_native(bridge, dive_depth: int, opening_strategy: str) ->
         error_code="deep_dive_opening_formation_unconfirmed", message="未能通过桥接确认开局编队。",
     )
     transitions.append({"step": "confirm_formation"})
-    boon = await _submit_opening_boon(bridge, transitions)
+    boon = await _submit_opening_boon(bridge, transitions, progress)
     boon_transition = {"step": "confirm_boon", **boon}
     transitions.append(boon_transition)
     await _wait_for_native_opening_board(bridge, transitions)
@@ -732,7 +772,7 @@ async def _enter_stage_native(bridge, dive_depth: int, opening_strategy: str) ->
 
 
 async def _enter_stage(app: Any, vision: Any, engine: ExecutionEngine, dive_depth: int,
-                       opening_strategy: str) -> Dict[str, Any]:
+                       opening_strategy: str, progress=None) -> Dict[str, Any]:
     started_at = time.monotonic()
     transitions: list[Dict[str, Any]] = []
     transitions.append(await _open_depth_page(app, vision, engine))
@@ -740,7 +780,7 @@ async def _enter_stage(app: Any, vision: Any, engine: ExecutionEngine, dive_dept
     transitions.append(await _confirm_opening_strategy(app, opening_strategy))
     formation = await _click_until_original_absent(_FORMATION_CONFIRM, app=app, vision=vision, engine=engine)
     transitions.append({"step": "confirm_formation", **formation})
-    boon = await _submit_opening_boon(app.controller.bridge, transitions)
+    boon = await _submit_opening_boon(app.controller.bridge, transitions, progress)
     boon_transition = {"step": "confirm_boon", **boon}
     transitions.append(boon_transition)
     next_state, next_match = await _wait_for_boon_destination(

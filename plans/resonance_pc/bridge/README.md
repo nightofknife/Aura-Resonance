@@ -16,9 +16,11 @@ resonance_pc:
 
 Start the game normally, then run an existing task. The first bridge operation
 stages the packaged bootstrap and Unity profiles in the per-user cache and
-starts it with the adjacent loader. The bootstrap loads a staged
-`resonance_bridge_host.dll` whose SHA-256 matches the requested build.
-The process must match a fingerprint profile. Bridge tasks use Unity's
+starts it with the adjacent loader. The loader verifies the staged bootstrap against its
+embedded SHA-256 and checks the target against the project's compiled game profiles.
+The bootstrap accepts only its build's pinned host SHA-256 on initial load and reload.
+Both checks keep the verified file locked until loading completes. A staged copy can
+reside in the per-user cache or a relocated installation. Bridge tasks use Unity's
 1280×720 render viewport for both input and capture, including while minimized.
 Frames are read at the end of Unity's render loop and published to a local
 shared-memory buffer at up to 30 FPS. The same stream continues across window
@@ -178,14 +180,15 @@ creation identity and host instance. Unknown outcomes are never replayed. Client
 cancels owned input and restores background/focus behavior. Once a root task
 and its readers finish, Aura stops frame production and closes the session and
 the shared buffer. The host unloads after 30 seconds without a session. A
-different requested build or a shutdown request can unload an idle host sooner.
+reinstall or shutdown request can unload an idle host sooner.
 The bootstrap stops admitting calls and waits for every admitted call to return
-before releasing the host module. The next bridge task loads the requested
-build automatically. The bootstrap remains mapped for the game's lifetime.
+before releasing the host module. The next bridge task loads the approved host.
+The bootstrap remains mapped for the game's lifetime. Restart the game after upgrading
+from an unpinned bootstrap or changing to a release with a different host digest.
 
 The cache defaults to `%LOCALAPPDATA%/AuraResonance/input_bridge`.
 `AURA_INPUT_BRIDGE_CACHE` can set the cache for the next bootstrap load.
-`status` reports `host_state`, `host_hash`, `host_instance` and
+`status` reports `host_state`, `host_hash`, `trusted_host_hash`, `host_instance` and
 `lifecycle_error`. Future incompatible bootstrap changes require a game restart.
 
 Current live qualification and limitations are in `../docs/input-bridge-native-results.md`.

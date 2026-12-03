@@ -51,6 +51,7 @@ RunnerFactory = Callable[[], Any]
 
 
 DEEP_DIVE_PLANNED_RUN_PROGRESS_EVENT = "task.resonance_pc_deep_dive_planned_run_progress"
+DEEP_DIVE_OPENING_PROGRESS_EVENT = "task.resonance_pc_deep_dive_opening_progress"
 
 
 class RunnerBridge:
@@ -78,6 +79,7 @@ class RunnerBridge:
         self._affix_sequence = -1
         self._deep_loop_sample: dict[str, Any] = {}
         self._deep_child_sample: dict[str, Any] = {}
+        self._deep_opening_sample: dict[str, Any] = {}
         self._current_item: dict[str, Any] | None = None
         self._started_monotonic = 0.0
         self._cancel_sent = False
@@ -555,6 +557,10 @@ class RunnerBridge:
                 self._affix_sequence = sequence
                 self._emit("affixRefreshProgress", dict(event))
                 continue
+            if name == DEEP_DIVE_OPENING_PROGRESS_EVENT:
+                if self.current_task_ref == PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF:
+                    self._forward_loop_child_progress(event.get("payload"), opening=True)
+                continue
             if name == DEEP_DIVE_PLANNED_RUN_PROGRESS_EVENT:
                 payload = event.get("payload")
                 if self.current_task_ref == PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF:
@@ -583,10 +589,15 @@ class RunnerBridge:
                         same_cycle = payload.get("cycle_cid") == self._deep_loop_sample.get("cycle_cid")
                         if not same_cycle or payload.get("stage") != "single" or payload.get("status") != "running":
                             self._deep_child_sample = {}
+                        if not same_cycle or payload.get("stage") != "entry" or payload.get("status") != "running":
+                            self._deep_opening_sample = {}
                         self._deep_loop_sample = dict(payload)
                         snapshot = dict(payload)
                         if self._deep_child_sample:
                             snapshot["planned_run"] = self._deep_child_sample
+                        if self._deep_opening_sample:
+                            snapshot.update(opening_reward=self._deep_opening_sample["reward"],
+                                            opening_sequence=self._deep_opening_sample["sequence"])
                         self._emit("deepDiveLoopProgress", {**event, "payload": snapshot})
                 continue
             if name == ETERNAL_SCUFFLE_PROGRESS_EVENT:
@@ -623,24 +634,34 @@ class RunnerBridge:
             return {}
         return self._battle_execution.snapshot(history=True)
 
-    def _forward_loop_child_progress(self, payload: Any) -> None:
+    def _forward_loop_child_progress(self, payload: Any, *, opening: bool = False) -> None:
         outer = self._deep_loop_sample
+        stage = "entry" if opening else "single"
+        schema = "resonance_pc.deep_dive_opening.v1" if opening else "resonance_pc.deep_dive_planned_run.v1"
         if (not isinstance(payload, dict) or not self._current_cid
-                or outer.get("cid") != self._current_cid or outer.get("stage") != "single"
+                or outer.get("cid") != self._current_cid or outer.get("stage") != stage
                 or outer.get("status") != "running" or not outer.get("cycle_cid")
                 or payload.get("parent_cid") != outer["cycle_cid"]
-                or payload.get("schema") != "resonance_pc.deep_dive_planned_run.v1"
+                or payload.get("schema") != schema
                 or not payload.get("cid")):
             return
-        previous = self._deep_child_sample
+        previous = self._deep_opening_sample if opening else self._deep_child_sample
         sequence = payload.get("sequence")
         if type(sequence) is not int or (previous and (
                 previous["cid"] != payload["cid"] or sequence <= previous["sequence"])):
             return
-        self._deep_child_sample = dict(payload)
+        if opening:
+            reward = payload.get("reward")
+            if not isinstance(reward, dict) or reward.get("owner_id") != outer["cycle_cid"]:
+                return
+            self._deep_opening_sample = dict(payload)
+            snapshot = {**outer, "opening_reward": reward, "opening_sequence": sequence}
+        else:
+            self._deep_child_sample = dict(payload)
+            snapshot = {**outer, "planned_run": self._deep_child_sample}
         self._emit("deepDiveLoopProgress", {
             "name": DEEP_DIVE_LOOP_PROGRESS_EVENT,
-            "payload": {**outer, "planned_run": self._deep_child_sample},
+            "payload": snapshot,
         })
 
     def _request_cancel(self, *, reason: str) -> None:
@@ -764,6 +785,7 @@ class RunnerBridge:
         self._stop_polling()
         self._deep_loop_sample = {}
         self._deep_child_sample = {}
+        self._deep_opening_sample = {}
         self._recording_sequence = -1
         self._scuffle_sequence = -1
         self._affix_sequence = -1

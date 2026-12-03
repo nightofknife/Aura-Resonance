@@ -14,6 +14,8 @@ from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
 from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from ._deep_dive_opening_options import DEFAULT_DIVE_DEPTH, DEFAULT_OPENING_STRATEGY, validate_opening_options
+from ._deep_dive_board_progress import progress_reason
+from ._deep_dive_choice_progress import opening_reward
 
 SCHEMA='resonance_pc.deep_dive_loop.v1'
 PROGRESS='task.resonance_pc_deep_dive_loop_progress'
@@ -63,12 +65,21 @@ async def save(state,store,bus):
     if bus:
         payload = {key: state[key] for key in (
             'cid', 'sequence', 'loop_count', 'count_failed_runs', 'dive_depth', 'opening_strategy', 'strategy',
-            'completed_runs', 'run_index', 'stage', 'status', 'reason', 'reason_code', 'last_frame',
+            'completed_runs', 'run_index', 'stage', 'status', 'reason', 'reason_code',
         )}
+        payload.update(wins=state.get('wins'), attempt_index=state.get('attempt_index'))
+        payload['reason'] = progress_reason(payload['reason'])
         payload['schema']=SCHEMA
         payload['cycle_cid'] = state.get('cycle_cid', '')
         if state.get('last_result') and (state['stage'] != 'single' or state['status'] != 'running'):
-            payload['last_result'] = state['last_result']
+            payload['last_result'] = {key: value for key, value in state['last_result'].items()
+                                      if key not in {'last_frame', 'final_frame', 'report_path'}}
+            if 'reason' in payload['last_result']:
+                payload['last_result']['reason'] = progress_reason(payload['last_result']['reason'])
+        if state.get('desktop_child'):
+            payload['planned_run'] = state['desktop_child']
+        if state.get('opening_reward'):
+            payload['opening_reward'] = state['opening_reward']
         try:await bus.publish(Event(name=PROGRESS,payload=payload))
         except Exception as exc:logger.warning('Deep Dive loop progress delivery failed: %s',exc)
 
@@ -127,7 +138,7 @@ async def initialize_loop(
         'schema': SCHEMA, 'session_key': key, 'cid': str(run_cid or ''), 'sequence': 0,
         'loop_count': count, 'count_failed_runs': count_failed_runs,
         'dive_depth': depth, 'opening_strategy': opening_strategy, 'strategy': strategy,
-        'completed_runs': 0, 'run_index': 0, 'stage': 'ready', 'status': 'running',
+        'completed_runs': 0, 'run_index': 0, 'wins': 0, 'attempt_index': 0, 'stage': 'ready', 'status': 'running',
         'reason': '', 'reason_code': '', 'last_frame': '', 'last_result': {},
         'interval_policy': normalize_interval_policy(interval_policy),
         'shop_policy': normalize_shop_policy(shop_policy),
@@ -154,6 +165,10 @@ async def begin_loop_run(session_key:str,state_store=None,event_bus=None,context
     cancel_check();s=await load(session_key,state_store)
     if s['status']!='running':return {'ok':False}
     cycle_cid = context.data.get('cid') if context is not None else current_cid()
+    if 'attempt_index' in s:
+        s['attempt_index'] += 1
+    s.pop('desktop_child', None)
+    s.pop('opening_reward', None)
     s.update(run_index=s['completed_runs']+1, stage='entry', last_result={}, cycle_cid=str(cycle_cid or ''))
     await save(s,state_store,event_bus)
     return {
@@ -172,6 +187,10 @@ async def checkpoint_loop(session_key:str,stage:str,child_result:dict,state_stor
     result=child_output(stage,child_result)
     result = result if isinstance(result, dict) else {}
     if stage == 'single':
+        child_view = result.get('desktop_progress')
+        if (isinstance(child_view, dict) and child_view.get('schema') == 'resonance_pc.deep_dive_planned_run.v1'
+                and s.get('cycle_cid') and child_view.get('parent_cid') == s['cycle_cid']):
+            s['desktop_child'] = child_view
         s['last_result'].update({key: result[key] for key in (
             'outcome', 'game_success', 'turns_completed', 'reason', 'last_frame', 'final_frame', 'report_path',
             'plane_index', 'rounds_remaining', 'observed_party', 'observed_formation',
@@ -194,7 +213,14 @@ async def checkpoint_loop(session_key:str,stage:str,child_result:dict,state_stor
         if stage == 'entry':
             s['stage'] = 'single'
             s['last_result'] = {key: result[key] for key in ('dive_depth', 'opening_strategy') if key in result}
+            s['opening_reward'] = opening_reward(result, s.get('cycle_cid'))
+            if s['opening_reward']:
+                s['opening_reward']['receipt_sequence'] = s['sequence'] + 1
         elif stage == 'single':
+            if ('wins' in s and successful('single', result) and result.get('game_success') is True
+                    and result.get('outcome', 'victory') == 'victory' and not restart_settled
+                    and result.get('reason') not in _SHORTAGE_SETTLEMENT_REASONS):
+                s['wins'] += 1
             s['stage'] = 'cleanup'
         else:
             if _counts_towards_target(s['last_result'], s['count_failed_runs']):
@@ -223,5 +249,12 @@ async def loop_result(session_key:str,release:bool=False,state_store=None):
         'completed_runs', 'run_index', 'reason', 'reason_code', 'last_frame', 'last_result',
     )}
     out['success']=s['status']=='completed'
+    out.update(wins=s.get('wins'), attempt_index=s.get('attempt_index'))
+    if s.get('cycle_cid'):
+        out['cycle_cid'] = s['cycle_cid']
+    if s.get('opening_reward'):
+        out['opening_reward'] = s['opening_reward']
+    if s.get('desktop_child'):
+        out['planned_run'] = s['desktop_child']
     if release:await state_store.delete(session_key)
     return out

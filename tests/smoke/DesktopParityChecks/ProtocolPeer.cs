@@ -105,6 +105,15 @@ internal static class ProtocolPeer
                     Event("result", foreign);
                     result = new { };
                     break;
+                case "test_dive_progress":
+                    var progress = active.DeepClone().AsObject();
+                    progress["phase"] = "event";
+                    progress["name"] = "task.resonance_pc_deep_dive_loop_progress";
+                    progress["task_id"] = "consciousness_deep_dive";
+                    progress["payload"] = args["sample"]!.DeepClone();
+                    Event("progress", progress);
+                    result = new { };
+                    break;
                 case "test_release":
                     if (active.Count == 0) throw new InvalidOperationException("No simulated task to finish.");
                     var terminal = cancelRequested ? "cancelled" : "success";

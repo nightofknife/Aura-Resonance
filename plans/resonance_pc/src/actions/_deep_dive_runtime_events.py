@@ -213,6 +213,9 @@ def _reward_step(context, o, now, resume_scenes):
         if accepted:
             if kind == 'select_reward':
                 confirmed_card = target
+            if pending.get('native'):
+                reward['desktop_ack'] = dict(action=kind, control={k: pending['native'].get(k)
+                    for k in ('kind', 'subject_id', 'id', 'index', 'revision')})
             reward['pending'] = None
             reward['progress_at'] = now
         elif 'native' not in pending or scene in SELECTION and target is not None:

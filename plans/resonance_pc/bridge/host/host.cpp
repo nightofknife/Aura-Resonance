@@ -1,12 +1,10 @@
 #include "il2cpp.hpp"
 #include "lifecycle.hpp"
 #include "unity_hooks.hpp"
-#include <bcrypt.h>
+#include "file.hpp"
+#include "trusted_host_hash.hpp"
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
 #include <sddl.h>
-#include <sstream>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -24,63 +22,12 @@ std::wstring module_path(HMODULE m) {
 }
 } // namespace
 
-std::string sha256(const fs::path &p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f)
-    throw Error("hash_failed", "Cannot read file for hashing");
-  BCRYPT_ALG_HANDLE alg{};
-  BCRYPT_HASH_HANDLE hash{};
-  if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
-    throw Error("hash_failed", "SHA256 provider failed");
-  if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) < 0) {
-    BCryptCloseAlgorithmProvider(alg, 0);
-    throw Error("hash_failed", "SHA256 creation failed");
-  }
-  char data[65536];
-  while (f) {
-    f.read(data, sizeof(data));
-    auto n = f.gcount();
-    if (n && BCryptHashData(hash, reinterpret_cast<PUCHAR>(data), ULONG(n), 0) < 0) {
-      BCryptDestroyHash(hash);
-      BCryptCloseAlgorithmProvider(alg, 0);
-      throw Error("hash_failed", "SHA256 update failed");
-    }
-  }
-  unsigned char digest[32];
-  auto status = BCryptFinishHash(hash, digest, 32, 0);
-  BCryptDestroyHash(hash);
-  BCryptCloseAlgorithmProvider(alg, 0);
-  if (status < 0)
-    throw Error("hash_failed", "SHA256 final failed");
-  std::ostringstream s;
-  s << std::hex << std::uppercase << std::setfill('0');
-  for (auto b : digest)
-    s << std::setw(2) << int(b);
-  return s.str();
-}
-
 namespace {
 std::string startup_error;
 
 Json profile() {
-  auto ga = sha256(module_path(GetModuleHandleW(L"GameAssembly.dll"))),
-       up = sha256(module_path(GetModuleHandleW(L"UnityPlayer.dll")));
-  fs::path exe = module_path(nullptr);
-  auto metadata = exe.parent_path() / (exe.stem().wstring() + L"_Data") / L"il2cpp_data" /
-                  L"Metadata" / L"global-metadata.dat";
-  auto md = sha256(metadata);
-  auto dir = fs::path(module_path(self_module)).parent_path() / L"profiles";
-  for (const auto &file : fs::directory_iterator(dir)) {
-    if (file.path().extension() != L".json")
-      continue;
-    std::ifstream input(file.path());
-    Json p = Json::parse(input);
-    if (p.value("game_assembly_sha256", "") == ga && p.value("unity_player_sha256", "") == up &&
-        p.value("metadata_sha256", "") == md)
-      return p;
-  }
-  throw Error("version_mismatch",
-              "No profile matches GameAssembly, UnityPlayer and metadata fingerprints");
+  return Json::parse(trust::game_profile(module_path(nullptr), module_path(GetModuleHandleW(L"GameAssembly.dll")),
+                                        module_path(GetModuleHandleW(L"UnityPlayer.dll"))));
 }
 PSECURITY_DESCRIPTOR pipe_security() {
   HANDLE token{};
@@ -136,7 +83,8 @@ void serve(HANDLE pipe) {
         if (q.value("op", "") == "status" && !startup_error.empty()) {
           r = {{"status", "completed"},
                {"result", {{"state", "failed"}, {"error", startup_error},
-                           {"bootstrap_abi", bootstrap_abi}, {"host_state", "unloaded"}}}};
+                           {"bootstrap_abi", bootstrap_abi}, {"trusted_host_hash", trust::trusted_host_hash},
+                            {"host_state", "unloaded"}}}};
         } else if (!startup_error.empty()) {
           throw Error("bridge_failed", startup_error);
         } else {
