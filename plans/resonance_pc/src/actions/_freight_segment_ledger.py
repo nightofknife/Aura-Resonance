@@ -153,7 +153,12 @@ class SegmentLedger:
         if self.request.get("trade_mode") == "fixed":
             if end := self.request.get("fixed_end_city_id"):
                 return current_city_id == end
-            return bool(self.route[-1].get("buys") and self.freight_profit > 0)
+            buy = self._results[-1]["city_trade"].get("buy") or {}
+            sell = (self._boundary_sale or {}).get("sell") or {}
+            # Partial purchases can settle even when the batch profit cannot be estimated.
+            return (bool(self.route[-1].get("buys")) and buy.get("bought_confirmed") is True
+                    and sell.get("sold_confirmed") is True
+                    and (self.freight_profit > 0 or self._unpriced_freight_sales > 0))
         return target is None or self.freight_profit + self.passenger_revenue >= _exact(target)
 
     def next_request(self, current_city_id):

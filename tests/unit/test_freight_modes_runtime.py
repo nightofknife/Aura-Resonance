@@ -359,7 +359,9 @@ def test_real_service_is_wired_to_preview_and_execution(service, harness, monkey
     assert preview["book_budget"] is None and actual["resources"]["actual_profit"] is None
 
 
-def test_fixed_selected_end_completes_after_partial_purchases_and_does_not_depart_again(service, harness, monkeypatch):
+@pytest.mark.parametrize("end_city", [None, "B"])
+def test_fixed_route_completes_after_partial_purchases_and_does_not_depart_again(
+        service, harness, monkeypatch, end_city):
     api, calls = service
     operations, state = harness
     state["city"] = {"success": True, "city_name": "A", "city_key": "A"}
@@ -375,16 +377,18 @@ def test_fixed_selected_end_completes_after_partial_purchases_and_does_not_depar
         return result
 
     monkeypatch.setattr(trade, "_execute_city_trade_inside_current_city", partial_trade)
-    request = dict(trade_mode="fixed", fixed_route_city_ids=["A", "B", "A"], fixed_end_city_id="B",
+    request = dict(trade_mode="fixed", fixed_route_city_ids=["A", "B", "A"], fixed_end_city_id=end_city,
                    fatigue_budget=4, cargo_capacity=3, negotiation_policy="disabled",
                    resonance_pc_market_data=api.market_data, resonance_pc_trade_planner=api)
     preview = asyncio.run(trade.resonance_pc_preview_trade_plan_flow(start_city_id="A", **request))
     actual = run_full(auto_sparkling_water=False, **request)
     assert preview["city_path_ids"] == actual["city_path_ids"] == ["A", "B", "A", "B"]
-    assert all(call["fixed_end_city_id"] == "B" for call in calls)
+    assert all(call["fixed_end_city_id"] == end_city for call in calls)
     assert actual["status"] == "completed" and actual["success"] is True
     assert actual["final_sale"]["current_city"] == "B"
+    assert actual["page_state"] == "city_main"
     assert actual["unpriced_freight_sale_count"] == 2
+    assert actual["remaining_fatigue_budget"] == 1
     assert [step for step in operations if step.startswith("travel:")] == ["travel:0", "travel:1", "travel:2"]
 
 
