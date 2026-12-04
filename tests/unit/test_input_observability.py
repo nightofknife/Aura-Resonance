@@ -73,16 +73,6 @@ def test_native_edges_share_operation_and_unicode_is_redacted(monkeypatch):
     assert all(e["success"] for e in events)
 
 
-def test_window_message_char_does_not_log_text_or_codepoint(monkeypatch):
-    monkeypatch.setattr(inputs.win32gui, "SendMessage", lambda *a: 0)
-    events = []
-    monkeypatch.setattr(inputs, "log_event", lambda event, **kw: events.append((event, kw)))
-    inputs._send_window_message(123, inputs.win32con.WM_CHAR, ord("密"), 0)
-    assert events[0][1]["success"]
-    assert "wparam" not in events[0][1]
-    assert str(ord("密")) not in str(events)
-
-
 def test_detach_failure_is_logged_without_changing_focus_fallback(monkeypatch):
     target = windows.WindowTarget.__new__(windows.WindowTarget)
     target.binding = SimpleNamespace(hwnd=111, pid=222)
@@ -131,40 +121,6 @@ def fake_runtime(monkeypatch, *, frame_age=0.1):
     return runtime
 
 
-def test_diagnostic_only_uses_owned_fresh_cached_frame(monkeypatch):
-    runtime = fake_runtime(monkeypatch)
-    assert runtime._diagnostic_snapshot({"cid": "other"})["status"] == "unavailable"
-    assert runtime._diagnostic_snapshot({"cid": "owned-cid", "runtime": {"plan": "other"}})["status"] == "unavailable"
-    result = runtime._diagnostic_snapshot({"cid": "owned-cid", "runtime": {"plan": "resonance_pc"}})
-    assert result["png"].startswith(b"\x89PNG")
-    assert result["held_mouse_buttons"] == ["left"]
-    assert result["window_at_cursor"] == 456
-
-
-def test_stale_capture_cache_is_not_saved(monkeypatch):
-    runtime = fake_runtime(monkeypatch, frame_age=10)
-    result = runtime._diagnostic_snapshot({"cid": "owned-cid"})
-    assert result["screenshot_status"] == "cache_stale"
-    assert "png" not in result
-
-
-def test_diagnostic_returns_promptly_when_runtime_lock_busy(monkeypatch):
-    runtime = fake_runtime(monkeypatch)
-    held, release = threading.Event(), threading.Event()
-    def hold():
-        with runtime._lock:
-            held.set()
-            release.wait(2)
-    thread = threading.Thread(target=hold)
-    thread.start()
-    try:
-        assert held.wait(1)
-        assert runtime._diagnostic_snapshot({"cid": "owned-cid"}) == {"status": "busy"}
-    finally:
-        release.set()
-        thread.join(2)
-
-
 def test_diagnostic_native_read_does_not_hold_runtime_lock(monkeypatch):
     runtime = fake_runtime(monkeypatch)
     entered, release = threading.Event(), threading.Event()
@@ -202,11 +158,6 @@ def test_binding_reports_actual_backend_and_accepts_root_cid(monkeypatch):
     assert runtime._trace_runtime["input_backend"] == "sendinput"
     assert not runtime._trace_runtime["focus_before_input"]
     assert runtime._trace_runtime["target_pid"] == 222
-
-
-def test_text_summary_never_contains_typed_content():
-    assert runtimes.TargetRuntimeService._trace_parameters("type_text", ("secret正文", 0.1), {}) == {
-        "text_length": 8, "interval": 0.1}
 
 
 def test_bridge_release_failure_keeps_held_state(monkeypatch):

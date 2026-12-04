@@ -151,7 +151,8 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
               auto_bento: bool = False, water_plan: dict[str, Any] | None = None,
               auto_medicine: bool = False,
               investment: bool = False, rubbish: bool = False,
-              auto_passenger: bool = False, cape_island_actions: list[str] | None = None) -> dict[str, Any]:
+              auto_passenger: bool = False, passenger_from_visit: int = 0,
+              cape_island_actions: list[str] | None = None) -> dict[str, Any]:
     island_phase = cape_island_phase(cape_island_actions)
     result = deepcopy(plan)
     planning_status = str(plan.get("status") or "no_plan")
@@ -194,7 +195,7 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
                            "reason": None if enabled else reason})
         if incoming:
             phase("arrival", True)
-            if auto_passenger:
+            if auto_passenger and index > passenger_from_visit:
                 phase("passenger_settlement", True)
             if island_phase:
                 phase(island_phase, investment and city_id == "11")
@@ -221,7 +222,7 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
                       "not_planned_here" if route_water else "disabled")
                 phase("bento", auto_bento, "disabled")
                 phase("fatigue_medicine", auto_medicine, "disabled")
-            if auto_passenger:
+            if auto_passenger and index >= passenger_from_visit:
                 phase("passenger_recruit", True)
             phase("travel", True)
         elif route_water.get("fallback_city_index") == index:

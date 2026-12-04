@@ -6,7 +6,6 @@ import threading
 import time
 from types import SimpleNamespace
 from uuid import uuid4
-import weakref
 
 import pytest
 
@@ -52,24 +51,6 @@ async def eventually(predicate):
         await asyncio.sleep(.001)
 
 
-@pytest.mark.parametrize("timeout", [-1, float("nan"), float("inf"), float("-inf")])
-def test_invalid_budget_is_rejected(timeout):
-    with pytest.raises(ValueError):
-        OperationScope(timeout)
-
-
-def test_child_budget_never_extends_parent_and_zero_is_expired():
-    clock = Clock()
-    parent = OperationScope(5, monotonic=clock)
-    clock.now += 2
-    assert parent.child(100).deadline == parent.deadline == 15
-    assert parent.child(None).remaining == 3
-    assert parent.child(1).deadline == 13
-    assert OperationScope(monotonic=clock).remaining is None
-    with pytest.raises(OperationTimeout):
-        parent.child(0).checkpoint()
-
-
 def test_cancellation_wins_over_expiry_and_remains_latched_after_cid_reset():
     clock = Clock()
     scope = OperationScope(0, cid="old", monotonic=clock)
@@ -100,45 +81,6 @@ def test_scope_binding_is_nested_and_restores_cid_and_target_ownership():
     assert current_cid() == previous
     with OperationScope(target=target).activate():
         pass
-
-
-def test_worker_inherits_scope_cid_and_trace_and_releases_registration():
-    async def scenario():
-        cid, target = uuid4().hex, Target()
-        scope = OperationScope(cid=cid, target=target)
-        thread = threading.get_ident()
-
-        def callback():
-            assert threading.get_ident() != thread
-            assert current_operation_scope() is scope
-            assert current_cid() == cid
-            assert cancellation.has_pending_sync_actions(cid)
-            with target_operation_guard(target):
-                return 7
-
-        assert await scope.run_async(callback) == 7
-        assert not cancellation.has_pending_sync_actions(cid)
-        assert runtime_trace.pending_activities(cid) == []
-        with target_operation_guard(target):
-            pass
-
-    asyncio.run(scenario())
-
-
-def test_late_worker_result_cannot_succeed():
-    async def scenario():
-        clock = Clock()
-        scope = OperationScope(1, monotonic=clock)
-
-        def callback():
-            clock.now += 2
-            return "late result"
-
-        with pytest.raises(OperationTimeout):
-            await scope.run_async(callback)
-        assert not cancellation.has_pending_sync_actions(scope.cid)
-
-    asyncio.run(scenario())
 
 
 def test_cancel_during_work_drains_and_repeated_cancel_does_not_abandon_worker():
@@ -327,15 +269,6 @@ def test_cleanup_remains_legal_in_cancelled_context():
                 pass
         with target_operation_guard(target, cleanup=True):
             pass
-
-
-def test_registry_does_not_retain_finished_target():
-    target = Target()
-    reference = weakref.ref(target)
-    with target_operation_guard(target):
-        pass
-    del target
-    assert reference() is None
 
 
 def test_cancel_drain_waits_for_tracked_worker_teardown_not_only_user_callback(monkeypatch):

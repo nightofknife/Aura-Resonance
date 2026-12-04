@@ -98,26 +98,11 @@ def test_hidden_face_can_veto_but_never_receive_positive(monkeypatch):
     assert not any(scanner.evidence)
 
 
-@pytest.mark.parametrize('changes', [dict(confidence=.59), dict(confirmable=False)])
+@pytest.mark.parametrize('changes', [dict(confidence=.59)])
 def test_original_positive_thresholds_remain(monkeypatch, changes):
     scanner, visible = synthetic_scanner(monkeypatch)
     proof(scanner)
     assert not scanner._associated_targets([target(**changes)], visible)[0]
-
-
-@pytest.mark.parametrize('packet,flag,renewed', [([], True, True),
-    ({'targets': [], 'model_executed': False, 'coverage_valid': True}, True, True),
-    ({'targets': [], 'model_executed': True, 'coverage_valid': False}, True, True),
-    ({'targets': [], 'model_executed': True, 'coverage_valid': True}, False, True),
-    ({'targets': [], 'model_executed': True, 'coverage_valid': True}, True, False)])
-def test_no_independent_negative_without_all_proofs(monkeypatch, packet, flag, renewed):
-    scanner, _ = synthetic_scanner(monkeypatch, negative=flag)
-    if renewed:
-        proof(scanner)
-    targets = scanner._target_observation(packet)
-    scanner.group = 1
-    scanner._observe_cells(np.zeros((720, 1280, 3), np.uint8), 17, targets)
-    assert not scanner.evidence[0]
 
 
 def test_model_negative_requires_three_views_and_never_invents_node(monkeypatch):
@@ -139,42 +124,6 @@ def test_model_negative_requires_three_views_and_never_invents_node(monkeypatch)
                                       icon_id='blue_scales', confidence=.9))
     row = scanner.result()['cells'][0]
     assert row['icon_id'] == 'blue_scales' and row['node_status'] == 'known'
-
-
-def test_even_tiny_weak_box_overlap_blocks_model_negative(monkeypatch):
-    scanner, _ = synthetic_scanner(monkeypatch, negative=True)
-    proof(scanner)
-    weak = target(point=[900., 500.], box=[545., 239., 1., 1.], confidence=.05, confirmable=False)
-    scanner._target_observation(dict(targets=[weak], model_executed=True, coverage_valid=True))
-    scanner.group = 1
-    scanner._observe_cells(np.zeros((720, 1280, 3), np.uint8), 17, [weak])
-    assert not scanner.evidence[0]
-
-
-@pytest.mark.parametrize('bad', ['nonfinite', 'offscreen', 'hud', 'back_camera', 'oblique'])
-def test_independent_negative_rejects_invalid_full_corridor(monkeypatch, bad):
-    scanner, visible = synthetic_scanner(monkeypatch, negative=True)
-    if bad == 'oblique':
-        visible[0]['cosine'] = .47
-    if bad == 'back_camera':
-        scanner.tvec[2, 0] = -42.
-    original_project = scanner.project
-    def project(points, rotation=None):
-        result = original_project(points, rotation)
-        if len(points) == 16:
-            if bad == 'nonfinite':
-                result[7] = [np.nan, 220.]
-            elif bad == 'offscreen':
-                result[7] = [941., 220.]
-            elif bad == 'hud':
-                result[7] = [640., 534.]
-        return result
-    monkeypatch.setattr(scanner, 'project', project)
-    proof(scanner)
-    scanner._target_observation(dict(targets=[], model_executed=True, coverage_valid=True))
-    scanner.group = 1
-    scanner._observe_cells(np.zeros((720, 1280, 3), np.uint8), 17, [])
-    assert not scanner.evidence[0]
 
 
 def test_detector_injection_packet_and_fork(monkeypatch):

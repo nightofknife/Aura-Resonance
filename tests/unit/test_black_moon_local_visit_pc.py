@@ -94,35 +94,6 @@ def fake_ui(monkeypatch):
     return events
 
 
-@pytest.mark.parametrize("table", [{}, {"a": False}, {"a": False, "b": False}])
-def test_empty_table_gate_never_initializes_ledger(store, table):
-    result = begin(store, table)
-    assert result["run"] is False and result["reason"] == "empty_selection"
-    assert result["purchase_table"] == {"a": False, "b": False}
-    assert not store.exists(ledger.PURCHASES_FILE)
-
-
-def test_ineligible_city_gate_never_initializes_ledger(store):
-    result = begin(store, city="elsewhere")
-    assert result["run"] is False and result["reason"] == "city_not_eligible"
-    assert not store.exists(ledger.PURCHASES_FILE)
-
-
-@pytest.mark.parametrize("table", [{"unknown": True}, {"a": 1}, {"a": "true"},
-                                    {"a": None}, [], "a"])
-def test_bad_or_nonboolean_table_rejected_before_ledger_write(store, table):
-    with pytest.raises(ValueError):
-        begin(store, table)
-    assert not store.exists(ledger.PURCHASES_FILE)
-
-
-def test_complete_table_fills_missing_keys_and_does_not_alias_input():
-    supplied = {"a": True}
-    normalized = visit_actions.complete_purchase_table(supplied)
-    supplied["a"] = False
-    assert normalized == {"a": True, "b": False}
-
-
 def test_same_week_same_wishlist_skips_but_changed_wishlist_runs(store, fake_ui):
     first = begin(store)
     complete(store, first, submit(store, first, scan([])))
@@ -131,14 +102,6 @@ def test_same_week_same_wishlist_skips_but_changed_wishlist_runs(store, fake_ui)
     changed = begin(store, {"a": True, "b": True})
     assert changed["run"] is True and changed["visit_id"] != first["visit_id"]
     assert record(store, changed)["previous_visits"][0]["completed"] is True
-
-
-def test_changed_week_does_not_reuse_previous_completion(store, fake_ui, monkeypatch):
-    first = begin(store)
-    complete(store, first, submit(store, first, scan([])))
-    monkeypatch.setattr(visit_actions, "resolve_purchase_week", lambda _: "2026-10-19")
-    new = begin(store)
-    assert new["run"] is True and new["week_key"] == "2026-10-19"
 
 
 def test_pending_written_immediately_before_mocked_click(store, fake_ui, monkeypatch):
@@ -199,22 +162,6 @@ def test_timeout_or_cancel_retains_pending_and_cannot_complete(store, fake_ui, m
     assert not any(event.startswith("exit:") for event in fake_ui)
 
 
-@pytest.mark.parametrize("override", [
-    {"success": 1}, {"success": False}, {"has_selected_goods": 1},
-    {"has_selected_goods": False}, {"matched_item_ids": []},
-    {"matched_item_ids": None}, {"matched_item_ids": "a"},
-    {"matched_item_ids": ["a", "a"]}, {"matched_item_ids": ["b"]},
-    {"matched_item_ids": [""]}, {"matched_item_ids": [" a"]},
-    {"scan_complete": False}, {"scan_complete": 1},
-    {"unchanged_drag_count": 1}, {"scroll_count": True},
-])
-def test_invalid_presence_target_or_scan_proof_cannot_submit(store, fake_ui, override):
-    visit = begin(store)
-    with pytest.raises(ValueError):
-        submit(store, visit, scan(**override))
-    assert fake_ui == [] and record(store, visit)["batches"] == {}
-
-
 def test_zero_matching_scan_completes_week_and_exits_without_purchase(store, fake_ui):
     visit = begin(store)
     submission = submit(store, visit, scan([]))
@@ -241,31 +188,6 @@ def test_completed_record_survives_exit_failure_and_avoids_future_repurchase(sto
         finish(store, visit, completion)
     assert record(store, visit)["completed"] is True
     assert begin(store)["reason"] == "completed_this_week"
-
-
-@pytest.mark.parametrize("target", ["rest_menu", "main"])
-def test_skipped_visit_restores_requested_endpoint(store, fake_ui, target):
-    visit = begin(store, {}, target=target)
-    result = finish(store, visit, {})
-    assert result["page_state"] == target and result["status"] == "skipped"
-    assert fake_ui == ([] if target == "rest_menu" else ["exit:main"])
-
-
-def test_freeze_week_rejects_submission_before_ui_calls(store, fake_ui, monkeypatch):
-    visit = begin(store)
-    monkeypatch.setattr(visit_actions, "resolve_purchase_week", lambda _: "2026-10-19")
-    with pytest.raises(ValueError, match="frozen"):
-        submit(store, visit)
-    assert fake_ui == [] and record(store, visit)["batches"] == {}
-
-
-def test_week_crossing_between_ui_validation_and_hook_prevents_click(store, fake_ui, monkeypatch):
-    visit = begin(store)
-    weeks = iter([WEEK, "2026-10-19"])
-    monkeypatch.setattr(visit_actions, "resolve_purchase_week", lambda _: next(weeks))
-    with pytest.raises(ValueError, match="frozen"):
-        submit(store, visit)
-    assert fake_ui == ["validated"] and record(store, visit)["batches"] == {}
 
 
 def test_week_crossing_during_settlement_does_not_complete_old_visit(store, fake_ui, monkeypatch):

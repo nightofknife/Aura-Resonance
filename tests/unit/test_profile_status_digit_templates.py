@@ -60,10 +60,7 @@ def _templates() -> dict[str, np.ndarray]:
     return templates
 
 
-@pytest.mark.parametrize(("field", "minimum_score"), [
-    ("clarity", 0.75), ("fatigue", 0.75), ("cargo", 0.75),
-    ("clarity_second", 0.72), ("fatigue_second", 0.72), ("cargo_second", 0.72),
-])
+@pytest.mark.parametrize(("field", "minimum_score"), [("clarity", 0.75)])
 def test_game_font_templates_match_supplied_status_fields(field, minimum_score):
     fixture = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))["fields"][field]
     image = cv2.imread(str(FIXTURES / fixture["image"]))

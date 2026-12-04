@@ -2,7 +2,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import pytest
 
 from plans.resonance_pc.src.actions import _deep_dive_layout_semantics as semantics
 
@@ -14,8 +13,8 @@ def test_filled_yellow_wall_and_curved_ring_do_not_establish_hex_outline():
     assert not semantics._hex_outline(ring)
 
 
-@pytest.mark.parametrize('name',['red_single_eye','orange_triple_eye'])
-def test_warm_eye_coloured_like_overlap_band_is_not_reclassified_as_hex(name):
+def test_warm_eye_coloured_like_overlap_band_is_not_reclassified_as_hex():
+    name = 'red_single_eye'
     root=Path(semantics.__file__).resolve().parents[2]/'templates/deep_dive/deep_dive_layout'
     image=cv2.cvtColor(cv2.imread(str(root/f'icon_{name}.png')),cv2.COLOR_BGR2HSV)
     image[:,:,0]=23

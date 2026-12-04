@@ -9,7 +9,7 @@ from . import _deep_dive_event_flow as healing
 from . import _deep_dive_vortex_flow as vortex
 from ._deep_dive_choice_target import (
     can_retry, card_pick_changed, choice_target, matching_card, native_key, new_card_panel, next_card,
-    pending_target, result_progress, selected_before_pick, target_fields,
+    pending_target, result_progress, same_choice, selected_before_pick, target_fields,
 )
 from ._deep_dive_native_choices import is_formation_page
 from ._deep_dive_node_rewards import ITEM_REPLACEMENT, RESULT
@@ -18,6 +18,7 @@ BOARD = {'board', 'choose_move', 'choose_rotate'}
 SELECTION = {'event_card_selection', 'battle_reward_selection'}
 REWARD = RESULT | SELECTION
 BATTLES = {'battle', 'elite_battle', 'boss_battle'}
+BATTLE_RESULTS = {'battle_victory', 'battle_defeat'}
 
 
 def create_context(event_type, owner, now, *, source_action_id=None, resume='scan_turn',
@@ -156,7 +157,9 @@ def _battle_retry_prompt(context, observation, now):
     native = observation.get('native')
     if not native or native['subject_id'] != context['battle_level']:
         return _step('blocked', reason='battle_retry_level_mismatch')
-    context.update(phase='battle_retry_wait', battle_attempt_started=now,
+    if native['revision'] <= context['pending']['native']['revision']:
+        return _step()
+    context.update(phase='battle_wait', battle_attempt_started=now,
                    battle_retries=context.get('battle_retries', 0) + 1)
     return _issue(context, 'battle_retry_confirm', dict(native, command='confirm'), now)
 
@@ -183,8 +186,8 @@ def _reward_step(context, o, now, resume_scenes):
         if not _stable(reward, o, now):
             return _step()
         board_delay = 5 if scene in BOARD else 1
-        if (reward['seen'] and scene in resume_scenes
-                and now - reward.get('stable_since', now) >= board_delay):
+        if reward['seen'] and (o.get('move_node_returned') or
+                               scene in resume_scenes and now - reward.get('stable_since', now) >= board_delay):
             context['reward'] = None
             context['progress_at'] = now
             return _step('completed', evidence='reward_chain_returned_to_owner')
@@ -254,24 +257,24 @@ def advance_context(context, observation, now, *, event_option_policy=None):
         if kind in {'healing', 'item', 'vortex'}:
             (vortex if kind == 'vortex' else healing).reset_observation(context['flow'])
         return _step()
-    if (scene in {'battle_victory', 'battle_defeat'} and context.get('battle_level')
-            and o.get('native') and o['native']['subject_id'] != context['battle_level']):
-        reason = ('battle_retry_level_mismatch' if context['phase'] in {'battle_retry_wait', 'battle_retry_prompt'}
-                  else 'battle_result_level_mismatch')
-        return _step('blocked', reason=reason)
-    if context['phase'] == 'battle_retry_prompt':
+    pending = context.get('pending') or {}
+    waiting_prompt = context['phase'] == 'battle_retry_prompt'
+    retrying = waiting_prompt or pending.get('action') == 'battle_retry_confirm'
+    submitted = pending.get('native') if pending.get('action') in {'battle_start', 'battle_retry_confirm'} else None
+    result = o.get('native') if scene in BATTLE_RESULTS else None
+    level = context.get('battle_level') or (submitted or {}).get('subject_id')
+    if result and level is not None and result['subject_id'] != level:
+        return _step('blocked', reason='battle_retry_level_mismatch' if retrying else 'battle_result_level_mismatch')
+    if waiting_prompt:
         return _battle_retry_prompt(context, o, now)
-    if context['phase'] == 'battle_retry_wait':
-        if now - context['progress_at'] >= 600:
-            return _step('blocked', reason='battle_retry_result_timeout')
-        if scene not in {'battle_victory', 'battle_defeat'}:
-            return _step()
-        native = o.get('native')
-        if not native or native['subject_id'] != context['battle_level']:
-            return _step('blocked', reason='battle_retry_level_mismatch')
-        if native['revision'] <= context['pending']['native']['revision']:
-            return _step()
-        context.update(phase='battle_wait', pending=None)
+    if submitted:
+        # Both commands start a battle attempt. The next result must come from
+        # a newer panel for the same battle before either command can complete.
+        if not result or result['revision'] <= submitted['revision']:
+            limit, reason = ((600, 'battle_retry_result_timeout') if retrying else
+                             (180, 'battle_start_transition_timeout'))
+            return _step('blocked', reason=reason) if now - pending['at'] >= limit else _step()
+        context.update(phase='battle_wait', pending=None, progress_at=now)
     if scene == 'battle_defeat':
         if kind not in BATTLES or not o.get('native'):
             return _step('blocked', reason='battle_defeat_without_owner')
@@ -313,9 +316,7 @@ def advance_context(context, observation, now, *, event_option_policy=None):
                   else {'event_options', 'event_ending'} if kind in {'healing', 'vortex'}
                   else BOARD)
         result = _reward_step(context, o, now, resume)
-        if result['status'] != 'completed':
-            return result
-        return _step()
+        return _step() if result['status'] == 'completed' and not o.get('move_node_returned') else result
     if (kind == 'shop' and context['phase'] in {'shop_purchase', 'shop_return'}
             and (scene in REWARD or context.get('reward'))):
         returning = context['phase'] == 'shop_return'
@@ -343,12 +344,6 @@ def advance_context(context, observation, now, *, event_option_policy=None):
     pending = context.get('pending')
     if pending:
         action = pending['action']
-        if action == 'battle_start' and 'native' in pending and scene in {
-                'battle_formation', 'native_choice_wait', 'unknown'}:
-            # Active combat can remain unclassified until the result panel appears.
-            if now - pending['at'] >= 180:
-                return _step('blocked', reason='battle_start_transition_timeout')
-            return _step()
         if action == 'battle_next':
             if scene in {'native_choice_wait', 'unknown'} or scene == 'battle_victory' and 'native' in pending:
                 if now - context['progress_at'] >= 45:
@@ -398,15 +393,17 @@ def advance_context(context, observation, now, *, event_option_policy=None):
             native_kind = native.get('kind')
             if native_kind == 'formation_leave':
                 return _step()
+            if native:
+                context['battle_level'] = native['subject_id']
             if native_kind == 'formation_fill':
                 if now - context['progress_at'] >= 45:
                     return _step('blocked', reason='formation_fill_no_progress')
-                context['progress_at'] = now
-                context['trace'].append(dict(action='formation_fill', at=now))
-                return _step('input_requested', target=choice_target(o, 'confirm', None), action='formation_fill')
+                if pending and pending['action'] == 'formation_fill' and same_choice(o, pending):
+                    return _step()
+                return _issue(context, 'formation_fill', choice_target(o, 'confirm', None), now)
             target = choice_target(o, 'confirm', o.get('click'))
             if target is not None:
-                context.update(phase='battle_wait', seen_content=True, progress_at=now)
+                context.update(phase='battle_wait', seen_content=True, battle_attempt_started=now)
                 return _issue(context, 'battle_start', target, now)
     if context['phase'] in {'entry_wait', 'battle_wait'} and scene == 'battle_victory':
         context.update(victory=True, phase='battle_rewards', progress_at=now)

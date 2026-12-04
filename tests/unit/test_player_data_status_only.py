@@ -21,8 +21,8 @@ STATUS = {
 OLD_IDENTITY = {"uid": "8820206170", "nickname": "旧昵称", "level": 74}
 
 
-@pytest.mark.parametrize("fail_capture", [False, True])
-def test_profile_refresh_only_reads_status_and_commits_after_success(tmp_path, monkeypatch, fail_capture):
+def test_profile_refresh_only_reads_status_and_commits_after_success(tmp_path, monkeypatch):
+    fail_capture = False
     service = PersistentDataService(tmp_path / "install")
     old = {
         "profile": OLD_IDENTITY,

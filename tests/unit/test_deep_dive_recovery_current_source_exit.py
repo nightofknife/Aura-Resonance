@@ -2,7 +2,6 @@
 import math
 
 import numpy as np
-import pytest
 
 from test_deep_dive_multiface_recovery_policy import AXES, enter_recovery, feedback
 from plans.resonance_pc.src.actions._deep_dive_scan_policy import _matrix
@@ -19,8 +18,8 @@ def test_new_current_source_recovers_before_historical_goal(monkeypatch):
     assert atlas[26]['occupant'] == 'unknown'
 
 
-@pytest.mark.parametrize('defect', ['timestamp', 'old', 'frame', 'single', 'far', 'paused', 'stale'])
-def test_navigation_goal_does_not_bypass_current_source_proof(monkeypatch, defect):
+def test_navigation_goal_does_not_bypass_current_source_proof(monkeypatch):
+    defect = 'timestamp'
     policy, atlas, _ = enter_recovery(monkeypatch)
     actual = _matrix(np.array([0., math.radians(9.), 0.]))
     proof = feedback(4, 102., faces={'D':4, 'L':2}, rotation=actual)

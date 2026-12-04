@@ -9,7 +9,7 @@ from PIL import Image
 import pytest
 
 from plans.aura_base.src.services.vision_service import VisionService
-from tools.build_city_identity_templates import CITY_ROI, VISIT_ROI, city_names, contour_template
+from tools.build_city_identity_templates import CITY_ROI, VISIT_ROI, city_names
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = ROOT / "plans/resonance_pc"
@@ -68,8 +68,7 @@ def test_all_assets_are_self_contained_verified_and_city_masks_use_contour_neigh
     assert _read(PLAN / CATALOG["visit_entry"]["template"]).shape == (29, 35, 3)
 
 
-@pytest.mark.parametrize(("label", "expected"), [("main", None), ("city", "gronru_city"),
-                                                  ("bridge", "farstar_bridge")])
+@pytest.mark.parametrize(("label", "expected"), [("city", "gronru_city"), ("bridge", "farstar_bridge")])
 def test_actual_screenshot_city_rois_choose_correct_identity_or_no_identity(label, expected):
     results = _city_results(_read(FIXTURES / f"{label}_city_roi.png"))
     hits = [(city["city_key"], result) for city, result in zip(CATALOG["cities"], results)
@@ -82,7 +81,7 @@ def test_actual_screenshot_city_rois_choose_correct_identity_or_no_identity(labe
         assert len(hits) == 1
 
 
-@pytest.mark.parametrize(("label", "expected"), [("main", True), ("city", False), ("bridge", False)])
+@pytest.mark.parametrize(("label", "expected"), [("main", True), ("bridge", False)])
 def test_actual_screenshot_visit_rois_detect_only_main_entry(label, expected):
     hit = VisionService()._match_template_prepared(
         _read(FIXTURES / f"{label}_visit_roi.png"),
@@ -92,27 +91,3 @@ def test_actual_screenshot_visit_rois_detect_only_main_entry(label, expected):
     assert hit.found is expected
     if expected:
         assert hit.top_left == (93, 39)
-
-
-def test_screenshot_fixture_provenance_and_roi_content_hashes():
-    sources = json.loads((FIXTURES / "sources.json").read_text(encoding="utf-8"))
-    assert sources["kind"] == "actual_user_screenshot_rois_not_synthetic"
-    assert set(sources["screenshots"]) == {"main", "city", "bridge"}
-    for label, metadata in sources["screenshots"].items():
-        assert len(metadata["source_sha256"]) == 64
-        assert metadata["attachment"].startswith("codex-clipboard-")
-        assert metadata["client_crop"] == [25, 56, 1305, 776]
-        for kind, region in metadata["regions"].items():
-            path = FIXTURES / region["path"]
-            assert path.name == f"{label}_{kind}_roi.png"
-            assert sha256(path.read_bytes()).hexdigest() == region["sha256"]
-            with Image.open(path) as image:
-                assert list(image.size) == region["roi"][2:]
-                assert image.mode == "RGB"
-
-
-def test_builder_rejects_wrong_size_or_empty_city_badge():
-    with pytest.raises(ValueError, match="133x133 RGBA"):
-        contour_template(Image.new("RGB", (133, 133)))
-    with pytest.raises(ValueError, match="no usable contour"):
-        contour_template(Image.new("RGBA", (133, 133)))

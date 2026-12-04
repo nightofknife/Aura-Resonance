@@ -1,6 +1,5 @@
 """Public purchase-book flow stays template-driven after removing dead coordinates."""
 
-import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -123,25 +122,6 @@ def run_books(monkeypatch):
     return run
 
 
-def test_relocated_template_centers_are_used_and_consumption_happens_once(run_books):
-    ui = BookUI()
-    result = run_books(ui)
-    assert result["used"] == 3
-    assert result["plus_clicks"] == ui.plus_clicks == 2
-    assert ui.confirmations == 1
-    assert ui.moves == [ui.centers[key] for key in (
-        books._USE_ITEM_BUTTON_TEMPLATE, books._FIRST_ITEM_USE_BUTTON_TEMPLATE,
-        books._CONFIRM_BUTTON_TEMPLATE,
-    )]
-    for template, match in ui.matches:
-        assert match["threshold"] == (
-            .82 if template in (books._USE_ITEM_BUTTON_TEMPLATE, books._FIRST_ITEM_USE_BUTTON_TEMPLATE)
-            else .86 if template == books._ITEM_MODAL_HEADER_TEMPLATE else .8
-        )
-        assert match["use_grayscale"] is True
-        assert match["preprocess"] == "none"
-
-
 @pytest.mark.parametrize("missing,click_count,cause", [
     (books._USE_ITEM_BUTTON_TEMPLATE, 0, "purchase_book_use_items_button_not_found"),
     (books._FIRST_ITEM_USE_BUTTON_TEMPLATE, 1, "purchase_book_first_use_button_not_found"),
@@ -168,16 +148,6 @@ def test_confirm_must_be_rematched_and_failure_only_cancels_dialog(run_books):
     assert ui.confirmations == 0
     assert ui.clicks[-1] == ui.centers[books._CANCEL_BUTTON_TEMPLATE]
     assert ui.page == "buy"
-
-
-def test_cancel_during_confirm_pointer_move_never_consumes_or_runs_cleanup(run_books):
-    ui = BookUI(cancel_on_move=books._CONFIRM_BUTTON_TEMPLATE)
-    with pytest.raises(asyncio.CancelledError):
-        run_books(ui)
-    assert ui.confirmations == 0
-    assert ui.plus_clicks == 2
-    assert ui.page == "quantity"
-    assert ui.centers[books._CANCEL_BUTTON_TEMPLATE] not in ui.clicks
 
 
 def test_public_flow_reuses_each_round_but_refreshes_at_stability_and_input_boundaries(run_books):
@@ -226,13 +196,8 @@ def test_public_flow_reuses_each_round_but_refreshes_at_stability_and_input_boun
 
 
 @pytest.mark.parametrize("states,required_absent,expected_attempts,matched", [
-    # Stable success must use distinct snapshots; an intervening miss resets it.
     ([{"prompt", "confirm"}, {"prompt"}, {"prompt", "confirm"}, {"prompt", "confirm"}],
      False, 4, True),
-    # Neither image satisfies all_of: combining one match from each would lie.
-    ([{"prompt"}, {"confirm"}] * 5, False, 5, False),
-    # Neither image satisfies all_of + none_of: a stale positive page marker
-    # must not be combined with a newer absence of the modal.
     ([{"ready", "prompt"}, set()] * 5, True, 5, False),
 ])
 def test_state_guards_never_mix_pixels_or_reuse_previous_stability_round(

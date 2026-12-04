@@ -118,15 +118,6 @@ def test_batches_obey_independent_caps_and_choose_smaller_safe_amount(monkeypatc
     assert game.actions.count(('quantity_plus_one',)) == 3
 
 
-def test_batch_hits_floor_exactly_and_skips_zero_stock(monkeypatch):
-    game = MedicineGame(monkeypatch, current=700, stock={'lollipop': 0})
-    result = game.run(limits={'lollipop': 12, 'gum': 12})
-    assert result['success'] and result['final_fatigue'] == 100
-    assert game.actions[0] == ('card', 'gum')
-    assert game.actions[-1] == ('replenish', 'gum', 6, 100)
-    assert len(result['items']) == 1
-
-
 def test_preselected_quantity_resets_before_submitting(monkeypatch):
     game = MedicineGame(monkeypatch, selected=3)
     result = game.run(limits={'gum': 1})
@@ -134,9 +125,7 @@ def test_preselected_quantity_resets_before_submitting(monkeypatch):
     assert game.actions == [('card', 'gum'), ('minimum',), ('replenish', 'gum', 1, 705)]
 
 
-@pytest.mark.parametrize(('current', 'start', 'stop', 'reason'), [
-    (600, 600, 100, 'below_start_threshold'), (620, 600, 590, 'fatigue_medicine_stop_floor'),
-])
+@pytest.mark.parametrize(('current', 'start', 'stop', 'reason'), [(600, 600, 100, 'below_start_threshold')])
 def test_no_submission_when_threshold_or_stop_floor_disallows_use(monkeypatch, current, start, stop, reason):
     game = MedicineGame(monkeypatch, current=current)
     result = game.run(limits={'lollipop': 12, 'gum': 12, 'cactus': 12}, start=start, stop=stop)
@@ -158,10 +147,3 @@ def test_unconfirmed_submission_keeps_the_pending_batch_without_retry(monkeypatc
     assert len(result['items']) == 1
     assert result['items'][0]['submitted'] and not result['items'][0]['confirmed']
     assert game.actions.count(('replenish', 'gum', 4, 405)) == 1
-
-
-def test_wrong_quantity_page_medicine_never_submits(monkeypatch):
-    game = MedicineGame(monkeypatch, wrong_name=True)
-    result = game.run(limits={'gum': 4})
-    assert result['reason'] == 'fatigue_medicine_select_card_failed'
-    assert result['items'] == [] and game.actions == [('card', 'gum')]

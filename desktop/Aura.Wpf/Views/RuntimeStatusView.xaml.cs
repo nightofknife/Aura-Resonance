@@ -447,6 +447,8 @@ internal partial class RuntimeStatusView : UserControl
         "idle" => "空闲",
         "starting" => "准备中",
         "running" => "运行中",
+        "reconnecting" => "正在重连",
+        "waiting_manual_reconnect" => "等待手动重连",
         "waiting_confirmation" => "等待人工确认",
         "stopping" => "正在停止",
         "stopped" => "已停止",
@@ -464,7 +466,7 @@ internal partial class RuntimeStatusView : UserControl
     {
         "starting" or "running" => "ShellCueBrush",
         "completed" => "SuccessBrush",
-        "waiting_confirmation" or "stopping" or "partial" => "WarningBrush",
+        "reconnecting" or "waiting_manual_reconnect" or "waiting_confirmation" or "stopping" or "partial" => "WarningBrush",
         "failed" or "disconnected" => "ErrorBrush",
         _ => "CaptionBrush"
     };

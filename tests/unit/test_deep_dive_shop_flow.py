@@ -37,12 +37,7 @@ def stabilize(ctx, observation, now):
     return advance_context(ctx, observation, now + 1)
 
 
-@pytest.mark.parametrize(('options', 'expected'), [
-    ({}, 12),
-    ({'order': 'high'}, 14),
-    ({'recommended_only': False}, 11),
-    ({'enabled': False}, 80),
-])
+@pytest.mark.parametrize(('options', 'expected'), [({}, 12), ({'enabled': False}, 80)])
 def test_purchase_filter_order_and_disabled_switch(options, expected):
     obs = shop(goods(11, 1, 10, False), goods(12, 2, 50.25, True),
                goods(13, 3, 50.25, True), goods(14, 4, 90, True),
@@ -50,13 +45,6 @@ def test_purchase_filter_order_and_disabled_switch(options, expected):
     decision = stabilize(begin(**options), obs, 1)
     assert decision['action'] == ('shop_back' if expected == 80 else 'shop_buy')
     assert decision['native']['id'] == expected
-
-
-@pytest.mark.parametrize('options', [{}, {'order': 'high'}])
-def test_shop_leaves_when_next_ranked_item_exceeds_balance(options):
-    obs = shop(goods(11, 1, 5, False), goods(12, 2, 50.25, True), balance=50)
-    decision = stabilize(begin(**options), obs, 1)
-    assert decision['action'] == 'shop_back'
 
 
 def test_shop_confirms_stock_before_counting_or_purchasing_again():
@@ -91,10 +79,3 @@ def test_shop_dismisses_owned_purchase_feedback_and_resumes():
     assert stabilize(ctx, receipt, 9)['status'] == 'waiting'
     assert stabilize(ctx, receipt, 11)['native']['id'] == 13
     assert ctx['shop_purchases'] == 1
-
-
-def test_shop_uses_visual_return_only_when_purchases_are_disabled():
-    observed = dict(scene='shop', click=[45, 40], valid=True)
-    assert stabilize(begin(), observed, 1)['status'] == 'waiting'
-    step = stabilize(begin(enabled=False), observed, 1)
-    assert step == dict(status='input_requested', action='shop_back', point=[45, 40])

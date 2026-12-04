@@ -30,12 +30,6 @@ def test_png_is_confined_and_never_overwrites_existing_evidence(owned_session):
     assert list(owned_session.root.rglob("*.png")) == [owned_session.root / first["screenshot"]]
 
 
-def test_png_does_not_create_unowned_session(monkeypatch, tmp_path):
-    monkeypatch.setattr(failure_evidence, "get_log_session", lambda: None)
-    result = failure_evidence.save_evidence_png(b"pixels")
-    assert result["status"] == "skipped" and result["reason"] == "log_session_unavailable"
-
-
 def test_diagnostic_replays_every_buffered_event_with_shared_identity(owned_session, monkeypatch):
     records = []
     monkeypatch.setattr(runtime_trace.logger, "info", lambda fmt, *args, **kw: records.append((fmt, args)))

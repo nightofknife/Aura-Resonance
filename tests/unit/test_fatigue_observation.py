@@ -42,14 +42,20 @@ def render_pair(current, maximum, width, height, *, align='right'):
     return image, bounds
 
 
-@pytest.mark.parametrize('current', [0, 77, 600, 1000, 1111, 7777])
-@pytest.mark.parametrize('maximum', [9, 99, 999, 1000])
-@pytest.mark.parametrize('width,height', [(98,25), (95,24), (132,40)])
-@pytest.mark.parametrize('align', ['right', 'center'])
-def test_all_digit_counts_preserve_every_digit_in_each_page_envelope(current, maximum, width, height, align):
+@pytest.mark.parametrize('current,maximum,width,height,align', [
+    (0, 9, 98, 25, 'right'),
+    (77, 99, 98, 25, 'center'),
+    (600, 999, 95, 24, 'right'),
+    (1000, 1000, 95, 24, 'center'),
+    (1111, 9, 132, 40, 'right'),
+    (7777, 1000, 132, 40, 'center'),
+    (7777, 1000, 95, 24, 'right'),
+])
+def test_digit_crops_preserve_both_numbers(current, maximum, width, height, align):
     image, bounds = render_pair(current, maximum, width, height, align=align)
     crops, reason = split_fatigue_numbers(image)
     assert reason == 'recognized'
+    assert len(crops) == 2
     for crop, (x, y, w, h) in zip(crops, (bounds[0], bounds[2])):
         # Pixel equality proves the first and last glyphs survive the split.
         expected = image[y:y+h, x:x+w]

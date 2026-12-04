@@ -6,6 +6,7 @@ import os
 import time
 import traceback
 import uuid
+from contextlib import asynccontextmanager, nullcontext
 from packages.aura_core.observability.failure_evidence import (
     collect_node_evidence, attach_evidence, capture_failure, failure_scope, task_completion_scope,
 )
@@ -36,6 +37,7 @@ from ..engine.action_injector import ActionInjector
 from ..engine.execution_engine import ExecutionEngine
 from ..packaging.core.task_loader import TaskLoader
 from .validation import InputValidator
+from .run_control import RunControl, current_run_control
 
 
 class Orchestrator:
@@ -84,6 +86,32 @@ class Orchestrator:
         raise RuntimeError(
             f"Service '{service_id}' is not available in orchestrator scope for plan '{self.plan_name}'."
         )
+
+    @asynccontextmanager
+    async def _observe_run(self, cid, parent_cid, task_file_path, task_key):
+        if parent_cid or current_run_control() is not None:
+            yield
+            return
+        observer = self.config_service.get("execution.run_observer_service")
+        if observer is None:
+            yield
+            return
+        task_ref = task_file_path.replace("\\", "/").replace("/", ":")
+        if not task_ref.startswith("tasks:"):
+            task_ref = f"tasks:{task_ref}"
+        if task_key is not None:
+            task_ref = f"{task_ref}:{task_key}"
+        completion = task_completion_scope.get()
+        managed = completion if completion and completion.get("cid") == cid else {}
+        control = RunControl(cid, deadline=managed.get("deadline"))
+        binding = control.bind()
+        if (run_context := managed.get("run_context")) is not None:
+            run_context.enter_context(binding)
+            binding = nullcontext()
+        with binding:
+            async with self.resolve_service(observer).observe_run(control, task_ref):
+                yield
+                await control.wait()
 
     async def _ensure_plan_context(self):
         if self._plan_context_initialized:
@@ -359,7 +387,8 @@ class Orchestrator:
                 pause_event=self.pause_event,
                 event_callback=step_event_callback,
             )
-            final_context = await engine.run(task_data, full_task_id, root_context)
+            async with self._observe_run(cid, parent_cid, task_file_path, resolved_task_key):
+                final_context = await engine.run(task_data, full_task_id, root_context)
             framework_data = final_context.data
 
             is_failed = False

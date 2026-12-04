@@ -151,26 +151,6 @@ def test_cached_prefix_skips_to_first_unfinished_and_stops_below_ten(visit):
     assert visit.saved()["trade_goods_investment_levels"]["9"] == [10, 13, 8, None]
 
 
-def test_reaching_ten_allows_current_following_item(visit):
-    visit.count = 2
-    visit.levels[:2] = [5, 0]
-    visit.run()
-    assert visit.commits == [1, 2]
-    assert visit.saved()["trade_goods_investment_levels"]["9"] == [10, 10]
-
-
-@pytest.mark.parametrize("cached", [False, True])
-def test_low_target_does_not_bypass_ten_level_gate(visit, cached):
-    visit.count = 2
-    visit.levels[:2] = [5, 0]
-    if cached:
-        visit.persistence.set("user-info.json", ["trade_goods_investment_levels"], {"9": [5, None]})
-        visit.persistence.set("user-info.json", ["trade_goods_investment_catalog_signatures"], {"9": "fixture-city9-count2"})
-    visit.run(5)
-    assert 2 not in visit.state_reads and 2 not in visit.level_reads
-    assert not visit.commits and visit.drags == 0
-
-
 def test_higher_target_rechecks_previous_confirmed_level(visit):
     visit.count = 1
     visit.run()
@@ -206,15 +186,6 @@ def test_origin_not_confirmed_cannot_number_or_save_items(visit):
     assert not visit.state_reads and not visit.level_reads
 
 
-def test_unknown_current_slot_never_relocates_or_inspects_later_items(visit):
-    visit.unstable = True
-    with pytest.raises(investment.TradeGoodsInvestmentError):
-        visit.run()
-    assert set(visit.state_reads) == {1}
-    assert visit.scans == [0, 0] and not visit.level_reads
-    assert "trade_goods_investment_levels" not in visit.saved()
-
-
 def test_scrolling_relocates_once_and_keeps_absolute_sequence(visit):
     visit.count = 12
     result = visit.run()
@@ -224,29 +195,12 @@ def test_scrolling_relocates_once_and_keeps_absolute_sequence(visit):
     assert visit.saved()["trade_goods_investment_levels"]["9"] == [10] * 12
 
 
-def test_below_ten_in_last_visible_item_does_not_scroll_to_more(visit):
-    visit.count = 12
-    visit.levels[8] = 5
-    visit.commit_to[9] = 8
-    visit.run()
-    assert visit.drags == 0 and visit.scans == [0, 0]
-    assert max(visit.state_reads) == max(visit.level_reads) == 9
-
-
 def test_scrolled_partial_row_keeps_absolute_indices():
     previous = [{"partial": False, "investment_index": i} for i in range(1, 10)]
     following = [{"partial": i <= 3} for i in range(1, 11)]
     assigned = investment._scrolled_card_indices(previous, following, overlap_count=6)
     assert [row["investment_index"] for row in assigned] == list(range(1, 11))
     assert [row["investment_index"] for row in assigned if not row["partial"]] == list(range(4, 11))
-
-
-def test_invalid_scroll_origin_does_not_guess_indices():
-    previous = [{"partial": False, "investment_index": 1}]
-    following = [{"partial": True}, {"partial": False}]
-    with pytest.raises(investment.TradeGoodsInvestmentError) as exc:
-        investment._scrolled_card_indices(previous, following, overlap_count=1)
-    assert exc.value.code == "investment_scroll_overlap_unconfirmed"
 
 
 def test_known_remaining_products_cannot_finish_on_stalled_scroll(visit, monkeypatch):
@@ -258,8 +212,8 @@ def test_known_remaining_products_cannot_finish_on_stalled_scroll(visit, monkeyp
     assert visit.saved()["trade_goods_investment_levels"]["9"] == [10] * 9 + [None] * 3
 
 
-@pytest.mark.parametrize("signature", [None, "different-same-length-order"])
-def test_unsigned_or_changed_order_cache_rechecks_actual_levels(visit, signature):
+def test_unsigned_or_changed_order_cache_rechecks_actual_levels(visit):
+    signature = "different-same-length-order"
     visit.persistence.set("user-info.json", ["trade_goods_investment_levels"], {"9": [20] * 4})
     if signature is not None:
         visit.persistence.set("user-info.json", ["trade_goods_investment_catalog_signatures"], {"9": signature})

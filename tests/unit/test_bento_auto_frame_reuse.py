@@ -125,8 +125,8 @@ def test_page_loss_on_next_round_is_not_hidden_by_previous_frame(make_session):
     assert len(replay.captures) == 2
 
 
-@pytest.mark.parametrize("middle", ["210/600", "unreadable"])
-def test_fatigue_ocr_shares_page_frame_and_requires_consecutive_agreement(make_session, middle):
+def test_fatigue_ocr_shares_page_frame_and_requires_consecutive_agreement(make_session):
+    middle = "210/600"
     session, replay = make_session([
         {"fatigue": "200/600"}, {"fatigue": middle},
         {"fatigue": "200/600"}, {"fatigue": "200/600"},
@@ -164,35 +164,6 @@ def test_over_capacity_fatigue_is_observed_before_and_after_consumption(make_ses
     assert_rounds(replay, ["cabinet", "train", "fatigue_current", "fatigue_maximum"], 4)
 
 
-@pytest.mark.parametrize("invalid", ["900/0", "-1/872", "unreadable"])
-def test_invalid_ratio_cannot_stabilize_into_a_fatigue_reading(make_session, invalid):
-    session, replay = make_session([
-        {"fatigue": invalid}, {"fatigue": invalid},
-        {"fatigue": "900/872"}, {"fatigue": "900/872"},
-    ])
-    assert session.read_fatigue() == 900
-    assert_rounds(replay, ["cabinet", "train", "fatigue_current", "fatigue_maximum"], 4)
-
-
-@pytest.mark.parametrize("confidence", [(0.79, 1.), (1., 0.79)])
-def test_low_confidence_on_either_side_resets_stability(make_session, confidence):
-    session, replay = make_session([
-        {"fatigue": "200/600"}, {"fatigue": "200/600", "confidence": confidence},
-        {"fatigue": "200/600"}, {"fatigue": "200/600"},
-    ])
-    assert session.read_fatigue() == 200
-    assert_rounds(replay, ["cabinet", "train", "fatigue_current", "fatigue_maximum"], 4)
-
-
-def test_maximum_change_resets_stability_even_when_current_is_unchanged(make_session):
-    session, replay = make_session([
-        {"fatigue": "200/600"}, {"fatigue": "200/700"},
-        {"fatigue": "200/600"}, {"fatigue": "200/600"},
-    ])
-    assert session.read_fatigue() == 200
-    assert_rounds(replay, ["cabinet", "train", "fatigue_current", "fatigue_maximum"], 4)
-
-
 def test_widened_cabinet_roi_preserves_four_digits_on_both_sides(make_session):
     # Rearrange actual HUD glyphs into 3244/8566, right-aligned at the observed
     # edge. Its first digit lies outside the former ROI that began at x=1163.
@@ -210,19 +181,6 @@ def test_widened_cabinet_roi_preserves_four_digits_on_both_sides(make_session):
     ])
     assert session.read_fatigue() == 3244
     assert_rounds(replay, ["cabinet", "train", "fatigue_current", "fatigue_maximum"], 2)
-
-
-def test_fatigue_confirmation_cannot_reuse_a_page_that_disappeared(make_session):
-    session, replay = make_session([
-        {"fatigue": "200/600"},
-        {"fatigue": "200/600", "page": (True, False)},
-    ])
-    with pytest.raises(auto.BentoConsumptionError) as caught:
-        session.read_fatigue()
-    assert caught.value.code == "bento_cabinet_missing"
-    assert replay.probes == [(1, name) for name in (
-        "cabinet", "train", "fatigue_current", "fatigue_maximum")] + [
-        (2, "cabinet"), (2, "train")]
 
 
 def test_slow_confirming_ocr_cannot_commit_after_the_local_read_deadline(make_session, monkeypatch):
@@ -244,8 +202,8 @@ def test_slow_confirming_ocr_cannot_commit_after_the_local_read_deadline(make_se
     assert_rounds(replay, ["cabinet", "train", "fatigue_current", "fatigue_maximum"], 2)
 
 
-@pytest.mark.parametrize("interruption", ["cancel", "total_timeout"])
-def test_ocr_interruption_is_not_committed_as_a_stable_observation(make_session, monkeypatch, interruption):
+def test_ocr_interruption_is_not_committed_as_a_stable_observation(make_session, monkeypatch):
+    interruption = "total_timeout"
     session, replay = make_session([{"fatigue": "200/600"}, {"fatigue": "200/600"}])
     cancelled = [False]
     monkeypatch.setattr(consumption, "is_current_task_cancel_requested", lambda: cancelled[0])

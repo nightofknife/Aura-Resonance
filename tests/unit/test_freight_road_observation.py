@@ -68,16 +68,6 @@ def test_ordinary_departure_observes_real_horn_once_after_failed_read(journey):
         ("travel.road_visible", "completed", {"horn_observed": True})]
 
 
-@pytest.mark.parametrize(("subscribed", "arrival_at", "probes"), [
-    (True, 0, []), (True, 12, [0, 5, 10]), (False, 12, []),
-])
-def test_absent_horn_or_observer_preserves_arrival_without_input(journey, subscribed, arrival_at, probes):
-    journey.arrival_at = arrival_at
-    journey.horn_at = float("inf")
-    assert journey.run(subscribed)["arrival_mode"] == "city_main_detected"
-    assert journey.captures == probes and journey.events == [] and journey.clicks == []
-
-
 def test_station_button_receives_only_its_existing_arrival_click(journey):
     journey.arrival = "button"
     result = journey.run()

@@ -22,6 +22,7 @@ from ....aura_base.src.services.observation_service import CaptureError, Frame, 
 from ._intercity_map_geometry import REFERENCE_CLIENT, require_reference_client
 from ._operation_progress import observe_operation
 from ._travel_gear_recovery import _GEAR_REGION, drive_point_from_brake, match_selected_gear
+from packages.aura_core.scheduler.run_control import business_monotonic
 
 
 SCAN_INTERVAL = 5.0
@@ -81,7 +82,7 @@ class TravelEscort:
         self.vision = vision
         self.observation = ObservationService(app=app, vision=vision)
         self.scope = OperationScope(parent=current_operation_scope(), target=getattr(app, "target_runtime", None),
-                                    cancel_check=check_cancelled, monotonic=time.monotonic)
+                                    cancel_check=check_cancelled, monotonic=business_monotonic)
         self.screens = {**_SCREENS, **return_screens}
         self.return_screens = tuple(return_screens)
         self.next_check_at = started
@@ -179,7 +180,7 @@ class TravelEscort:
         return None
 
     def tick(self, deadline: float) -> bool:
-        now = time.monotonic()
+        now = business_monotonic(time.monotonic)
         if now < self.next_check_at or now >= deadline:
             return False
         self.next_check_at = now + SCAN_INTERVAL
@@ -213,6 +214,6 @@ class TravelEscort:
             raise error from exc
 
         observe_operation("travel.escort", "护卫队迎击已处理", "completed", outcome=result, count=self.count)
-        self.next_check_at = time.monotonic() + SCAN_INTERVAL
+        self.next_check_at = business_monotonic(time.monotonic) + SCAN_INTERVAL
         self._last_frame = None
         return True

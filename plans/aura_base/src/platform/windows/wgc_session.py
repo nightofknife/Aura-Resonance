@@ -181,6 +181,9 @@ class PersistentWgcSession:
                 self._frame_event.clear()
 
     def snapshot_full_frame(self) -> np.ndarray:
+        return self.snapshot_full_frame_with_metadata()[0]
+
+    def snapshot_full_frame_with_metadata(self) -> tuple[np.ndarray, int, float | None]:
         with self._lock:
             self._raise_if_session_unhealthy_locked()
             if self._latest_frame is None:
@@ -189,7 +192,7 @@ class PersistentWgcSession:
                     "The persistent WGC session has not produced a frame yet.",
                     self.health(),
                 )
-            return self._latest_frame.copy()
+            return self._latest_frame.copy(), int(self._generation), self._arrived_at_monotonic
 
     def snapshot_stream_frame(self, after_generation: int = -1) -> tuple[np.ndarray, int, float] | None:
         """Copy the latest frame and its metadata atomically without waiting.

@@ -9,6 +9,7 @@ import numpy as np
 from packages.aura_core.observability.logging.core_logger import logger
 from ._cancellable_wait import sleep_before_deadline
 from ._navigation_templates import GLOBAL_BACK
+from packages.aura_core.scheduler.run_control import InputNotSent, business_monotonic
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
@@ -28,8 +29,8 @@ class SellSession:
         self.app, self.vision, self.guard, self.fail = app, vision, guard, fail
 
     def pause(self, seconds):
-        end = time.monotonic() + seconds
-        sleep_before_deadline(end, sleep=time.sleep, monotonic=time.monotonic,
+        end = business_monotonic(time.monotonic) + seconds
+        sleep_before_deadline(end, sleep=time.sleep, monotonic=lambda: business_monotonic(time.monotonic),
                               check_cancelled=self.guard)
 
     def capture(self):
@@ -93,9 +94,9 @@ class SellSession:
         keys = ('empty', 'local', 'all', 'cancel', 'commit')
         # Opening the sell page places the cargo list at its top.
         previous, stable, clicks = None, 0, []
-        deadline = time.monotonic()+6.
+        deadline = business_monotonic(time.monotonic)+6.
         next_click = 0.
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             o = self.observe(keys)
             state = self.state(o)
             stable = stable+1 if state == previous else 1
@@ -104,27 +105,31 @@ class SellSession:
             if state in ('selected', 'empty_cargo', 'no_sellable_goods') and stable >= 2:
                 return {'status': state, 'clicks': clicks, 'observation': o}
             if state == 'candidate' and stable >= 2:
-                if len(clicks) < 3 and time.monotonic() >= next_click:
-                    clicks.append(self.click(o['all']))
-                    next_click = time.monotonic()+.8
+                if len(clicks) < 3 and business_monotonic(time.monotonic) >= next_click:
+                    try:
+                        clicks.append(self.click(o['all']))
+                    except InputNotSent:
+                        previous, stable = None, 0
+                        continue
+                    next_click = business_monotonic(time.monotonic)+.8
                     previous, stable = None, 0
             self.pause(.2)
         self.fail('sell_all_selection_unconfirmed', '全部卖出选择未确认', {'clicks': clicks, 'last': o})
 
     def submit(self):
-        deadline = time.monotonic()+8.
+        deadline = business_monotonic(time.monotonic)+8.
         transition = False
         transition_seen = False
         restored = 0
         absence = 0
         clicks = []
         next_click = 0.
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             o = self.observe(('settlement', 'commit', 'cancel'))
             logger.debug('[TradeSellCommit] transition=%s clicks=%s absence=%s/2 restored=%s/2 observation=%s', transition, len(clicks), absence, restored, o)
             if o['settlement']['found']:
                 return {'clicks': clicks, 'transition_confirmed': transition, 'settlement': o['settlement']}
-            if time.monotonic() >= deadline:
+            if business_monotonic(time.monotonic) >= deadline:
                 break
             if transition:
                 restored = restored+1 if o['commit']['found'] and o['cancel']['found'] else 0
@@ -133,7 +138,7 @@ class SellSession:
                     absence = 0
                     restored = 0
                     logger.info('[TradeSellCommit] phase=sell_page_restored clicks=%s/3 remaining_sec=%.3f',
-                                len(clicks), max(0., deadline-time.monotonic()))
+                                len(clicks), max(0., deadline-business_monotonic(time.monotonic)))
                 # Re-observe before retrying: settlement retains priority even
                 # when it appears immediately after the restored page.
                 self.pause(.2)
@@ -146,28 +151,35 @@ class SellSession:
                     # Start the settlement allowance once. Subsequent returns
                     # to the sell page share this deadline and the click budget.
                     if not transition_seen:
-                        deadline = time.monotonic()+8.
+                        deadline = business_monotonic(time.monotonic)+8.
                         transition_seen = True
                     logger.info('[TradeSellCommit] phase=transition_confirmed')
-                elif o['commit']['found'] and o['cancel']['found'] and len(clicks) < 3 and time.monotonic() >= next_click:
-                    clicks.append(self.click(o['commit']))
-                    next_click = time.monotonic()+2.
+                elif o['commit']['found'] and o['cancel']['found'] and len(clicks) < 3 and business_monotonic(time.monotonic) >= next_click:
+                    try:
+                        clicks.append(self.click(o['commit']))
+                    except InputNotSent:
+                        continue
+                    next_click = business_monotonic(time.monotonic)+2.
                     self.pause(.3)
             self.pause(.2)
         code = 'sell_settlement_timeout' if transition else 'sell_click_unconfirmed'
         self.fail(code, '等待卖货结算超时' if transition else '卖出点击未确认', {'clicks': clicks, 'last': o})
 
     def return_to_shop(self, sold):
-        deadline = time.monotonic()+8.
+        deadline = business_monotonic(time.monotonic)+8.
         stable = 0
         clicked = False
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             o = self.observe(('shop', 'back', 'all', 'cancel', 'commit'))
             stable = stable+1 if o['shop']['found'] else 0
             if stable >= 2:
                 return {'success': True, 'page_state': 'shop_page', 'clicked': clicked}
             if not sold and not clicked and not o['shop']['found'] and o['back']['found'] and o['all']['found'] and not o['cancel']['found'] and o['commit']['found']:
-                self.click(o['back'])
+                try:
+                    self.click(o['back'])
+                except InputNotSent:
+                    stable = 0
+                    continue
                 clicked = True
             self.pause(.2)
         self.fail('sell_return_unconfirmed', '卖货结束后未确认交易所菜单', {'sold_confirmed': sold, 'last': o})

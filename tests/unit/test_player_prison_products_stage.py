@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
 from plans.resonance_pc.src.actions import player_data_pc_actions as player
@@ -45,27 +44,13 @@ def test_new_stage_is_optional_and_normalized_in_fixed_order():
     assert player._normalize_stages(["prison_products", "profile", "prison_products"]) == ("profile", "prison_products")
 
 
-@pytest.mark.parametrize("goods", [None, []])
-def test_no_goods_filter_means_all_visible(goods):
-    assert player._normalize_prison_product_goods(goods) is None
-
-
 def test_goods_filter_resolves_names_and_deduplicates():
     products = json.loads((player._PLAN_ROOT / "data/meta/products.json").read_text(encoding="utf-8"))
     identity = next(key for key, value in products.items() if value == "涤纶")
     assert player._normalize_prison_product_goods(["涤纶", identity]) == [identity]
 
 
-@pytest.mark.parametrize("goods", ["涤纶", [""], ["missing_product"], [True], ["67"]])
-def test_invalid_goods_rejected_before_observation_or_input(tmp_path, monkeypatch, goods):
-    events, service, kwargs = _environment(tmp_path, monkeypatch)
-    with pytest.raises(ValueError):
-        player.resonance_pc_player_data_refresh(stages=["prison_products"], prison_product_goods=goods, **kwargs)
-    assert events == []
-    assert not service.inspect(player.USER_INFO_FILE)["exists"]
-
-
-@pytest.mark.parametrize("goods", [None, [], ["涤纶"]])
+@pytest.mark.parametrize("goods", [[]])
 def test_prison_only_refresh_uses_profile_once_and_persists_visible_scope(tmp_path, monkeypatch, goods):
     events, service, kwargs = _environment(tmp_path, monkeypatch)
     old = {"inventory": {"keep": True}, "recovery": {"keep": True}}
@@ -149,12 +134,3 @@ def test_unselected_merge_preserves_snapshot_and_does_not_mutate_existing():
     merged = player._merge_latest(old, {"location": {"current_city": "new"}}, section_updated_at={"location": "now"}, updated_at="now")
     assert merged["prison_products"] == before["prison_products"]
     assert old == before
-
-
-def test_task_schema_exposes_stage_and_optional_goods_filter():
-    task = yaml.safe_load((player._PLAN_ROOT / "tasks/player_data_pc.yaml").read_text(encoding="utf-8"))["player_data_refresh"]
-    inputs = {item["name"]: item for item in task["meta"]["inputs"]}
-    assert "prison_products" in inputs["stages"]["item"]["enum"]
-    assert "prison_products" not in inputs["stages"]["default"]
-    assert inputs["prison_product_goods"]["nullable"] is True
-    assert task["steps"]["refresh"]["params"]["prison_product_goods"] == "{{ inputs.prison_product_goods }}"

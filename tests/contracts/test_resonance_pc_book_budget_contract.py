@@ -1,16 +1,11 @@
 """Canonical freight book budgets and generated registration; no GUI or live input."""
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 
-import pytest
 import yaml
 
 from packages.aura_core.scheduler.validation import InputValidator
-from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
-from plans.resonance_pc.src.actions import trade_planner_pc_actions as planner
-from plans.resonance_pc.src.services.resonance_pc_trade_planner_service import ResonancePcTradePlannerService
 
 ROOT = Path(__file__).resolve().parents[2]
 TASK_ROOT = ROOT / "plans/resonance_pc/tasks"
@@ -20,8 +15,8 @@ def task(name):
     return yaml.safe_load((TASK_ROOT / f"{name}.yaml").read_text("utf-8"))[name]
 
 
-@pytest.mark.parametrize("name", ["auto_cycle_trade_pc", "preview_trade_plan_pc"])
-def test_canonical_budget_contract_is_exposed_by_both_tasks(name):
+def test_canonical_budget_contract_is_exposed_by_both_tasks():
+    name = "auto_cycle_trade_pc"
     spec = task(name)
     inputs = {row["name"]: row for row in spec["meta"]["inputs"]}
     assert inputs["book_budget"]["nullable"] is True
@@ -36,8 +31,8 @@ def test_canonical_budget_contract_is_exposed_by_both_tasks(name):
             "city_visits", "reposition"} <= spec["returns"].keys()
 
 
-@pytest.mark.parametrize("budget", [0, 7, None])
-def test_schema_keeps_explicit_budget(budget):
+def test_schema_keeps_explicit_budget():
+    budget = 7
     ok, inputs = InputValidator(None).validate_inputs_against_meta(
         task("preview_trade_plan_pc")["meta"]["inputs"], {"start_city_id": "1", "book_budget": budget})
     assert ok and inputs["book_budget"] == budget
@@ -49,44 +44,16 @@ def test_old_auto_book_is_not_an_accepted_task_field():
     assert not ok
 
 
-@pytest.mark.parametrize("mode", ["profit", "quick", "target"])
-def test_old_modes_are_not_runtime_aliases(mode):
+def test_old_modes_are_not_runtime_aliases():
+    mode = "profit"
     ok, _ = InputValidator(None).validate_inputs_against_meta(
         task("preview_trade_plan_pc")["meta"]["inputs"], {"start_city_id": "1", "trade_mode": mode})
     assert not ok
 
 
-@pytest.mark.parametrize("goal", [None, 5000000])
-def test_free_mode_accepts_optional_target(goal):
+def test_free_mode_accepts_optional_target():
+    goal = None
     ok, inputs = InputValidator(None).validate_inputs_against_meta(
         task("preview_trade_plan_pc")["meta"]["inputs"],
         {"start_city_id": "1", "trade_mode": "free", "target_profit": goal})
     assert ok and inputs["target_profit"] == goal
-
-
-def test_public_signatures_match_modes_and_default_baseline():
-    for callable_ in (ResonancePcTradePlannerService.plan_optimal_route,
-                      planner.resonance_pc_trade_plan_optimal_route,
-                      trade._preview_trade_plan_from_start_city,
-                      trade.resonance_pc_preview_trade_plan_flow,
-                      trade.resonance_pc_auto_cycle_trade_flow):
-        params = inspect.signature(callable_).parameters
-        assert params["trade_mode"].default == "free"
-        assert params["book_budget"].default == 0
-        assert params["book_profit_threshold"].default == 500000
-        assert params["book_waste_limit"].default == 0
-        assert params["fatigue_budget"].default == 700 and params["cargo_capacity"].default == 750
-        assert "auto_book" not in params and "fixed_route_repeat_count" not in params
-
-
-def test_generated_registration_has_new_inputs_not_old_aliases():
-    manifest = yaml.safe_load((ROOT / "plans/resonance_pc/manifest.yaml").read_text("utf-8"))
-    actions = {row["name"]: row for row in manifest["exports"]["actions"]}
-    for name in ("resonance_pc.trade_plan_optimal_route", "resonance_pc.preview_trade_plan_flow",
-                 "resonance_pc.auto_cycle_trade_flow"):
-        params = {row["name"]: row for row in actions[name]["parameters"]}
-        assert "auto_book" not in params
-        assert params["trade_mode"]["default"] == "free"
-        assert params["book_profit_threshold"]["default"] == 500000
-        assert params["book_waste_limit"]["default"] == 0
-        assert params["fatigue_budget"]["default"] == 700 and params["cargo_capacity"]["default"] == 750

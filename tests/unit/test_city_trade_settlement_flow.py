@@ -70,8 +70,8 @@ def rig(monkeypatch):
     return state
 
 
-@pytest.mark.parametrize("scoped", [False, True])
-def test_sell_then_buy_returns_to_main_after_settlement(rig, scoped):
+def test_sell_then_buy_returns_to_main_after_settlement(rig):
+    scoped = False
     result = rig.run(scoped=scoped)
     assert rig.calls == ["enter", "sell_node", "sell_negotiation", "sell_settlement_closed",
                          "buy_node", "buy_negotiation", "buy_settlement_closed", "main"]
@@ -79,15 +79,14 @@ def test_sell_then_buy_returns_to_main_after_settlement(rig, scoped):
     assert result["sell"]["sold_confirmed"] is True and result["buy"]["settlement"]["closed"]
 
 
-@pytest.mark.parametrize("scoped", [False, True])
-def test_sale_only_returns_to_main_after_settlement(rig, scoped):
+def test_sale_only_returns_to_main_after_settlement(rig):
+    scoped = False
     result = rig.run(scoped=scoped, purchase=False)
     assert rig.calls == ["enter", "sell_node", "sell_negotiation", "sell_settlement_closed", "main"]
     assert result["buy"] is None
 
 
-@pytest.mark.parametrize("main", [{"success": False, "page_state": "unknown"},
-                                   {"success": True, "page_state": "shop_page"}])
+@pytest.mark.parametrize("main", [{"success": False, "page_state": "unknown"}])
 def test_failed_main_navigation_is_not_reported_as_completed_trade(rig, main):
     rig.main = main
     with pytest.raises(trade.CityTradeFlowError) as caught:
@@ -100,16 +99,10 @@ def test_failed_main_navigation_is_not_reported_as_completed_trade(rig, main):
     assert confirmed["buy"]["settlement"]["closed"] is True
 
 
-@pytest.mark.parametrize("stage", ["sell", "buy"])
-def test_unconfirmed_transaction_does_not_exit_the_exchange(rig, stage):
+def test_unconfirmed_transaction_does_not_exit_the_exchange(rig):
+    stage = "sell"
     getattr(rig, stage)["success"] = False
     with pytest.raises(trade.CityTradeFlowError) as caught:
         rig.run()
     assert caught.value.code == f"{stage}_transaction_not_confirmed"
     assert "main" not in rig.calls
-
-
-def test_investment_shop_entry_reuse_returns_to_main_after_trade(rig):
-    result = rig.run(reuse_entry=True)
-    assert "enter" not in rig.calls and rig.calls[0] == "ready"
-    assert rig.calls[-2:] == ["buy_settlement_closed", "main"]

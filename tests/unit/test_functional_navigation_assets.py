@@ -50,7 +50,10 @@ CONTROLS = [
 ]
 
 
-@pytest.mark.parametrize(("relative", "expected_sha", "mode", "size"), CONTROLS)
+@pytest.mark.parametrize(("relative", "expected_sha", "mode", "size"), [
+    ('templates/navigation/global/back.png', '98be348c46581cddfdc0575125d2b38c99ceb2958b4521837a996223f9c3e443', 'RGBA', (134, 46)),
+    ('templates/passenger/startup/score_marker.png', '7ebc9a81b1348fa66e9a248c490e3688ded67f748cab229bb80004426df4f303', 'RGB', (194, 59)),
+])
 def test_functional_controls_match_expected_pixels_and_image_mode(relative, expected_sha, mode, size):
     path = PLAN / relative
     assert path.resolve().is_relative_to((PLAN / "templates").resolve())

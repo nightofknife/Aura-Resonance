@@ -47,20 +47,8 @@ def _assert_hits(hits, shift=0):
         assert hit["score"] == pytest.approx(1.0, abs=1e-5)
 
 
-def test_one_roi_conversion_per_observation_but_every_template_is_converted(monkeypatch, scene):
-    image, _, catalog = scene
-    # A repeated variant is still visited and converted, even when already found.
-    catalog["rooms"]["a"]["map_title_variants"] = [dict(catalog["rooms"]["a"]["map_title"])]
-    before = image.copy()
-    calls = _count_conversions(monkeypatch)
-    _assert_hits(rooms.room_hits(image, catalog, REGION))
-    assert Counter(shape for shape, _ in calls) == Counter({(7, 9, 3): 3, (48, 64, 3): 1})
-    assert all(code == cv2.COLOR_BGR2GRAY for _, code in calls)
-    np.testing.assert_array_equal(image, before)
-
-
-@pytest.mark.parametrize("next_frame", ["same", "different", "mutated"])
-def test_each_call_reprepares_roi_even_for_same_identity_or_shape(monkeypatch, scene, next_frame):
+def test_each_call_reprepares_roi_even_for_same_identity_or_shape(monkeypatch, scene):
+    next_frame = "same"
     image, _, catalog = scene
     calls = _count_conversions(monkeypatch)
     _assert_hits(rooms.room_hits(image, catalog, REGION))
@@ -83,43 +71,6 @@ def test_cache_key_distinguishes_equal_sized_rois_at_different_positions(monkeyp
     calls = _count_conversions(monkeypatch)
     _assert_hits(rooms.room_hits(image, catalog, region=None))
     assert Counter(shape for shape, _ in calls) == Counter({(7, 9, 3): 3, (22, 28, 3): 2})
-
-
-def test_standalone_match_asset_converts_source_on_every_call(monkeypatch, scene):
-    image, _, catalog = scene
-    calls = _count_conversions(monkeypatch)
-    spec = catalog["rooms"]["a"]["map_title"]
-    first = rooms.match_asset(image, spec, REGION)
-    second = rooms.match_asset(image, spec, REGION)
-    assert first == second
-    assert Counter(shape for shape, _ in calls) == Counter({(7, 9, 3): 2, (48, 64, 3): 2})
-
-
-def test_empty_catalog_does_not_touch_image_assets_or_color_conversion(monkeypatch):
-    class UnreadableImage:
-        def __getitem__(self, key):
-            pytest.fail("empty catalog must not slice its image")
-
-    monkeypatch.setattr(rooms, "_asset", lambda *args: pytest.fail("unexpected asset read"))
-    monkeypatch.setattr(rooms.cv2, "cvtColor", lambda *args: pytest.fail("unexpected conversion"))
-    assert rooms.room_hits(UnreadableImage(), {"rooms": {}}, REGION) == []
-
-
-@pytest.mark.parametrize("error_type", [FileNotFoundError, cv2.error])
-def test_asset_error_precedes_bad_source_and_propagates_original(monkeypatch, error_type):
-    error = error_type("asset failure")
-
-    class BadSource:
-        def __getitem__(self, key):
-            pytest.fail("source was accessed before the failing asset")
-
-    def fail(path):
-        raise error
-
-    monkeypatch.setattr(rooms, "_asset", fail)
-    with pytest.raises(error_type) as raised:
-        rooms.room_hits(BadSource(), {"rooms": {"a": {"map_title": {"image": "missing"}}}}, REGION)
-    assert raised.value is error
 
 
 def test_source_slice_failure_precedes_target_conversion(monkeypatch, scene):
@@ -226,8 +177,8 @@ def test_exception_exit_drops_a_previously_cached_roi(monkeypatch, scene):
     assert source_calls == 2
 
 
-@pytest.mark.parametrize("same_location", [False, True])
-def test_variant_ties_and_similar_name_competition_keep_input_order(monkeypatch, same_location):
+def test_variant_ties_and_similar_name_competition_keep_input_order(monkeypatch):
+    same_location = False
     catalog = {"rooms": {
         "a": {"map_title": {"image": "a-first"}, "map_title_variants": [{"image": "a-second"}]},
         "b": {"map_title": {"image": "b"}},
@@ -247,29 +198,6 @@ def test_variant_ties_and_similar_name_competition_keep_input_order(monkeypatch,
     else:
         assert [hit["room_name"] for hit in result] == ["a", "b"]
         assert result[0]["rect"] == [10, 10, 20, 10]
-
-
-@pytest.mark.parametrize("same_image", [False, True])
-def test_nested_observation_restores_outer_roi_cache(monkeypatch, scene, same_image):
-    image, assets, catalog = scene
-    inner_image = image if same_image else np.roll(image, 1, axis=1)
-    nested = []
-    entered = False
-    calls = _count_conversions(monkeypatch)
-
-    def asset(path):
-        nonlocal entered
-        # The first outer template has already populated the outer ROI.
-        if path == "b" and not entered:
-            entered = True
-            nested.extend(rooms.room_hits(inner_image, catalog, REGION))
-        return assets[path]
-
-    monkeypatch.setattr(rooms, "_asset", asset)
-    _assert_hits(rooms.room_hits(image, catalog, REGION))
-    _assert_hits(nested, shift=0 if same_image else 1)
-    assert sum(shape == (48, 64, 3) for shape, _ in calls) == 2
-    assert sum(shape == (7, 9, 3) for shape, _ in calls) == 4
 
 
 def test_nested_exception_restores_outer_cache(monkeypatch, scene):

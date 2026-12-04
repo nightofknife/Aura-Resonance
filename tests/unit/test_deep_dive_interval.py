@@ -127,3 +127,97 @@ def test_fixed_party_revives_original_member_only(monkeypatch):
     sample('revive', 3, [row('back', 1, 201), row('buy', 2, 6, price=50)], balance=40)
     assert submitted[-1] == ('rest_revive', 201)
     assert state['interval_work']['purchases'] == {'revive': 1}
+
+
+@pytest.mark.parametrize('case', ['submitted', 'not_started', 'new_panel', 'late_receipt'])
+def test_interval_continue_only_retries_the_same_unsubmitted_control(monkeypatch, case):
+    now = 0.
+    monkeypatch.setattr(run, 'time', SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    policy = default_interval_policy()
+    for operation in policy['order']:
+        policy[operation]['enabled'] = False
+    state = dict(status='running', phase='rest_area', plane_index=1, interval_policy=policy,
+                 reward_ledger={}, planes_completed=1, completed_plane_indices=[1],
+                 map_revision=1, pose_epoch=1)
+    snapshot = dict(kind='rest_main', subject_id=89800001, revision=1, status='ready',
+                    rows=MAIN, party=[1, 2, 3, 4, 5], roster=[1, 2, 3, 4, 5])
+    attempts = []
+
+    async def execute(_app, target):
+        nonlocal now
+        attempts.append(target)
+        if len(attempts) == 1:
+            now += 2
+        return 'not_started' if len(attempts) == 1 or case == 'not_started' else 'submitted'
+
+    monkeypatch.setattr(run, '_execute_native_choice', execute)
+
+    async def play():
+        nonlocal now
+        await run._manage_interval(state, None, None, snapshot)
+        await run._manage_interval(state, None, None, snapshot)
+        assert len(attempts) == 1 and state['phase'] == 'rest_area'
+        now += run.INTERVAL_CONTINUE_RETRY_DELAY - 1
+        await run._manage_interval(state, None, None, snapshot)
+        assert len(attempts) == 1
+        now += 1
+        if case == 'late_receipt':
+            observation = dict(scene='rest_area', valid=True, interval=snapshot, interval_continue_sent=True)
+            await run._advance_state(state, None, None, None, None, observation, {})
+        else:
+            if case == 'new_panel':
+                snapshot['revision'] += 1
+            await run._manage_interval(state, None, None, snapshot)
+            if case == 'new_panel':
+                await run._manage_interval(state, None, None, snapshot)
+        if case in {'submitted', 'not_started'}:
+            assert attempts[1:] == [dict(attempts[0], retry_continue=True)]
+        else:
+            assert len(attempts) == 1
+        reasons = {'new_panel': 'interval_continue_panel_changed', 'not_started': 'interval_continue_no_progress'}
+        if case in reasons:
+            assert state['status'] == 'blocked' and state['reason'] == reasons[case]
+            return
+        assert state['phase'] == 'next_plane_wait'
+        assert 'continue_retry' not in state['interval_work']
+        board = dict(scene='board', valid=True, player_turn=True)
+        hud = dict(plane_index=1, rounds_remaining=5, moves_used=0, moves_total=1, rotations_used=0,
+                   rotations_total=1, collected_count=0, inspiration_total=3)
+        for _ in range(2):
+            await run._advance_state(state, None, None, None, None, board, hud)
+        assert state['phase'] == 'next_plane_wait'
+        next_hud = dict(hud, plane_index=2)
+        for _ in range(2):
+            await run._advance_state(state, None, None, None, None, dict(board, player_turn=False), next_hud)
+        assert state['phase'] == 'next_plane_wait'
+        for _ in range(2):
+            await run._advance_state(state, None, None, None, None, board, next_hud)
+        assert state['phase'] == 'scan_turn' and state['plane_index'] == 2
+
+    asyncio.run(play())
+
+
+def test_rest_shortage_finishes_once_from_a_stable_panel(monkeypatch):
+    state = dict(status='running', phase='next_plane_wait')
+    sent = []
+
+    async def execute(_app, target):
+        sent.append(target)
+        return 'submitted'
+
+    monkeypatch.setattr(run, '_execute_native_choice', execute)
+    target = dict(kind='rest_finish', revision=2, subject_id=89800001, id=89800001, index=1)
+    first = dict(scene='rest_finish', valid=True, native=dict(target, revision=1))
+    observed = dict(first, native=target)
+    final = dict(scene='settlement', valid=True, outcome='failure')
+
+    async def play():
+        for observation in (first, observed):
+            await run._advance_state(state, None, None, None, None, observation, {})
+            assert not sent
+        for observation in (observed, observed, final, final):
+            await run._advance_state(state, None, None, None, None, observation, {})
+        assert sent == [dict(target, command='confirm')]
+        assert state['status'] == 'completed' and state['reason'] == 'insufficient_battle_roles_settled'
+
+    asyncio.run(play())

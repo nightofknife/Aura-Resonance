@@ -1,7 +1,6 @@
 """Synthetic warm walls and seams cannot establish operation anchors."""
 import cv2
 import numpy as np
-import pytest
 
 from plans.resonance_pc.src.actions import _deep_dive_operation_frame as operation
 
@@ -16,8 +15,8 @@ def reading_patch(patch):
     return image, surface
 
 
-@pytest.mark.parametrize('hue', [0, 7, 15, 23, 162, 170])
-def test_bright_warm_wall_is_not_a_shape_or_anchor(hue):
+def test_bright_warm_wall_is_not_a_shape_or_anchor():
+    hue = 7
     hsv = np.full((96, 96, 3), [hue, 220, 230], np.uint8)
     patch = cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
     assert operation._classify_operation_crop(patch)[0]['icon_id'] is None

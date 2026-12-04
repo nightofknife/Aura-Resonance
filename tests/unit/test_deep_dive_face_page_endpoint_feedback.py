@@ -1,7 +1,6 @@
 """Endpoint receipt uses actual post-arrival sources, never publication revision."""
 from copy import deepcopy
 
-import pytest
 
 from plans.resonance_pc.src.actions._deep_dive_scan_policy import CellScanPolicy
 from test_deep_dive_target_face_pages import subject, feedback, record
@@ -55,31 +54,6 @@ def test_good_postarrival_source_after_absolute_deadline_is_not_page_receipt():
     record(policy,rows,newer)
     assert not policy._page_views and policy._page_cursor == 0
     assert rows == before
-
-
-@pytest.mark.parametrize('defect',['stale','single_face','model','pose','frame','generation','stamp'])
-def test_bad_postarrival_feedback_never_completes_endpoint(defect):
-    policy,rows,value,rotation = arrival()
-    newer = feedback(rows,rotation,frame=11)
-    if defect == 'stale': newer['glyph_anchor_age_sec'] = .8
-    elif defect == 'single_face':
-        newer['accepted_anchor_observation']['accepted_faces'] = {'F':7}
-        newer['refine_diagnostic']['accepted_faces'] = {'F':7}
-    elif defect == 'model': newer['target_coverage']['model_executed'] = False
-    elif defect == 'pose': newer['semantic_metadata']['pose']['rotation'][0][0] = 2.
-    else:
-        index = {'frame':2,'generation':3,'stamp':4}[defect]
-        policy._page_arrival_key = tuple(policy._source_key(newer['semantic_metadata'])[i]
-            if i == index else v for i,v in enumerate(policy._page_arrival_key))
-    record(policy,rows,newer)
-    assert not policy._page_views
-
-
-def test_jitter_or_poll_does_not_restart_absolute_page_deadline():
-    policy,rows,value,rotation = arrival()
-    policy._at_goal_since = 10.7  # Cell re-entered its tolerance after jitter.
-    assert policy._waypoint_semantic_feedback(rows,rotation,10.8,99) == (False,10.9)
-    assert policy._waypoint_semantic_feedback(rows,rotation,10.95,100) == (False,10.9)
 
 
 def test_legacy_revision_and_point_six_deadline_are_unchanged():

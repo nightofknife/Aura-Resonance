@@ -17,6 +17,7 @@ import cv2
 
 from packages.aura_core.api import service_info
 from packages.aura_core.scheduler.operation_scope import OperationScope, OperationTimeout, current_operation_scope
+from packages.aura_core.scheduler.run_control import InputNotSent
 
 from .observation_service import Frame, Observation, ObservationService
 from ._target_identity import read_target_identity, target_identity_changed
@@ -83,6 +84,18 @@ def _checkpoint(scope, check=None):
     if check is not None:
         check()
     scope.checkpoint()
+
+
+def _validate_input_epoch(scope, frame):
+    control = scope.run_control
+    if control is None:
+        return
+    if frame is None:
+        control.validate_input(scope.input_epoch)
+        return
+    epoch = control.epoch
+    control.validate_input(epoch, captured_at=frame.timestamp)
+    scope.input_epoch = epoch
 
 
 def _seconds(value, name):
@@ -221,6 +234,7 @@ def send_input(callback, *, scope: OperationScope, point=None, frame: Frame | No
             if target_identity_changed(identity, _identity(app, scope), phase="input"):
                 raise InteractionError("input_target_changed", "input", observation=observation)
             _checkpoint(scope, check_cancelled)
+            _validate_input_epoch(scope, frame)
             if session is not None:
                 session.sequence += 1
                 sequence = session.sequence
@@ -245,6 +259,13 @@ def send_input(callback, *, scope: OperationScope, point=None, frame: Frame | No
             return receipt
         except (asyncio.CancelledError, OperationTimeout) as exc:
             raise _attach(_stop_cancelled(scope, exc), observation, (receipt,) if receipt.attempted else (), "input")
+        except InputNotSent:
+            if receipt_index is not None:
+                session.receipts.pop(receipt_index)
+                session.sequence -= 1
+                if frame is not None:
+                    session.consumed_frames.discard(frame.id)
+            raise
         except InteractionError:
             raise
         except Exception as exc:
@@ -555,6 +576,7 @@ def run_transition(probe, click, *, scope: OperationScope, policy: TransitionPol
         with scope.activate():
             attempt = 0
             while _transition_may_continue(scope, state, attempt):
+                scope.wait_if_paused()
                 _checkpoint(scope, check_cancelled)
                 _target_epoch(scope, state)
                 observed = probe(not state.source_locked)
@@ -571,13 +593,16 @@ def run_transition(probe, click, *, scope: OperationScope, policy: TransitionPol
                     raise _transition_failure(exhausted, "observation_unknown_limit", state, "observe")
                 if decision != "source":
                     raise _transition_failure(source_unconfirmed, "source_unconfirmed", state, "source")
+                _target_epoch(scope, state, observed)
+                try:
+                    send_input(lambda: click(observed, attempt + 1), scope=scope,
+                               point=_source_point(observed), sequence=attempt + 1,
+                               frame=observed.frame if isinstance(observed.frame, Frame) else None,
+                               check_cancelled=check_cancelled, session=state.inputs)
+                except InputNotSent:
+                    continue
                 attempt += 1
                 state.submitted = True
-                _target_epoch(scope, state, observed)
-                send_input(lambda: click(observed, attempt), scope=scope,
-                           point=_source_point(observed), sequence=attempt,
-                           frame=observed.frame if isinstance(observed.frame, Frame) else None,
-                           check_cancelled=check_cancelled, session=state.inputs)
                 _delay(scope, policy.settle_seconds, sleep, check_cancelled)
                 _target_epoch(scope, state)
                 observed = probe(False)
@@ -603,6 +628,7 @@ async def run_transition_async(probe, click, *, scope: OperationScope, policy: T
         with scope.activate():
             attempt = 0
             while _transition_may_continue(scope, state, attempt):
+                await scope.wait_if_paused_async()
                 _checkpoint(scope, check_cancelled)
                 _target_epoch(scope, state)
                 observed = await _call_async(scope, probe, not state.source_locked)
@@ -619,13 +645,16 @@ async def run_transition_async(probe, click, *, scope: OperationScope, policy: T
                     raise _transition_failure(exhausted, "observation_unknown_limit", state, "observe")
                 if decision != "source":
                     raise _transition_failure(source_unconfirmed, "source_unconfirmed", state, "source")
+                _target_epoch(scope, state, observed)
+                try:
+                    await scope.run_async(send_input, lambda: click(observed, attempt + 1), scope=scope,
+                                          point=_source_point(observed), sequence=attempt + 1,
+                                          frame=observed.frame if isinstance(observed.frame, Frame) else None,
+                                          check_cancelled=check_cancelled, session=state.inputs)
+                except InputNotSent:
+                    continue
                 attempt += 1
                 state.submitted = True
-                _target_epoch(scope, state, observed)
-                await scope.run_async(send_input, lambda: click(observed, attempt), scope=scope,
-                                      point=_source_point(observed), sequence=attempt,
-                                      frame=observed.frame if isinstance(observed.frame, Frame) else None,
-                                      check_cancelled=check_cancelled, session=state.inputs)
                 await _delay_async(scope, policy.settle_seconds, sleep, check_cancelled)
                 _target_epoch(scope, state)
                 observed = await _call_async(scope, probe, False)
@@ -694,6 +723,7 @@ class InteractionService:
                     frame.target_identity, identity, phase="input"):
                 raise InteractionError("input_target_changed", "input", observation=source)
             _checkpoint(scope)
+            _validate_input_epoch(scope, frame)
             self.app.move_to(point[0], point[1], duration=duration)
             _checkpoint(scope)
             return self.send_input(lambda: self.app.click(x=point[0], y=point[1], button=button),
@@ -723,17 +753,25 @@ class InteractionService:
 
         try:
             with scope.activate():
-                found = self.observation.wait(observing, lambda value: value.state == "present", scope=scope,
-                    stable_scans=stable_scans, center_tolerance=center_tolerance, interval=interval, max_probes=max_probes)
-                source = state.observation = found.observation
-                if not found.matched:
-                    return ClickResult(False, source, code=found.reason or "source_unconfirmed")
-                current = frame() if callable(frame) else frame
-                if not isinstance(current, Frame):
-                    raise InteractionError("input_frame_required", "input", observation=source)
-                phase = state.phase = "input"
-                receipt = self.click(source, frame=current, scope=scope, session=state.inputs,
-                                     button=button, move_duration=move_duration)
+                while True:
+                    scope.wait_if_paused()
+                    found = self.observation.wait(observing, lambda value: value.state == "present", scope=scope,
+                        stable_scans=stable_scans, center_tolerance=center_tolerance, interval=interval, max_probes=max_probes)
+                    source = state.observation = found.observation
+                    if not found.matched:
+                        return ClickResult(False, source, code=found.reason or "source_unconfirmed")
+                    current = frame() if callable(frame) else frame
+                    if not isinstance(current, Frame):
+                        raise InteractionError("input_frame_required", "input", observation=source)
+                    phase = state.phase = "input"
+                    try:
+                        receipt = self.click(source, frame=current, scope=scope, session=state.inputs,
+                                             button=button, move_duration=move_duration)
+                    except InputNotSent:
+                        if not callable(frame):
+                            return ClickResult(False, source, code="input_invalidated_by_pause", phase="input")
+                        continue
+                    break
                 receipts = (receipt,)
                 phase = state.phase = "after_input"
                 _delay(scope, after)

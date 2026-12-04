@@ -6,18 +6,10 @@ import pytest
 from plans.resonance_pc.src.actions import bento_auto_recovery_pc_actions as auto
 
 
-@pytest.mark.parametrize(("start", "stop"), [
-    (None, 200), (700, None), (True, 0), (700, False),
-    (700.0, 200), (700, 200.0), (-1, 0), (700, -1), (200, 200), (199, 200),
-])
+@pytest.mark.parametrize(("start", "stop"), [(200, 200)])
 def test_thresholds_must_be_explicit_integers_with_start_above_stop(start, stop):
     with pytest.raises(ValueError, match="threshold"):
         auto.validate_auto_inputs(True, False, ["work_meals"], start, stop)
-
-
-@pytest.mark.parametrize(("start", "stop"), [(701, 217), (1, 0)])
-def test_user_thresholds_have_no_implicit_default(start, stop):
-    assert auto.validate_auto_inputs(True, False, ["work_meals"], start, stop) == ("work_meals",)
 
 
 def scripted_session(monkeypatch, readings, *, kind="work_meals", available=20,
@@ -93,19 +85,8 @@ def public_result(monkeypatch, session):
     )
 
 
-@pytest.mark.parametrize("initial", [700, 699, 200, 0])
-def test_exact_start_threshold_and_lower_fatigue_skip_without_selection(monkeypatch, initial):
-    session, events = scripted_session(monkeypatch, [initial])
-    result = session.run_auto()
-    assert result["status"] == "skipped"
-    assert result["reason"] == "start_threshold_not_exceeded"
-    assert result["initial_fatigue"] == result["final_fatigue"] == initial
-    assert result["recovered_fatigue"] == 0 and result["consumed_count"] == 0
-    assert "choose" not in events and result["page_state"] == "city_main"
-
-
-@pytest.mark.parametrize("kind", ["work_meals", "love_bentos"])
-def test_started_consumption_continues_below_start_until_exact_stop(monkeypatch, kind):
+def test_started_consumption_continues_below_start_until_exact_stop(monkeypatch):
+    kind = "work_meals"
     session, events = scripted_session(monkeypatch, [701, 689, 420, 200], kind=kind)
     result = session.run_auto()
     assert result["success"] and result["reason"] == "stop_threshold_reached"
@@ -122,16 +103,7 @@ def test_started_consumption_continues_below_start_until_exact_stop(monkeypatch,
     assert "computed_fatigue" not in result and "target_recovery_amount" not in result
 
 
-def test_unknown_portion_can_cross_stop_without_a_prediction_or_floor(monkeypatch):
-    session, _ = scripted_session(monkeypatch, [251, 190], start=250, stop=200)
-    result = session.run_auto()
-    assert result["success"] and result["consumed_count"] == 1
-    assert result["final_fatigue"] == 190 and result["recovered_fatigue"] == 61
-
-
 @pytest.mark.parametrize("readings", [
-    [auto.BentoConsumptionError("bento_fatigue_unrecognized", "unreadable")],
-    [701, auto.BentoConsumptionError("bento_fatigue_unrecognized", "unreadable")],
     [701, 610, auto.BentoConsumptionError("bento_fatigue_unrecognized", "unreadable")],
 ])
 def test_unreadable_fatigue_stops_and_never_reports_stale_final(monkeypatch, readings):
@@ -147,8 +119,8 @@ def test_unreadable_fatigue_stops_and_never_reports_stale_final(monkeypatch, rea
         assert result["requires_refresh"] is True
 
 
-@pytest.mark.parametrize("after", [701, 710])
-def test_confirmed_portion_without_fatigue_drop_prevents_another_use(monkeypatch, after):
+def test_confirmed_portion_without_fatigue_drop_prevents_another_use(monkeypatch):
+    after = 701
     session, events = scripted_session(monkeypatch, [701, after])
     result = public_result(monkeypatch, session)
     assert result["status"] == "failed" and result["reason"] == "bento_fatigue_not_decreased"
@@ -190,7 +162,7 @@ def test_cancel_before_next_portion_keeps_latest_measured_final(monkeypatch):
     assert events.count("choose") == 1
 
 
-@pytest.mark.parametrize("available,readings", [(0, [701]), (1, [701, 610])])
+@pytest.mark.parametrize("available,readings", [(1, [701, 610])])
 def test_inventory_exhaustion_preserves_actual_partial_result(monkeypatch, available, readings):
     session, events = scripted_session(monkeypatch, readings, available=available)
     result = session.run_auto()

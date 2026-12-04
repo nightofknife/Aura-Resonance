@@ -20,7 +20,7 @@ from ....aura_base.src.services.observation_service import CaptureError, Frame, 
 from ._cancellable_wait import sleep_before_deadline
 from ._recovery_assets import load_plan_image, read_layout_json
 from ._bento_observation import ConsecutiveFrameStability
-from ._bento_consumption_policy import validate_meals, resolve_meal
+from ._bento_consumption_policy import find_meal, resolve_meal, validate_meals
 from ._bento_consumption_store import load_cached_inventory, record_portion
 from ._bento_target_locator import find_target_on_frame
 from .love_bento_pc_actions import LoveBentoScanner, load_love_bento_catalog
@@ -486,15 +486,20 @@ class BentoConsumptionSession:
             return self.result("skipped", "empty_request")
         self.stage = "load_cached_inventory"
         kinds = list(dict.fromkeys(meal["kind"] for meal in meals))
-        self.inventory = load_cached_inventory(self.store, kinds, self.catalog)
+        self.inventory, candidates = load_cached_inventory(self.store, kinds, self.catalog)
         # Resolve the whole request before the first use; never silently replace
         # a missing target with another food or a different work-meal slot.
-        for request in meals:
-            resolve_meal(request, self.inventory, self.catalog)
+        selected = [find_meal(request, candidates) for request in meals]
         self.enter()
-        for request in meals:
+        updated_kinds = set()
+        for meal in selected:
             self.guard()
-            self.consume(resolve_meal(request, self.inventory, self.catalog))
+            kind = meal["kind"]
+            # Recording consumption refreshes this kind from the persistent store.
+            if kind in updated_kinds:
+                meal = resolve_meal(meal, self.inventory, self.catalog)
+            self.consume(meal)
+            updated_kinds.add(kind)
         self.return_main()
         return self.result("completed", "requested_meals_completed")
 

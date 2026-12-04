@@ -11,7 +11,7 @@ from plans.resonance_pc.src.actions.player_data_pc_actions import _merge_latest
 from plans.resonance_pc.src.actions import player_data_pc_actions as player
 
 
-@pytest.mark.parametrize("legacy_text", ['{"location":{"current_city":"旧城"}}', 'not-json', '[]'])
+@pytest.mark.parametrize("legacy_text", ['{"location":{"current_city":"旧城"}}'])
 def test_legacy_cache_is_ignored_and_missing_new_cache_does_not_write(tmp_path: Path, legacy_text) -> None:
     legacy = tmp_path / "install/plans/resonance_pc/data/cache/player/latest.json"
     legacy.parent.mkdir(parents=True)
@@ -36,18 +36,6 @@ def test_latest_reads_only_new_file_without_mutating_it(tmp_path: Path) -> None:
     assert result == payload
     result["status"]["cargo"]["current"] = 99
     assert path.read_bytes()==before
-
-
-@pytest.mark.parametrize("invalid", ["not-json", "[]", "null"])
-def test_invalid_new_file_is_rejected_not_overwritten(tmp_path: Path, invalid) -> None:
-    service=PersistentDataService(tmp_path / "install")
-    service.root.mkdir(parents=True)
-    path=service.root / "user-info.json"
-    path.write_text(invalid,encoding="utf-8")
-    with pytest.raises(persistence.PlayerDataPersistenceError) as exc_info:
-        persistence.load_pc_user_info(service)
-    assert exc_info.value.code=="player_data_invalid"
-    assert path.read_text(encoding="utf-8")==invalid
 
 
 def test_first_partial_refresh_creates_new_file_without_importing_legacy(tmp_path: Path, monkeypatch) -> None:

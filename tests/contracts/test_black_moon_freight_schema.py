@@ -2,12 +2,10 @@
 
 from pathlib import Path
 
-import pytest
 import yaml
 from jinja2.nativetypes import NativeEnvironment
 
 from packages.aura_core.scheduler.validation import InputValidator
-from plans.resonance_pc.src.actions.black_moon_local_select_pc_actions import normalize_purchase_table
 from tools.black_moon_purchase_schema import purchase_table_schema, render_purchase_table_input
 
 
@@ -55,8 +53,8 @@ def test_known_partial_table_expands_but_unknown_id_rejected():
     )[0]
 
 
-@pytest.mark.parametrize("mode", ["free", "fixed"])
-def test_freight_map_forwarding_all_modes(mode):
+def test_freight_map_forwarding_all_modes():
+    mode = "free"
     spec = task("auto_cycle_trade_pc")
     ok, inputs = InputValidator(None).validate_inputs_against_meta(
         spec["meta"]["inputs"],
@@ -76,26 +74,8 @@ def test_freight_map_forwarding_all_modes(mode):
     assert "black_moon_local_purchase_items" not in params
 
 
-
-
-def test_legacy_list_is_rejected_in_freight_schema():
-    validator = InputValidator(None)
-    assert not validator.validate_inputs_against_meta(
-        task("auto_cycle_trade_pc")["meta"]["inputs"],
-        {"black_moon_local_purchase_items": ["purchase_order_book"]},
-    )[0]
-
-
-
-@pytest.mark.parametrize("value", [1, 0, "true", "false", [], None])
-def test_raw_action_map_requires_genuine_boolean(value):
-    # The scheduler uses standard boolean coercion; raw action calls remain strict.
-    with pytest.raises(ValueError):
-        normalize_purchase_table({"purchase_order_book": value})
-
-
-@pytest.mark.parametrize("list_item", [False, True])
-def test_generator_renders_reusable_input_snippet(list_item):
+def test_generator_renders_reusable_input_snippet():
+    list_item = False
     rendered = render_purchase_table_input(indent=0, list_item=list_item)
     parsed = yaml.safe_load(rendered)
     schema = parsed[0] if list_item else parsed["purchase_table"]

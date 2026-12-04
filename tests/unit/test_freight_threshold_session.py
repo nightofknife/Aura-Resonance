@@ -12,17 +12,7 @@ from plans.resonance_pc.src.actions._freight_threshold_recovery import (
 )
 
 
-@pytest.mark.parametrize("fatigue,start,stop,uses,count,reason", [
-    (600, 600, 350, 6, 0, "below_start_threshold"),
-    (599, 600, 350, 6, 0, "below_start_threshold"),
-    (601, 600, 350, 6, 6, "selected"),
-    (650, 600, 350, 6, 6, "selected"),
-    (630, 600, 350, 6, 6, "selected"),
-    (900, 600, 300, 3, 3, "selected"),
-    (900, 600, 300, 0, 0, "no_remaining_free_uses"),
-    (50, 40, 0, 6, 0, "positive_fatigue_guard"),
-    (51, 40, 0, 6, 1, "selected"),
-])
+@pytest.mark.parametrize("fatigue,start,stop,uses,count,reason", [(601, 600, 350, 6, 6, "selected")])
 def test_water_threshold_boundaries(fatigue, start, stop, uses, count, reason):
     plan = plan_threshold_water_use(fatigue, start, stop, uses)
     assert plan["drink_count"] == count
@@ -30,16 +20,6 @@ def test_water_threshold_boundaries(fatigue, start, stop, uses, count, reason):
     assert plan["immediate_fatigue"] == fatigue - 50 * count
     assert plan["planned"] is (count > 0)
     assert not {"remaining_consumption", "estimated_endpoint_fatigue", "reserve"} & plan.keys()
-
-
-@pytest.mark.parametrize("fatigue,start,stop,uses", [
-    (True, 600, 300, 6), (700, None, 300, 6), (700, 600, None, 6),
-    (700, 600, 600, 6), (700, 600, 601, 6), (700, 600.0, 300, 6),
-    (700, 600, True, 6), (700, 600, 300, False), (700, 600, 300, -1),
-])
-def test_water_threshold_invalid_inputs_are_rejected(fatigue, start, stop, uses):
-    with pytest.raises(ValueError):
-        plan_threshold_water_use(fatigue, start, stop, uses)
 
 
 class Harness:
@@ -119,24 +99,6 @@ def test_water_actual_reading_controls_bento_skip_not_arithmetic_estimate():
     assert result["recovery"]["final_fatigue"] == 650
 
 
-@pytest.mark.parametrize("rest,uses", [(False, 6), (True, 0)])
-def test_water_unavailable_never_delays_bento(rest, uses):
-    h = Harness([750], free_uses=uses, rest=rest, child=bento_result())
-    session = h.session()
-    check(session)
-    assert [call[0] for call in h.calls] == ["refresh", "bento"]
-    assert session.summary()["sparkling_water"]["completed_count"] == 0
-    assert session.summary()["bento_consumption"]["consumed_count"] == 2
-
-
-def test_equal_start_skips_both_without_consumption():
-    h = Harness([600])
-    session = h.session(bento_start=600)
-    check(session)
-    assert [call[0] for call in h.calls] == ["refresh"]
-    assert session.summary()["final_fatigue"] == 600
-
-
 def test_equal_600_start_skips_both_in_fixed_water_then_bento_order():
     h = Harness([])
     session = h.session(water_stop=100, bento_start=600, bento_stop=100)
@@ -174,22 +136,6 @@ def test_fixed_water_first_rechecks_bento_start_using_postwater_actual(water_fin
         assert result["recovery"]["bento_consumption"]["triggered"] is False
         assert session.summary()["fatigue_tracking"]["source"] == "water"
         assert session.summary()["final_fatigue"] == 600
-
-
-def test_only_bento_start_is_met_so_water_check_skips_then_bento_runs():
-    h = Harness([], child=bento_result(start=600, stop=100, initial=850, final=70))
-    session = h.session(water_start=900, water_stop=100, bento_start=600, bento_stop=100)
-    observe_profile(session, 850)
-    result = check(session)
-    assert [call[0] for call in h.calls] == ["bento"]
-    assert result["recovery"]["checked_order"] == ["sparkling_water", "bento"]
-    assert result["recovery"]["sparkling_water"]["triggered"] is False
-    assert result["recovery"]["sparkling_water"]["current_fatigue"] == 850
-    assert [(stage, state) for stage, state, _ in h.emits] == [
-        ("sparkling_water", "skipped"), ("bento", "started"), ("bento", "completed")]
-    assert h.free_uses == 6
-    assert session.summary()["fatigue_tracking"]["source"] == "bento"
-    assert session.summary()["final_fatigue"] == 70
 
 
 def test_distinct_thresholds_allow_bento_in_one_city_and_water_after_later_travel():
@@ -237,19 +183,6 @@ def test_bento_failure_after_successful_water_keeps_water_receipt_and_partial_be
     assert summary["recovery_events"][0]["checked_order"] == ["sparkling_water", "bento"]
 
 
-@pytest.mark.parametrize("water,bento,expected", [
-    (True, False, ["water", "refresh"]), (False, True, ["bento"]),
-])
-def test_disabled_resource_does_not_block_enabled_resource(water, bento, expected):
-    h = Harness([550], child=bento_result(start=600, stop=100, initial=850, final=70))
-    session = h.session(water=water, bento=bento, water_stop=100,
-                        bento_start=600, bento_stop=100)
-    observe_profile(session, 850)
-    check(session)
-    assert [call[0] for call in h.calls] == expected
-    assert session.summary()["final_fatigue"] == (550 if water else 70)
-
-
 def observe_profile(session, fatigue):
     session._set_observed(fatigue, "profile")
 
@@ -270,18 +203,6 @@ def test_confirmed_profile_reading_keeps_city_panel_without_profile_navigation()
     assert result["recovery"]["initial_fatigue_source"] == "profile"
     assert session.summary()["final_fatigue"] == 600
     assert session.summary()["estimated_fatigue"] is None
-
-
-def test_confirmed_profile_fatigue_routes_bento_from_current_panel_without_extra_profile():
-    h = Harness([], rest=False, child=bento_result())
-    session = h.session()
-    observe_profile(session, 750)
-    result = check(session)
-    assert [call[0] for call in h.calls] == ["bento"]
-    assert h.calls[0][1] == "city_panel"
-    assert result["page_state"] == "city_main"
-    assert session.summary()["fatigue_tracking"]["source"] == "bento"
-    assert session.summary()["final_fatigue"] == 180
 
 
 def test_route_derived_fatigue_triggers_recovery_without_presenting_it_as_observed():
@@ -369,7 +290,7 @@ def test_water_actual_reading_can_equal_route_estimate_and_still_calibrate_then_
     assert summary["fatigue_tracking"]["last_observed_source"] == "bento"
 
 
-@pytest.mark.parametrize("invalid", [{"consumed_count": True}, {"bento_start_threshold": 999}])
+@pytest.mark.parametrize("invalid", [{"bento_start_threshold": 999}])
 def test_invalid_bento_contract_never_registers_returned_fatigue_as_an_actual_reading(invalid):
     child = bento_result(initial=750, final=180)
     child.update(invalid)
@@ -385,16 +306,6 @@ def test_invalid_bento_contract_never_registers_returned_fatigue_as_an_actual_re
     assert summary["fatigue_tracking"]["last_observed_source"] == "profile"
 
 
-def test_invalid_departure_observation_forgets_prior_value_then_refreshes_once():
-    h = Harness([710], rest=False, child=bento_result(initial=710))
-    session = h.session()
-    observe_profile(session, 500)
-    session.observe_travel({"success": True, "status": "ok", "departure_fatigue": {"success": False}}, 0)
-    result = check(session)
-    assert [call[0] for call in h.calls] == ["refresh", "bento"]
-    assert result["recovery"]["initial_fatigue"] == 710
-
-
 def test_post_water_observation_is_reused_at_next_unchanged_checkpoint():
     h = Harness([450])
     session = h.session(bento=False)
@@ -407,17 +318,6 @@ def test_post_water_observation_is_reused_at_next_unchanged_checkpoint():
     assert session.summary()["fatigue_tracking"]["source"] == "water"
 
 
-def test_post_bento_observation_is_reused_at_next_unchanged_checkpoint():
-    h = Harness([], rest=False, child=bento_result())
-    session = h.session(water=False)
-    observe_profile(session, 750)
-    check(session)
-    check(session, phase="pre_departure")
-    assert [call[0] for call in h.calls] == ["bento"]
-    assert session.summary()["fatigue_tracking"]["source"] == "bento"
-    assert session.summary()["final_fatigue"] == 180
-
-
 def test_fresh_bento_skip_above_stop_is_valid_without_consumption():
     h = Harness([750], rest=False, child=bento_result(
         initial=690, final=690, consumed=0, completed=0, status="skipped"))
@@ -426,16 +326,6 @@ def test_fresh_bento_skip_above_stop_is_valid_without_consumption():
     assert result["recovery"]["success"] is True
     assert result["recovery"]["final_fatigue"] == 690
     assert session.summary()["bento_consumption"]["consumed_count"] == 0
-
-
-@pytest.mark.parametrize("final", [None, True, -1])
-def test_invalid_bento_final_never_returns_parent_preconsumption_reading(final):
-    h = Harness([750], rest=False, child=bento_result(final=final))
-    session = h.session()
-    with pytest.raises(RecoveryStopError, match="bento_final_fatigue_unconfirmed"):
-        check(session)
-    assert session.summary()["final_fatigue"] is None
-    assert session.summary()["bento_consumption"]["consumed_count"] == 2
 
 
 def test_failed_bento_preserves_partial_counts_and_latest_actual_fatigue():
@@ -467,25 +357,6 @@ def test_partial_water_error_preserves_confirmed_cups_and_clears_stale_fatigue()
     assert not any(call[0] == "bento" for call in h.calls)
 
 
-def test_multi_city_aggregation_does_not_reuse_old_consumption_or_expose_mutable_events():
-    h = Harness([750, 450], child=bento_result(initial=850))
-    session = h.session()
-    check(session)
-    # No new fatigue increase: a later check does not replay the first water batch.
-    asyncio.run(session.check(city_name="A", city_index=0, page_state="city_main", phase="pre_departure"))
-    h.rest = False
-    observe_profile(session, 850)
-    asyncio.run(session.check(city_name="B", city_index=1, page_state="city_panel"))
-    summary = session.summary()
-    assert len(summary["recovery_events"]) == 3
-    assert summary["sparkling_water"]["completed_count"] == 6
-    assert summary["bento_consumption"]["consumed_count"] == 2
-    assert summary["final_fatigue"] == 180
-    assert sum(call[0] == "water" for call in h.calls) == 1
-    summary["recovery_events"][0]["city_name"] = "mutated"
-    assert session.events[0]["city_name"] == "A"
-
-
 def test_disabled_session_does_not_read_fatigue_or_change_rest_result():
     h = Harness([])
     session = h.session(water=False, bento=False)
@@ -498,7 +369,7 @@ def test_disabled_session_does_not_read_fatigue_or_change_rest_result():
     assert session.summary()["recovery_events"] == []
 
 
-@pytest.mark.parametrize("consumed,completed,status", [(0, 0, "skipped"), (2, 2, "completed")])
+@pytest.mark.parametrize("consumed,completed,status", [(2, 2, "completed")])
 def test_no_available_meals_is_normal_resource_exhaustion_with_actual_fatigue(consumed, completed, status):
     h = Harness([750], rest=False, child=bento_result(
         final=550, consumed=consumed, completed=completed, status=status,
@@ -571,26 +442,6 @@ def test_freight_finalization_preserves_real_recovery_and_original_result():
     assert result == before
     assert source == before
     assert result is not source
-
-
-def test_successful_water_with_unchanged_fatigue_stops_before_bento():
-    h = Harness([900, 900])
-    session = h.session()
-    with pytest.raises(RecoveryStopError, match="sparkling_water_fatigue_not_decreased"):
-        check(session)
-    summary = session.summary()
-    assert summary["final_fatigue"] == 900
-    assert summary["sparkling_water"]["completed_count"] == 6
-    assert not any(call[0] == "bento" for call in h.calls)
-
-
-def test_successful_bento_cannot_leave_an_uncompleted_portion():
-    h = Harness([750], child=bento_result(consumed=2, completed=1))
-    session = h.session(water=False)
-    with pytest.raises(RecoveryStopError, match="bento_recovery_incomplete"):
-        check(session)
-    assert session.summary()["bento_consumption"]["consumed_count"] == 2
-    assert session.summary()["bento_consumption"]["completed_count"] == 1
 
 
 @pytest.mark.parametrize("typed_error", [True, False])

@@ -23,6 +23,10 @@ def _arrival(travel):
             and travel.get("arrival_status", "arrived") == "arrived")
 
 
+def _trade_fatigue(operation):
+    return int((operation.get("negotiation") or {}).get("actual_fatigue_used") or 0)
+
+
 class SegmentLedger:
     def __init__(self, request, plan):
         self.request = deepcopy(request)
@@ -51,6 +55,11 @@ class SegmentLedger:
         return max(0, self.request["fatigue_budget"] - self.travel_fatigue
                    - self.reposition_fatigue - self.negotiation_fatigue)
 
+    def has_fatigue_after_arrival(self, leg, city_trade):
+        # The pending passenger run commits one freight leg at a time. The
+        # arrival and its purchase are confirmed but still outside the ledger.
+        return self.remaining_fatigue > leg["travel_fatigue"] + _trade_fatigue(city_trade.get("buy") or {})
+
     def record_reposition(self, plan, execution):
         # Navigation to a fixed start consumes fatigue but never advances its route cursor.
         self.reposition_fatigue = sum(
@@ -60,7 +69,7 @@ class SegmentLedger:
 
     def _record_trade(self, side, operation):
         negotiation = operation.get("negotiation") or {}
-        self.negotiation_fatigue += int(negotiation.get("actual_fatigue_used") or 0)
+        self.negotiation_fatigue += _trade_fatigue(operation)
         self.negotiations[side] += int(bool(negotiation.get("requested_to_cap")))
 
     def _record_sale(self, trade, delivered):

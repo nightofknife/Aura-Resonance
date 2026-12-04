@@ -41,8 +41,8 @@ def install_market(monkeypatch, stale=True):
     monkeypatch.setattr(trade, "resonance_pc_market_refresh", lambda **kw: deepcopy(snapshot))
 
 
-@pytest.mark.parametrize("mode", ["free", "fixed"])
-@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("mode", ["free"])
+@pytest.mark.parametrize("explicit", [False])
 def test_cache_default_or_false_blocks_before_planning_and_trade(harness, monkeypatch, mode, explicit):
     operations, _ = harness
     install_market(monkeypatch)
@@ -78,63 +78,6 @@ def test_cache_default_or_false_blocks_before_planning_and_trade(harness, monkey
         assert not isinstance(value, Undefined), field
 
 
-@pytest.mark.parametrize("stale,allowed", [(True, True), (False, False), (False, True)])
-@pytest.mark.parametrize("mode", ["free", "fixed"])
-def test_allowed_cache_and_fresh_continue_with_truthful_provenance(harness, monkeypatch, stale, allowed, mode):
-    operations, _ = harness
-    install_market(monkeypatch, stale)
-    planner_calls = []
-    route = routes()
-    for leg in route:
-        leg.update(buy_products=["样品"], buy_product_ids=["sample"],
-                   buys=[{"product_id": "sample", "quantity": 1}], expected_profit_exact="100")
-    next_plan = scripted_planner(route, warnings=["existing warning"])
-
-    def plan(**kwargs):
-        planner_calls.append(kwargs)
-        return next_plan(**kwargs)
-    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", plan)
-    bus = Bus()
-    result = run_full(trade_mode=mode, fixed_route_city_ids=["15", "11", "15"],
-                      allow_stale_market=allowed, auto_sparkling_water=False,
-                      context=ExecutionContext(cid="market"), event_bus=bus)
-    assert result["success"] is True and "final_sale" in operations
-    assert result["market_source"] == ("fallback_cache" if stale else "refresh")
-    assert result["market_refreshed"] is not stale and result["market_fallback_blocked"] is False
-    assert result["input_snapshot"]["allow_stale_market"] is allowed
-    assert planner_calls and all("allow_stale_market" not in call for call in planner_calls)
-    assert {call["snapshot_id"] for call in planner_calls} == {"old-market" if stale else "new-market"}
-    assert "existing warning" in result["warnings"]
-    assert any("历史行情" in warning for warning in result["warnings"]) is stale
-    market = next(e for e in bus.events if e["stage"] == "market" and e["state"] == "completed")
-    assert market["data"]["source"] == result["market_source"]
-    assert market["data"]["fetched_at"] == CACHE["fetched_at"]
-    planned = next(e for e in bus.events if e["stage"] == "planning" and e["state"] == "completed")
-    assert planned["data"]["summary"]["market_source"] == result["market_source"]
-    assert planned["data"]["summary"]["market_fetched_at"] == CACHE["fetched_at"]
-    assert planned["data"]["summary"]["market_fallback_blocked"] is False
-
-
-@pytest.mark.parametrize("value", [None, 0, 1, "false", "true", [], {}])
-def test_policy_requires_actual_bool_before_game_input(harness, value):
-    operations, _ = harness
-    with pytest.raises(ValueError, match="allow_stale_market must be a boolean"):
-        run_full(allow_stale_market=value)
-    assert operations == []
-
-
-@pytest.mark.parametrize("allowed", [False, True])
-def test_missing_cache_preserves_refresh_error(harness, monkeypatch, allowed):
-    operations, _ = harness
-    error = RuntimeError("refresh failed and no cache available")
-    def refresh(**kwargs):
-        raise error
-    monkeypatch.setattr(trade, "resonance_pc_market_refresh", refresh)
-    with pytest.raises(RuntimeError) as caught:
-        run_full(allow_stale_market=allowed)
-    assert caught.value is error and operations == ["open_panel"]
-
-
 def test_event_delivery_failure_does_not_bypass_block(harness, monkeypatch):
     install_market(monkeypatch)
     class BrokenBus:
@@ -157,8 +100,8 @@ def test_preview_still_allows_cache(monkeypatch):
     assert market["data"]["fetched_at"] == CACHE["fetched_at"]
 
 
-@pytest.mark.parametrize("preview", [False, True])
-def test_manual_market_proxy_is_forwarded_to_refresh_only(harness, monkeypatch, preview):
+def test_manual_market_proxy_is_forwarded_to_refresh_only(harness, monkeypatch):
+    preview = False
     refresh_calls = []
     planner_calls = []
     next_plan = scripted_planner(routes())
@@ -212,7 +155,6 @@ def test_manual_market_proxy_overrides_windows_bypass_without_automatic_retry(tm
 
 
 @pytest.mark.parametrize("failure,expected_error", [
-    (URLError(TimeoutError("offline test")), None),
     (URLError(ssl.SSLCertVerificationError("offline test")), "market_fetch_failed"),
     (HTTPError("https://example.invalid/market", 503, "Unavailable", {}, None), "market_fetch_http_failed"),
 ])

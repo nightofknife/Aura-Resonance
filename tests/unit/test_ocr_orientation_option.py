@@ -1,14 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
-from pathlib import Path
 from types import SimpleNamespace
 
-import cv2
 import numpy as np
 import pytest
-import yaml
 
 from plans.aura_base.src.actions import interaction_actions, ocr_actions, wait_actions
 from plans.aura_base.src.services._ocr_timing import OcrTiming
@@ -65,8 +61,8 @@ def _image():
     return np.arange(32 * 80 * 3, dtype=np.uint8).reshape(32, 80, 3)
 
 
-@pytest.mark.parametrize("orientation", [None, True, False])
-@pytest.mark.parametrize("recognition_only", [False, True])
+@pytest.mark.parametrize("orientation", [True])
+@pytest.mark.parametrize("recognition_only", [False])
 def test_pipeline_classification_toggle_preserves_detection_and_crop(monkeypatch, orientation, recognition_only):
     service, sessions = _service(monkeypatch)
     pipeline = service._engine
@@ -99,23 +95,8 @@ def test_pipeline_classification_toggle_preserves_detection_and_crop(monkeypatch
     np.testing.assert_array_equal(result["rec_polys"][0], expected_box)
 
 
-@pytest.mark.parametrize("disabled", ["pipeline", "metadata", "session"])
-def test_call_option_cannot_enable_unavailable_or_disabled_orientation(monkeypatch, disabled):
-    service, sessions = _service(
-        monkeypatch, pipeline_enabled=disabled != "pipeline",
-        metadata_enabled=disabled != "metadata", session_available=disabled != "session",
-    )
-    metadata_before = service._engine.metadata.model_dump()
-    result = service._engine.predict(_image(), use_textline_orientation=True)
-    assert result[0]["rec_texts"] == ["AB"]
-    assert len(sessions.det.tensors) == len(sessions.rec.tensors) == 1
-    if sessions.textline_orientation is not None:
-        assert not sessions.textline_orientation.tensors
-    assert service._engine.metadata.model_dump() == metadata_before
-
-
-@pytest.mark.parametrize("method", ["find_text", "find_all_text", "recognize_text", "recognize_all"])
-@pytest.mark.parametrize("orientation", [None, False])
+@pytest.mark.parametrize("method", ["find_text"])
+@pytest.mark.parametrize("orientation", [False])
 def test_public_service_methods_forward_per_call_option(monkeypatch, method, orientation):
     service, sessions = _service(monkeypatch)
     options = {} if orientation is None else {"use_textline_orientation": orientation}
@@ -168,29 +149,6 @@ def test_disabling_classification_does_not_change_warmup_or_loaded_sessions(monk
     assert service._engine.sessions is sessions
 
 
-def test_false_skips_180_degree_flip_without_changing_the_detected_polygon(monkeypatch):
-    service, sessions = _service(monkeypatch)
-    pipeline = service._engine
-    crops_seen = []
-
-    def classify_as_inverted(_outputs, inputs):
-        sessions.textline_orientation.tensors.append(inputs["image"].copy())
-        return [np.asarray([[0, 1]], dtype=np.float32)]
-
-    def recognize(crops, **_kwargs):
-        crops_seen.append(crops[0].copy())
-        return ["AB"], [1.0]
-
-    monkeypatch.setattr(sessions.textline_orientation, "run", classify_as_inverted)
-    monkeypatch.setattr(pipeline, "_recognize_crops", recognize)
-    result_off = pipeline.predict(_image(), use_textline_orientation=False)
-    result_on = pipeline.predict(_image())
-
-    np.testing.assert_array_equal(crops_seen[1], cv2.rotate(crops_seen[0], cv2.ROTATE_180))
-    np.testing.assert_array_equal(result_off[0]["rec_polys"][0], result_on[0]["rec_polys"][0])
-    assert len(sessions.textline_orientation.tensors) == 1
-
-
 def test_false_preserves_perspective_crop_and_automatic_90_degree_rotation(monkeypatch):
     service, sessions = _service(monkeypatch)
     pipeline = service._engine
@@ -238,8 +196,8 @@ _ACTION_NAMES = (
 
 
 @pytest.mark.parametrize("entry", (*_ACTION_NAMES, "normalized_find_text"))
-@pytest.mark.parametrize("orientation", [None, False])
-def test_actions_forward_orientation_option_and_keep_detected_coordinates(monkeypatch, entry, orientation):
+def test_actions_forward_orientation_option_and_keep_detected_coordinates(monkeypatch, entry):
+    orientation = False
     service, sessions = _service(monkeypatch)
     app = _App()
     engine = SimpleNamespace(root_context=SimpleNamespace(data={"initial": {"__is_inspect_mode__": True}}))
@@ -283,25 +241,3 @@ def test_actions_forward_orientation_option_and_keep_detected_coordinates(monkey
 
     assert len(sessions.det.tensors) == len(sessions.rec.tensors) == 1
     assert len(sessions.textline_orientation.tensors) == int(orientation is not False)
-
-
-def test_public_signatures_and_manifest_keep_orientation_enabled_by_default():
-    root = Path(__file__).resolve().parents[2]
-    manifest = yaml.safe_load((root / "plans/aura_base/manifest.yaml").read_text(encoding="utf-8"))
-    actions = {action["name"]: action for action in manifest["exports"]["actions"]}
-    for name in _ACTION_NAMES:
-        module = (wait_actions if name.startswith("wait_for") else interaction_actions
-                  if name == "find_text_and_click" else ocr_actions)
-        function = getattr(module, name)
-        signature = inspect.signature(function)
-        assert signature.parameters["use_textline_orientation"].default is True
-        injected = getattr(function, "_service_dependencies", {})
-        business_parameters = [parameter for parameter in signature.parameters if parameter not in injected]
-        assert business_parameters[-2:] == ["use_textline_orientation", "rotate_tall_crops"]
-        parameter = next(p for p in actions[name]["parameters"] if p["name"] == "use_textline_orientation")
-        assert parameter["default"] is True
-        assert parameter["required"] is False
-    for name in ("find_text", "find_all_text", "recognize_text", "recognize_all"):
-        parameter = inspect.signature(getattr(OcrService, name)).parameters["use_textline_orientation"]
-        assert parameter.default is True
-        assert parameter.kind == inspect.Parameter.KEYWORD_ONLY

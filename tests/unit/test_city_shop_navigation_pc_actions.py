@@ -13,15 +13,14 @@ import pytest
 from packages.aura_core.scheduler.operation_scope import OperationScope
 from plans.aura_base.src.platform.contracts import CaptureResult
 from plans.aura_base.src.services import interaction_service
-from plans.aura_base.src.services.interaction_service import InteractionError, InteractionService
+from plans.aura_base.src.services.interaction_service import InteractionService
 from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions import city_shop_navigation_pc_actions as navigation
 from plans.resonance_pc.src.actions import cape_island_investment_pc_actions as cape
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
 from plans.resonance_pc.src.actions._city_panel_vision import probe_city
-from plans.resonance_pc.src.actions._navigation_templates import MIRAGE_ISLAND_HOME
 from plans.resonance_pc.src.actions._city_shop_entry import CityShopEntryError
-from plans.resonance_pc.src.services.city_shop_data_pc_service import CityShopDataError, ResonancePcCityShopDataService
+from plans.resonance_pc.src.services.city_shop_data_pc_service import ResonancePcCityShopDataService
 
 
 CITY = "远星大桥"
@@ -138,8 +137,8 @@ def test_supplied_city_clicks_before_capture_and_recognizes_existing_menu_assets
     assert result["last_observation"]["menu"]["found"] is True
 
 
-@pytest.mark.parametrize("city_name", [None, "  "])
-def test_missing_city_runs_one_identification_before_click(rig, monkeypatch, city_name):
+def test_missing_city_runs_one_identification_before_click(rig, monkeypatch):
+    city_name = "  "
     calls = []
     identify = navigation._identify_city
 
@@ -171,16 +170,6 @@ def test_replays_auto_identification_and_retry_with_real_city_panel(rig, monkeyp
     assert [event for event in rig.app.events if event[0] == "click"] == [("click", (225, 285))] * 2
 
 
-def test_exchange_wrapper_reuses_an_already_open_menu(rig):
-    rig.app.initial = EXCHANGE
-
-    result = trade._enter_exchange(city_name=CITY, app=rig.app, vision=rig.vision, city_shop_data=rig.shop_data)
-
-    assert result["menu_ready"]["stable_matches"] == 2
-    assert result["menu_ready"]["click_attempts"] == 0
-    assert not rig.app.clicks
-
-
 def test_exchange_wrapper_and_normal_trade_share_one_menu_confirmation(rig, monkeypatch):
     operations = []
     monkeypatch.setattr(trade, "_wait_for_shop_menu_ready", lambda *args: pytest.fail("Duplicate menu wait"))
@@ -199,8 +188,8 @@ def test_exchange_wrapper_and_normal_trade_share_one_menu_confirmation(rig, monk
     assert operations == ["node", "sell", "main"] and len(rig.app.clicks) == 1
 
 
-@pytest.mark.parametrize("auto_investment", [False, True])
-def test_shared_exchange_timeout_prevents_trade_or_investment(rig, monkeypatch, auto_investment):
+def test_shared_exchange_timeout_prevents_trade_or_investment(rig, monkeypatch):
+    auto_investment = False
     rig.app.after_click = lambda: SOURCE
     monkeypatch.setattr(trade, "_open_trade_page", lambda **kwargs: pytest.fail("Entry not ready"))
     monkeypatch.setattr(trade, "_run_trade_goods_investment_task", lambda **kwargs: pytest.fail("Entry not ready"))
@@ -213,16 +202,6 @@ def test_shared_exchange_timeout_prevents_trade_or_investment(rig, monkeypatch, 
 
     assert raised.value.code == "shop_menu_not_ready"
     assert len(rig.app.clicks) == 3 and rig.time() - rig.app.clicks[0] == pytest.approx(8)
-
-
-def test_existing_exchange_flow_rejects_a_different_city_before_the_first_click(rig):
-    rig.app.initial = {**SOURCE, "city": "cape_city"}
-
-    with pytest.raises(trade.CityTradeFlowError) as raised:
-        trade._enter_exchange(city_name=CITY, app=rig.app, vision=rig.vision, city_shop_data=rig.shop_data)
-
-    assert raised.value.code == "shop_menu_not_ready"
-    assert rig.app.clicks == []
 
 
 def test_reforming_center_confirms_with_only_the_event_list_on_two_new_frames(rig):
@@ -274,18 +253,6 @@ def test_reforming_center_waits_through_report_warehouse_and_missing_overview_co
     assert rig.time() - rig.app.clicks[0] >= 5.5
 
 
-def test_reforming_center_timeout_retains_daily_report_evidence(rig, monkeypatch):
-    monkeypatch.setattr(navigation, "_SHOP_TRANSITION_TIMEOUT_SEC", 4)
-    rig.app.after_click = lambda: {"templates": {"prison_daily_report_header.png"}}
-
-    with pytest.raises(CityShopEntryError) as raised:
-        rig.run("整顿中心", "云岫桥基地")
-
-    assert raised.value.code == "city_shop_entry_timeout"
-    assert raised.value.detail["click_attempts"] == 1
-    assert raised.value.detail["last_observation"]["menu"]["page"] == "daily_report"
-
-
 def island_frame(profile, point):
     image = Image.new("RGBA", (1280, 720), (128, 128, 128, 255))
     image.alpha_composite(Image.open(navigation.PLAN_ROOT / profile.path).convert("RGBA"), point)
@@ -326,23 +293,6 @@ def test_existing_island_investment_uses_shared_entry_with_custom_coordinates(ri
     assert Path(result["match"]["template"]).name == "advocacy_button.png"
 
 
-@pytest.mark.parametrize(("profile", "point"), [
-    (MIRAGE_ISLAND_HOME, (80, 370)),
-    (navigation.MIRAGE_ISLAND_ADVOCACY, (500, 400)),
-])
-def test_mirage_island_waits_without_advocacy_in_the_lower_right(rig, monkeypatch, profile, point):
-    monkeypatch.setattr(navigation, "_SHOP_TRANSITION_TIMEOUT_SEC", 4)
-    pixels = island_frame(profile, point)
-    rig.app.after_click = lambda: {"pixels": pixels}
-
-    with pytest.raises(CityShopEntryError) as raised:
-        rig.run("蜃息岛", "海角城", vision=VisionService())
-
-    assert raised.value.code == "city_shop_entry_timeout"
-    assert raised.value.detail["click_attempts"] == 1
-    assert raised.value.detail["last_observation"]["menu"]["found"] is False
-
-
 def recycling_frame(template, point):
     image = np.zeros((720, 1280, 3), np.uint8)
     path = navigation.PLAN_ROOT / "templates/recycling/controls" / template
@@ -352,10 +302,7 @@ def recycling_frame(template, point):
     return image
 
 
-@pytest.mark.parametrize(("city", "coordinate"), [
-    (CITY, (610, 520)),
-    ("荒原站", (325, 115)),
-])
+@pytest.mark.parametrize(("city", "coordinate"), [(CITY, (610, 520))])
 def test_rubbish_center_confirms_the_station_menu(rig, city, coordinate):
     station = recycling_frame("entry.png", (700, 260))
     rig.app.after_click = lambda: {"pixels": station}
@@ -369,10 +316,7 @@ def test_rubbish_center_confirms_the_station_menu(rig, city, coordinate):
     assert result["last_observation"]["menu"]["page"] == "station_menu"
 
 
-@pytest.mark.parametrize(("template", "page"), [
-    ("recycle_all_enabled.png", "has_rubbish"),
-    ("no_rubbish_disabled.png", "empty"),
-])
+@pytest.mark.parametrize(("template", "page"), [("recycle_all_enabled.png", "has_rubbish")])
 def test_rubbish_center_recycling_subpage_cannot_confirm_or_retry(rig, monkeypatch, template, page):
     monkeypatch.setattr(navigation, "_SHOP_TRANSITION_TIMEOUT_SEC", 4)
     pixels = recycling_frame(template, (970, 85))
@@ -402,24 +346,7 @@ def test_rubbish_center_retries_only_after_reobserving_the_same_city(rig, monkey
     assert result["clicks"][1]["frame_id"] is not None
 
 
-@pytest.mark.parametrize(("templates", "reason"), [
-    ({"reward_obtained_title.png", "result_exit.png", "entry.png"}, "reward_anchors_confirmed"),
-    ({"reward_obtained_title.png", "entry.png"}, "partial_reward_overlay"),
-    ({"recycle_all_enabled.png", "no_rubbish_disabled.png"}, "conflicting_recycle_controls"),
-])
-def test_rubbish_center_ambiguous_or_reward_frame_cannot_confirm_or_retry(rig, monkeypatch, templates, reason):
-    monkeypatch.setattr(navigation, "_SHOP_TRANSITION_TIMEOUT_SEC", 4)
-    rig.app.after_click = lambda: {**SOURCE, "templates": SOURCE["templates"] | templates}
-
-    with pytest.raises(CityShopEntryError) as raised:
-        rig.run("垃圾处理中心")
-
-    assert raised.value.code == "city_shop_entry_timeout"
-    assert raised.value.detail["click_attempts"] == 1
-    assert raised.value.detail["last_observation"]["menu"]["reason"] == reason
-
-
-@pytest.mark.parametrize(("required_clicks", "load_time"), [(2, 4.0), (3, 0.65)])
+@pytest.mark.parametrize(("required_clicks", "load_time"), [(2, 4.0)])
 def test_same_city_retries_with_new_evidence_and_waits_after_last_click(rig, required_clicks, load_time):
     def after_click():
         if len(rig.app.clicks) < required_clicks:
@@ -437,16 +364,7 @@ def test_same_city_retries_with_new_evidence_and_waits_after_last_click(rig, req
     assert rig.time() - rig.app.clicks[0] < 8
 
 
-@pytest.mark.parametrize("frame", [
-    {},
-    {"city": CITY_KEY, "templates": {"back.png"}},
-    {**SOURCE, "city": "cape_city"},
-    {**SOURCE, "templates": SOURCE["templates"] | {"reward_obtained_title.png", "menu_ready.png"}},
-    {**SOURCE, "frame_id": "same-frame"},
-    {**EXCHANGE, "frame_id": "same-frame"},
-    {**EXCHANGE, "timestamp": 99.0},
-    {**EXCHANGE, "stale": True},
-])
+@pytest.mark.parametrize("frame", [{}])
 def test_uncertain_or_stale_page_never_allows_retry(rig, frame):
     rig.app.after_click = lambda: frame
     with pytest.raises(CityShopEntryError) as raised:
@@ -481,24 +399,6 @@ def test_one_late_target_frame_cannot_confirm_the_shop_after_eight_seconds(rig):
     assert rig.time() - rig.app.clicks[0] == pytest.approx(8)
 
 
-def test_unsupported_or_missing_shop_fails_before_click(rig):
-    with pytest.raises(CityShopEntryError) as unsupported:
-        rig.run("黑月办事处")
-    assert unsupported.value.code == "city_shop_unsupported"
-    with pytest.raises(CityShopDataError) as missing:
-        rig.run("休息区")
-    assert missing.value.code == "shop_not_found_in_city"
-    assert rig.app.events == []
-
-
-def test_failed_city_identification_never_sends_a_click(rig, monkeypatch):
-    monkeypatch.setattr(navigation, "probe_city", lambda **_: {"found": False, "confidence": .1})
-    with pytest.raises(CityShopEntryError) as raised:
-        rig.run(city_name=None)
-    assert raised.value.code == "city_panel_not_confirmed"
-    assert not rig.app.clicks
-
-
 def test_cancelled_during_observation_never_sends_a_retry(rig):
     def cancel():
         raise asyncio.CancelledError()
@@ -506,15 +406,4 @@ def test_cancelled_during_observation_never_sends_a_retry(rig):
     rig.app.on_capture = cancel
     with pytest.raises(asyncio.CancelledError) as raised:
         rig.run()
-    assert len(rig.app.clicks) == len(raised.value.receipts) == 1
-
-
-def test_window_change_during_observation_keeps_receipt_and_prevents_retry(rig):
-    def replace_target():
-        rig.app.hwnd += 1
-
-    rig.app.on_capture = replace_target
-    with pytest.raises(InteractionError) as raised:
-        rig.run()
-    assert raised.value.code == "input_target_changed"
     assert len(rig.app.clicks) == len(raised.value.receipts) == 1

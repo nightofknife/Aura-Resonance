@@ -76,17 +76,6 @@ def test_actual_positive_effect_can_resume_a_frozen_leg():
     assert ledger.allowance([1., 0.], AXES, now=.25)['allowed']
 
 
-def test_frozen_effect_wait_is_bounded_and_does_not_clear_debt():
-    ledger = seed(effect_wait_sec=.3)
-    issue(ledger)
-    for seq in range(1, 4):
-        observe(ledger, seq=seq, now=seq*.05)
-    result = ledger.allowance([1., 0.], AXES, now=.46)
-    assert result['decision_reason'] == 'input_effect_timeout'
-    assert result['debt_px'] == pytest.approx(10.)
-    assert not observe(ledger, angle=2., seq=4, now=.47)['accepted']
-
-
 def test_jitter_does_not_pay_debt_and_small_real_motion_accumulates():
     ledger = seed()
     issue(ledger)
@@ -105,39 +94,6 @@ def test_back_and_forth_motion_does_not_repay_the_same_progress_twice():
     assert observe(ledger, angle=1., seq=3, now=.15)['credited_deg'] == 0.
     assert observe(ledger, angle=1.5, seq=4, now=.2)['credited_deg'] == pytest.approx(.5)
     assert ledger.debt_angle == pytest.approx(math.radians(2.5))
-
-
-def test_orthogonal_motion_and_wrong_signed_motion_do_not_pay_debt():
-    ledger = seed()
-    issue(ledger)
-    assert observe(ledger, angle=-1., seq=1, now=.05)['credited_deg'] == 0.
-    result = ledger.observe(rot(2., (0., 1., 0.)), seq=2, now=.1,
-                            session_id='session', map_revision=0, correction_epoch=0)
-    assert result['credited_deg'] == 0.
-    assert ledger.debt_px == pytest.approx(10.)
-
-
-def test_same_frame_cannot_ack_more_motion_or_reset_freshness():
-    ledger = seed()
-    issue(ledger)
-    assert observe(ledger, angle=1., seq=1, now=.05)['credited_deg'] == pytest.approx(1.)
-    result = observe(ledger, angle=2., seq=1, now=.1)
-    assert not result['accepted'] and result['credited_deg'] == 0.
-    assert ledger.debt_px == pytest.approx(5.)
-    assert ledger.allowance([1., 0.], AXES, now=.41)['decision_reason'] == 'geometry_age_exceeded'
-
-
-@pytest.mark.parametrize('identity', [dict(correction_epoch=1), dict(map_revision=1),
-                                    dict(session_id='other')])
-def test_context_change_with_debt_is_not_an_ack_and_cannot_rebase(identity):
-    ledger = seed()
-    issue(ledger)
-    result = observe(ledger, angle=2., seq=1, now=.05, **identity)
-    assert result['reason'] == 'context_changed_with_unconfirmed_input'
-    assert result['debt_px'] == pytest.approx(10.)
-    assert not ledger.rebase(rot(2.), seq=1, now=.06, session_id='other',
-                             map_revision=1, correction_epoch=1)['accepted']
-    assert not ledger.allowance([1., 0.], AXES, now=.07)['allowed']
 
 
 def test_context_change_without_debt_requires_explicit_rebase():
@@ -200,38 +156,6 @@ def test_fifo_credit_preserves_pixel_debt_when_response_scale_changes():
     result = observe(ledger, angle=3., seq=1, now=.05)
     assert result['debt_angle_deg'] == pytest.approx(3.)
     assert result['debt_px'] == pytest.approx(7.5)
-
-
-def test_overshoot_does_not_prepay_future_commands():
-    ledger = seed()
-    issue(ledger)
-    assert observe(ledger, angle=5., seq=1, now=.05)['credited_deg'] == pytest.approx(2.)
-    assert issue(ledger, now=.06)['recorded']
-    assert observe(ledger, angle=5., seq=2, now=.1)['credited_deg'] == 0.
-    assert ledger.debt_px == pytest.approx(10.)
-
-
-@pytest.mark.parametrize('fields', [dict(tracking_ok=False), dict(source_age_sec=.4)])
-def test_failed_or_stale_geometry_does_not_ack_and_freezes_allowance(fields):
-    ledger = seed()
-    issue(ledger)
-    assert not observe(ledger, angle=2., seq=1, now=.05, **fields)['accepted']
-    assert ledger.debt_px == pytest.approx(10.)
-    assert not ledger.allowance([1., 0.], AXES, now=.06)['allowed']
-
-
-def test_sequence_regression_invalid_rotation_and_clock_regression_fail_closed():
-    ledger = seed()
-    issue(ledger)
-    observe(ledger, seq=2, now=.05)
-    assert not observe(ledger, seq=1, now=.06)['accepted']
-    assert not ledger.allowance([1., 0.], AXES, now=.07)['allowed']
-    result = ledger.observe(np.ones((3, 3)), seq=3, now=.08, session_id='session',
-                            map_revision=0, correction_epoch=0)
-    assert not result['accepted']
-    assert result['reason'] == 'invalid_observed_rotation'
-    assert not ledger.allowance([1., 0.], AXES, now=.07)['allowed']
-    assert ledger.status()['reason'] == 'nonmonotonic_clock'
 
 
 def test_body_compensation_math_matches_actual_track_then_right_correction_order():

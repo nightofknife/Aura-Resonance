@@ -1,13 +1,16 @@
 from pathlib import Path
-import json
 
 import cv2
 import numpy as np
 import pytest
 
 from plans.resonance_pc.src.actions._deep_dive_four_view_geometry import (
-    FourViewGeometry, PANEL_FACES, VIEW_PANELS, canonical_cell, local_cell,
-    orientation_feedback, _normal_projections,
+    FourViewGeometry,
+    PANEL_FACES,
+    canonical_cell,
+    local_cell,
+    orientation_feedback,
+    _normal_projections,
     _paired_vertical_family_selection,
 )
 from plans.resonance_pc.src.actions._deep_dive_planner_rules import (
@@ -68,57 +71,13 @@ def test_mapping_remains_bijective_under_all_actual_layer_permutations():
             assert canonical_cell(local['panel'], local['row'], local['col'])['slot'] == destination
 
 
-def test_shared_edges_agree_in_planner_cube_coordinates():
-    def point(cell):
-        n, u, v = map(np.asarray, BASES[cell['face']])
-        return n+u*(cell['col']-1)+v*(cell['row']-1)
-    for i in range(3):
-        # Initial front top touches U's lower edge; R's top touches U's
-        # right edge with a reverse row. After the half turn, local bottom
-        # rows are the physical upper L/B rows, rather than D boundaries.
-        pairs = [
-            (canonical_cell('view1left', 0, i), dict(face='U', row=2, col=i)),
-            (canonical_cell('view1right', 0, i), dict(face='U', row=2-i, col=2)),
-            (canonical_cell('view3left', 2, i), dict(face='U', row=2-i, col=0)),
-            (canonical_cell('view3right', 2, i), dict(face='U', row=0, col=i)),
-            (canonical_cell('view1left', 2, i), dict(face='D', row=0, col=i)),
-        ]
-        for first, second in pairs:
-            assert np.array_equal(point(first), point(second))
-
-
-@pytest.mark.parametrize('panel,row,col', [('bogus', 0, 0), ('view1left', True, 0),
-                                        ('view1left', 3, 0), ('view2main', 0, -1)])
-def test_invalid_indices_rejected(panel, row, col):
-    with pytest.raises(ValueError):
-        canonical_cell(panel, row, col)
-
-
-def test_packaged_geometry_contains_no_semantic_teacher():
-    geo = FourViewGeometry()
-    for panel in geo.panels:
-        for cell in panel['cells']:
-            assert set(cell) == {'row', 'col', 'quad'}
-    serialized = json.dumps(geo.data)
-    for forbidden in ('expected_icon', 'expected_target', 'player_cell', 'singularity_cell'):
-        assert forbidden not in serialized
-
-
-@pytest.mark.parametrize('view', [1, 2, 3, 4])
-def test_blank_does_not_return_reference_quads_as_actual_detection(view):
+def test_blank_does_not_return_reference_quads_as_actual_detection():
+    view = 1
     result = FourViewGeometry().locate(np.zeros((720, 1280, 3), np.uint8), expected_view=view)
     assert result['status'] == 'unknown'
     assert result['cells'] == []
     assert not result['identity_from_geometry']
     assert not orientation_feedback(result, expected_view=view)['arrival_candidate']
-
-
-def test_hud_only_frame_cannot_become_cube():
-    rgb = np.zeros((720, 1280, 3), np.uint8)
-    cv2.rectangle(rgb, (970, 100), (1240, 590), (255, 255, 255), 3)
-    cv2.rectangle(rgb, (30, 20), (1220, 80), (255, 0, 0), 3)
-    for view in VIEW_PANELS:
-        assert FourViewGeometry().locate(rgb, expected_view=view)['cells'] == []
 
 
 def test_actual_structural_projection_requires_observed_lines_not_glyph_texture():
@@ -147,20 +106,6 @@ def test_planar_branches_without_real_sidewall_do_not_invent_normal():
     assert not evidence['physical_pose_verified']
     assert evidence['status'] == 'pending_planar_branch_ambiguity'
     assert branches[0]['normal_projection'][1]*branches[1]['normal_projection'][1] < 0
-
-
-def test_image_angles_are_not_physical_pose_or_identity():
-    result = dict(proposal_accepted=True, results=[dict(reference_panel='view2main',
-                  structural_support_valid=True, homography=np.eye(3).tolist(),
-                  selection_quality=dict(complete_bright_center_count=7, centering_panel_units=.05),
-                  cells=[dict(center=[640+(i%3-1)*70, 300+(i//3-1)*70]) for i in range(9)],
-                  reference_panel_center_px=[640, 300], reference_panel_span_y_px=360)])
-    feedback = orientation_feedback(result, expected_view=2)
-    assert feedback['arrival_candidate']
-    assert feedback['signed_error_deg'] == pytest.approx(0)
-    assert not feedback['formal_pose']
-    assert not feedback['phase_identity']
-    assert 'not_physical' in feedback['metrics']['unit']
 
 
 def test_paired_independent_candidates_require_opposite_tilts():

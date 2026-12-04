@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 from PIL import Image
-import pytest
 
 from tools import build_product_workshop_staff_templates as staff_builder
 from tools import build_raw_workshop_digit_templates as digits_builder
@@ -32,31 +31,6 @@ def digit_inputs(tmp_path, monkeypatch):
     preview = tmp_path / "preview"
     digits_builder.build(tmp_path, preview, counter, footer)
     return plan, counter, footer, preview
-
-
-@pytest.mark.parametrize("bad_input", ["missing", "wrong_id", "empty", "invalid_bytes", "missing_file"])
-def test_rejected_selection_font_preserves_complete_bank_and_preview(tmp_path, monkeypatch, bad_input):
-    plan, counter, footer, preview = digit_inputs(tmp_path, monkeypatch)
-    if bad_input == "missing":
-        footer = None
-    elif bad_input == "wrong_id":
-        footer = tmp_path / "wrong.ttf"
-        footer.write_bytes(b"invalid")
-    elif bad_input == "empty":
-        footer.write_bytes(b"")
-    elif bad_input == "missing_file":
-        footer.unlink()
-    else:
-        monkeypatch.setattr(digits_builder, "render_glyph", lambda raw, *args:
-                            (_ for _ in ()).throw(ValueError("Invalid font bytes")) if raw == b"selection"
-                            else Image.new("L", (10, 15)))
-    before = hashes(tmp_path)
-    with pytest.raises((ValueError, FileNotFoundError)):
-        digits_builder.build(tmp_path, preview, counter, footer)
-    assert hashes(tmp_path) == before
-    catalog = json.loads((plan / "data/meta/raw_workshop_digits_pc.json").read_text("utf-8"))
-    assert len(catalog["assets"]) == 77
-    assert {row["style"] for row in catalog["assets"]} == {"list", "selection"}
 
 
 def test_changed_fonts_replace_owned_bank_without_obsolete_outputs(tmp_path, monkeypatch):

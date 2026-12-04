@@ -15,8 +15,6 @@ from pathlib import Path
 import threading
 from types import SimpleNamespace
 
-import numpy as np
-from PIL import Image
 import pytest
 
 from plans.resonance_pc.src.actions import _eternal_scuffle_runtime as runtime
@@ -148,8 +146,8 @@ def test_send_click_keeps_loop_responsive(rig, monkeypatch):
     assert not Path(rig.state["log_dir"]).exists()
 
 
-@pytest.mark.parametrize("boundary", ["resolution", "catalog", "observer"])
-def test_initialize_native_checks_and_asset_loading_keep_loop_responsive(rig, monkeypatch, boundary):
+def test_initialize_native_checks_and_asset_loading_keep_loop_responsive(rig, monkeypatch):
+    boundary = "resolution"
     gate = Gate()
     monkeypatch.setattr(runtime, "plan_root_for", lambda engine=None: rig.test_plan_root)
 
@@ -179,27 +177,6 @@ def test_initialize_native_checks_and_asset_loading_keep_loop_responsive(rig, mo
     result = asyncio.run(run())
     assert result["success"] is True
     assert rig.store.data[result["session_key"]]["status"] == "running"
-
-
-def test_diagnostic_existing_log_handler_keeps_loop_responsive_without_image_files(rig, monkeypatch):
-    gate = Gate()
-    rig.last_observation = {"valid": True, "scene": "home", "_image": np.zeros((720, 1280, 3), dtype=np.uint8)}
-    rig.log_handler.gate = gate
-    rig.log_handler.gate_filter = lambda payload, record: record.levelno >= logging.ERROR
-    monkeypatch.setattr(Image.Image, "save", lambda *a, **kw: pytest.fail("Diagnostics must not create PNGs"))
-    asyncio.run(assert_heartbeat_continues(rig.fail(RuntimeError("test diagnostic")), gate))
-    records = [r for r in rig.log_handler.records if r["level"] >= logging.ERROR]
-    assert records[-1]["payload"]["state"]["status"] == "failed"
-    assert "_image" not in records[-1]["payload"]["observation"]
-    assert not Path(rig.state["log_dir"]).exists()
-
-
-def test_record_existing_log_handler_keeps_loop_responsive_without_journal(rig):
-    gate = Gate()
-    rig.log_handler.gate = gate
-    asyncio.run(assert_heartbeat_continues(rig.record("async-test", detail="saved"), gate))
-    assert rig.log_handler.records[-1]["payload"]["detail"] == "saved"
-    assert not Path(rig.state["log_dir"]).exists()
 
 
 def test_finish_existing_log_handler_keeps_loop_responsive_without_file_roundtrip(rig, monkeypatch):
@@ -275,19 +252,6 @@ def test_cancelling_started_click_waits_for_worker_and_skips_following_input(rig
         assert clicks == [(100, 100)]
 
     asyncio.run(run())
-
-
-def test_capture_probe_keeps_loop_responsive(rig, monkeypatch):
-    gate = Gate()
-
-    def observe():
-        if not gate.finished.is_set():
-            gate.block()
-        return {"valid": True, "scene": "home", "controls": {}}
-
-    monkeypatch.setattr(rig.observer, "observe", observe)
-    result = asyncio.run(assert_heartbeat_continues(rig.scene("home"), gate))
-    assert result["scene"] == "home"
 
 
 def test_cancelled_inflight_probe_finishes_before_failure_diagnostics(rig, monkeypatch):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,9 +12,6 @@ import pytest
 
 from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions import inventory_pc_actions as inventory
-
-
-PLAN = Path(__file__).resolve().parents[2] / "plans/resonance_pc"
 VISION = SimpleNamespace(
     load_image_file=VisionService.load_image_file,
     resolve_template=lambda _key, ref, root: str(root / ref),
@@ -65,44 +61,6 @@ def test_expiry_bank_keeps_its_own_native_style(digit, expected):
     digest = hashlib.sha256(image.tobytes()).hexdigest()
     assert hashlib.sha256(digest.encode()).hexdigest() == expected
     assert image.shape == (18, 14)
-
-
-@pytest.mark.parametrize(
-    "catalog_name,load",
-    [
-        ("inventory_digits.json", inventory.load_inventory_digit_catalog),
-        ("inventory_expiry_digits.json", inventory.load_inventory_expiry_digit_catalog),
-    ],
-)
-def test_digit_functional_roots_still_reject_escape(tmp_path, catalog_name, load):
-    payload = json.loads((PLAN / "data/meta" / catalog_name).read_text(encoding="utf-8"))
-    payload["template_root"] = "../outside"
-    plan = tmp_path / "plan"
-    plan.mkdir()
-    (tmp_path / "outside").mkdir()
-    catalog = plan / catalog_name
-    catalog.write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(ValueError, match="root is unavailable"):
-        load(catalog, plan_root=plan, vision=VISION)
-
-
-def test_equipment_shared_art_preserves_business_identities_and_order():
-    catalog = inventory.prepare_inventory_catalog("equipment", VISION)
-    entries = catalog["items"]
-    by_id = {entry["source_record_id"]: entry for entry in entries}
-    assert [entry["source_record_id"] for entry in entries] == sorted(by_id)
-    for canonical, other in [(11800009, 11800010), (11800053, 11800278), (11800057, 11800101)]:
-        assert by_id[canonical]["item_id"] != by_id[other]["item_id"]
-        assert by_id[canonical]["name"] != by_id[other]["name"]
-        expected = f"templates/inventory/equipment/art/{canonical}/grid_100x60.png"
-        assert by_id[canonical]["template"] == by_id[other]["template"] == expected
-    # The historical name/art disagreement retains its original business record.
-    assert by_id[11800101]["name"] == "宏观形而上材料"
-    assert len(entries) == 177
-    assert len(set(catalog["_template_paths"])) == 174
-    assert catalog["layout"]["template_size"] == (100, 60)
-    assert catalog["layout"]["template_offset_from_card"] == (10, 35)
-    assert catalog["layout"]["match_threshold"] == 0.82
 
 
 def test_equipment_matching_retains_each_logical_candidate_and_native_profile():

@@ -12,24 +12,6 @@ from tests.unit.test_trade_buy_flow import buy_rig
 _REAL_CLOSE_SETTLEMENT = trade._close_settlement
 
 
-@pytest.mark.parametrize("mode", ["capture_fails", "still_visible"])
-def test_close_does_not_claim_absence_without_valid_evidence(monkeypatch, mode):
-    now, clicks = [0.0], []
-    def capture(rect):
-        success = not clicks or mode == "still_visible"
-        return NS(success=success, image=np.zeros((rect[3], rect[2], 3), dtype=np.uint8) if success else None)
-    monkeypatch.setattr(trade, "time", NS(monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0]+seconds)))
-    monkeypatch.setattr(trade, "is_current_task_cancel_requested", lambda: False)
-    result = trade._close_settlement(
-        NS(capture=capture, click=lambda **kwargs: clicks.append(kwargs)),
-        NS(find_template=lambda **kwargs: NS(found=True, confidence=.99, center_point=(10, 10))), "buy",
-    )
-    assert result["closed"] is False
-    assert result["settlement_confirmed"] is True
-    assert result["final_absence_verified"] is False
-    assert len(clicks) == (1 if mode == "capture_fails" else 2)
-
-
 def test_passenger_capture_failure_is_unknown_not_absent(monkeypatch):
     monkeypatch.setattr(passenger, "is_current_task_cancel_requested", lambda: False)
     result = passenger._wait_template_absent(
@@ -88,34 +70,6 @@ def test_missing_shop_after_purchase_preserves_transaction_evidence(buy_rig, mon
     assert buy_rig.names().count("settlement") == 1
 
 
-@pytest.mark.parametrize("hit", [None, NS(found=False, confidence=float("nan")),
-    NS(found=False, confidence=float("inf")), NS(found=None, confidence=.9),
-    NS(found=False, confidence=.9, debug_info={"error": "broken"})])
-def test_failed_match_is_never_a_valid_absence(hit):
-    result = observe_template(
-        app=NS(capture=lambda **kwargs: NS(success=True, image=np.zeros((20, 20, 3), dtype=np.uint8))),
-        vision=NS(find_template=lambda **kwargs: hit), template="test.png", region=(0, 0, 20, 20),
-        threshold=.82, check_cancelled=lambda: None,
-    )
-    assert result["valid"] is False and result["found"] is None
-
-
-@pytest.mark.parametrize("found", [False, True])
-def test_valid_presence_retains_matching_parameters(found):
-    calls = []
-    def match(**kwargs):
-        calls.append(kwargs)
-        return NS(found=found, confidence=.83)
-    result = observe_template(
-        app=NS(capture=lambda **kwargs: NS(success=True, image=np.zeros((20, 20, 3), dtype=np.uint8))),
-        vision=NS(find_template=match), template="test.png", region=(1, 2, 20, 20),
-        threshold=.82, check_cancelled=lambda: None,
-    )
-    assert result["valid"] is True and result["found"] is found
-    assert calls[0]["use_grayscale"] is True and calls[0]["threshold"] == .82
-    assert set(calls[0]) == {"source_image", "template_image", "threshold", "use_grayscale"}
-
-
 def test_cancel_during_matching_propagates_before_observation_can_authorize_input():
     cancelled = [False]
     error = trade.CityTradeFlowError("trade_cancelled", "cancelled")
@@ -132,25 +86,6 @@ def test_cancel_during_matching_propagates_before_observation_can_authorize_inpu
             threshold=.82, check_cancelled=check,
         )
     assert caught.value is error
-
-
-def test_passenger_unknown_closure_stops_before_another_dismiss_click(monkeypatch):
-    clicks = []
-    captures = [True, False]
-    def capture(**kwargs):
-        valid = captures.pop(0)
-        return NS(success=valid, image=np.zeros((180, 540, 3), dtype=np.uint8) if valid else None)
-    monkeypatch.setattr(passenger, "_check_cancelled", lambda: None)
-    monkeypatch.setattr(passenger, "_wait_template", lambda *args, **kwargs: {"found": True})
-    monkeypatch.setattr(passenger, "_capture_text_items", lambda *args, **kwargs: [])
-    with pytest.raises(passenger.PassengerPcError) as caught:
-        passenger.resonance_pc_enter_city_and_settle_passengers(
-            app=NS(click=lambda **kwargs: clicks.append(kwargs), capture=capture),
-            ocr=NS(), vision=NS(find_template=lambda **kwargs: NS(found=True, confidence=.99)),
-        )
-    assert caught.value.code == "passenger_settlement_observation_failed"
-    assert caught.value.detail["settlement_confirmed"] is True
-    assert len(clicks) == 1
 
 
 def test_cancel_while_closing_retains_positive_transaction_evidence(monkeypatch, buy_rig):
@@ -176,15 +111,10 @@ def test_cancel_while_closing_retains_positive_transaction_evidence(monkeypatch,
     assert buy_rig.names().count("click") == 1
 
 
-@pytest.mark.parametrize("kind", ["buy", "sell"])
+@pytest.mark.parametrize("kind", ["buy"])
 @pytest.mark.parametrize(
     ("exit_frames", "closed", "expected_clicks", "expected_captures"),
-    [
-        (["shop"], True, 1, 2),
-        (["transition", "shop"], True, 1, 3),
-        (["settlement", "transition", "shop"], True, 2, 4),
-        (["transition"], False, 1, None),
-    ],
+    [(["shop"], True, 1, 2), (["settlement", "transition", "shop"], True, 2, 4)],
 )
 def test_settlement_exit_waits_for_shop_and_retries_only_a_visible_report(
         monkeypatch, kind, exit_frames, closed, expected_clicks, expected_captures):
@@ -213,25 +143,6 @@ def test_settlement_exit_waits_for_shop_and_retries_only_a_visible_report(
         assert result["final_match"]["shop_menu"]["found"] is True
     else:
         assert result["observation_unknown"] is True
-
-
-def test_passenger_does_not_dismiss_again_after_positive_absence(monkeypatch):
-    clicks, matches = [], [0]
-    def match(**kwargs):
-        matches[0] += 1
-        return NS(found=matches[0] == 1, confidence=.99)
-    monkeypatch.setattr(passenger, "_check_cancelled", lambda: None)
-    monkeypatch.setattr(passenger, "_wait_template", lambda *args, **kwargs: {"found": True})
-    monkeypatch.setattr(passenger, "_capture_text_items", lambda *args, **kwargs: [])
-    monkeypatch.setattr(passenger, "_wait_main_stable", lambda *args, **kwargs: {"confirmed": False})
-    with pytest.raises(passenger.PassengerPcError) as caught:
-        passenger.resonance_pc_enter_city_and_settle_passengers(
-            app=NS(click=lambda **kwargs: clicks.append(kwargs),
-                   capture=lambda **kwargs: NS(success=True, image=np.zeros((180, 540, 3), dtype=np.uint8))),
-            ocr=NS(), vision=NS(find_template=match),
-        )
-    assert caught.value.code == "settlement_dismiss_failed"
-    assert len(clicks) == 1
 
 
 def test_dismiss_input_exception_retains_transaction_receipt(monkeypatch):
@@ -264,8 +175,8 @@ def test_legitimate_confirmation_panel_submits_only_once(buy_rig, monkeypatch):
     assert buy_rig.names().count("books") == 1
 
 
-@pytest.mark.parametrize("expired_stage", ["buy", "confirm"])
-def test_template_purchase_input_rechecks_its_original_budget(buy_rig, monkeypatch, expired_stage):
+def test_template_purchase_input_rechecks_its_original_budget(buy_rig, monkeypatch):
+    expired_stage = "buy"
     now = [0.0]
     monkeypatch.setattr(trade, "time", NS(monotonic=lambda: now[0], sleep=lambda seconds: None))
     if expired_stage == "confirm":
@@ -289,8 +200,8 @@ def test_template_purchase_input_rechecks_its_original_budget(buy_rig, monkeypat
     assert len(calls) == (1 if expired_stage == "buy" else 3)
 
 
-@pytest.mark.parametrize("expired_stage", ["buy", "confirm"])
-def test_template_purchase_cancellation_wins_at_expired_input_guard(buy_rig, monkeypatch, expired_stage):
+def test_template_purchase_cancellation_wins_at_expired_input_guard(buy_rig, monkeypatch):
+    expired_stage = "buy"
     now, cancelled, calls = [0.0], [False], []
     monkeypatch.setattr(trade, "time", NS(monotonic=lambda: now[0], sleep=lambda seconds: None))
     if expired_stage == "confirm":

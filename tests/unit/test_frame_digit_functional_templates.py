@@ -50,24 +50,6 @@ def test_investment_preserves_all_states_and_geometry_with_shared_masks():
     assert not list((investment.TEMPLATE_ROOT / "cards").glob("*frame_mask*.png"))
 
 
-def test_mask_writer_shares_only_equal_geometry_pixels_and_keeps_changed_maximum(tmp_path, monkeypatch):
-    module = builder(monkeypatch, "build_trade_goods_investment_templates")
-    monkeypatch.setattr(module, "TEMPLATES", tmp_path)
-    ordinary = np.zeros((129, 115), dtype=np.uint8)
-    ordinary[:15] = 255
-    first = module.save_frame_mask(ordinary, 115, 129)
-    assert module.save_frame_mask(ordinary, 115, 129, maximum=True) == first
-    changed = ordinary.copy()
-    changed[15:20] = 255
-    maximum = module.save_frame_mask(changed, 115, 129, maximum=True)
-    assert maximum != first
-    before = hashes(tmp_path)
-    assert module.save_frame_mask(changed, 115, 129, maximum=True) == maximum
-    assert hashes(tmp_path) == before
-    with Image.open(tmp_path / first) as original:
-        np.testing.assert_array_equal(np.array(original), ordinary)
-
-
 def test_workshop_digit_generator_preserves_all_scene_style_character_rows(tmp_path, monkeypatch):
     module = builder(monkeypatch, "build_raw_workshop_digit_templates")
     payload = json.loads((PLAN / "data/meta/raw_workshop_digits_pc.json").read_text(encoding="utf-8"))

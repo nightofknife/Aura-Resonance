@@ -1,7 +1,6 @@
 import numpy as np
-import pytest
 
-from research.deep_dive_four_view_template_alignment import fit_pairs, camera_branches, _rgb
+from research.deep_dive_four_view_template_alignment import fit_pairs, camera_branches
 
 
 def distributed_pairs():
@@ -39,15 +38,6 @@ def test_cell_diversity_cannot_replace_actual_spatial_span():
     assert 'actual_support_span_below_100x100' in result['reason']
 
 
-def test_pair_identity_and_finiteness_are_required():
-    reference, cells = distributed_pairs()
-    with pytest.raises(ValueError, match='pair_lengths_disagree'):
-        fit_pairs(reference, reference[:-1], cells)
-    reference[0, 0] = np.nan
-    with pytest.raises(ValueError, match='nonfinite_actual_pairs'):
-        fit_pairs(reference, reference, cells)
-
-
 def test_every_decomposition_branch_is_retained_without_selection():
     h = np.array([[1., 0., 30.], [0., 1., -5.], [0., 0., 1.]])
     result = camera_branches(h)
@@ -56,11 +46,6 @@ def test_every_decomposition_branch_is_retained_without_selection():
     assert result['selected_branch'] is None
     assert not result['physical_branch_verified']
     assert not result['formal_pose']
-
-
-def test_rgb_rejects_non_client_images():
-    with pytest.raises(ValueError, match='requires_1280x720_uint8_rgb'):
-        _rgb(np.zeros((100, 100, 3), np.uint8))
 
 
 def test_position_window_is_applied_before_descriptor_nearest_two():

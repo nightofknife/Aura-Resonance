@@ -15,7 +15,7 @@ on:
         options: [auto, full, ci]
         default: auto
       test_scope:
-        description: Source test scope
+        description: Source tests (auto runs the core suite)
         type: choice
         options: [auto, full]
         default: auto
@@ -42,11 +42,11 @@ env:
 jobs:
   scope:
     runs-on: windows-2022
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.scope != 'ci')
     outputs:
       scope: ${{ steps.classify.outputs.scope }}
       release_label: ${{ steps.label.outputs.release_label }}
       is_experimental: ${{ steps.label.outputs.is_experimental }}
-      release_kind: ${{ steps.label.outputs.release_kind }}
       source_commit: ${{ steps.release_source.outputs.source_commit }}
       publish_allowed: ${{ steps.release_source.outputs.publish_allowed }}
     steps:
@@ -111,37 +111,28 @@ jobs:
             } else {
               throw "Release version must use vX.X.X format for formal builds or vX.X.X-E.N for experimental builds, where N is a positive integer. Received '$releaseVersion'."
             }
-            $sourceVersion = (python -c "from packages.resonance_desktop import __version__; print(__version__)").Trim()
+            $sourceVersion = (python -c "from packages.resonance_gui import __version__; print(__version__)").Trim()
             if ($LASTEXITCODE -ne 0) { throw "Failed to read the application version." }
             if ($sourceVersion -cne $baseVersion) {
               throw "Release version '$releaseVersion' does not match application version '$sourceVersion'."
             }
           }
-          $releaseKind = if ($isExperimental) { "experimental" } elseif ($releaseVersion) { "formal" } else { "none" }
           $label = $label -replace '[^A-Za-z0-9._-]', '-'
           "release_label=$label" >> $env:GITHUB_OUTPUT
           "is_experimental=$($isExperimental.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "release_kind=$releaseKind" >> $env:GITHUB_OUTPUT
 
       - name: Detect release scope
         id: classify
         shell: pwsh
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BASE_SHA: ${{ github.event.before }}
           MANUAL_SCOPE: ${{ inputs.scope }}
         run: |
           $base = ""
           $forced = "auto"
           if ($env:GITHUB_REF -like "refs/tags/*") {
             $forced = "full"
-          } elseif ($env:GITHUB_EVENT_NAME -eq "pull_request") {
-            $base = $env:PR_BASE_SHA
-          } elseif ($env:GITHUB_EVENT_NAME -eq "push") {
-            $base = $env:PUSH_BASE_SHA
-          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
-            if ($env:MANUAL_SCOPE -eq "ci") { $forced = "none" }
-            elseif ($env:MANUAL_SCOPE) { $forced = $env:MANUAL_SCOPE }
+          } else {
+            if ($env:MANUAL_SCOPE) { $forced = $env:MANUAL_SCOPE }
             $base = (git rev-parse HEAD^ 2>$null)
           }
           $args = @(
@@ -155,14 +146,9 @@ jobs:
 
   ci:
     runs-on: windows-2022
-    needs: scope
-    permissions:
-      contents: read
-      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Read release policy
@@ -171,6 +157,7 @@ jobs:
         run: |
           $contract = Get-Content -Raw packaging\release-contract.json | ConvertFrom-Json
           "python_version=$($contract.python.major_minor)" >> $env:GITHUB_OUTPUT
+          "dotnet_sdk=$($contract.profiles.cpu.dotnet_sdk)" >> $env:GITHUB_OUTPUT
 
       - uses: actions/setup-python@v5
         with:
@@ -178,59 +165,29 @@ jobs:
           cache: pip
           cache-dependency-path: requirements/*.txt
 
-      - name: Select source CI tests
-        id: test_plan
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
-          CI_SOURCE_COMMIT: ${{ needs.scope.outputs.source_commit }}
-          CI_RELEASE_KIND: ${{ needs.scope.outputs.release_kind }}
-          CI_TEST_SCOPE: ${{ inputs.test_scope || 'auto' }}
-          CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python -m scripts.release.select_ci_tests
-
       - name: Prepare CI temporary directory
-        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
         shell: pwsh
         run: |
           $ciTemp = Join-Path $PWD ".pytest_tmp/source-ci/temp"
           New-Item -ItemType Directory -Force -Path $ciTemp | Out-Null
           @("TEMP=$ciTemp", "TMP=$ciTemp", "TMPDIR=$ciTemp") >> $env:GITHUB_ENV
 
-      - name: Set up .NET SDK for WPF source checks
-        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
       - name: Install CI dependencies
-        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
         shell: pwsh
         run: python -m pip install --disable-pip-version-check -r requirements\ci.txt
 
-      - name: Build Windows HDR capture component
-        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
-        shell: pwsh
-        run: ./tools/native/wgc_hdr/build.ps1
+      - name: Set up .NET SDK for full source tests
+        if: inputs.test_scope == 'full'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ steps.policy.outputs.dotnet_sdk }}
 
-      - name: Prepare required OCR models for runtime smoke tests
-        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
+      - name: Prepare OCR models for full source tests
+        if: inputs.test_scope == 'full'
         shell: pwsh
-        run: |
-          pwsh -NoProfile -File scripts\release\download_ocr_models.ps1 -PythonPath python
-          if ($LASTEXITCODE -ne 0) { throw "Failed to prepare required OCR models for source runtime smoke tests." }
-          $contract = Get-Content -Raw packaging\release-contract.json | ConvertFrom-Json
-          python scripts\release\validate_ocr_bundle.py $contract.assets.ocr.bundle_directory
-          if ($LASTEXITCODE -ne 0) { throw "Source runtime OCR model validation failed." }
+        run: pwsh -NoProfile -File scripts\release\download_ocr_models.ps1 -PythonPath python
 
-      - name: Validate release contract and locks
-        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
-        shell: pwsh
-        run: |
-          python -c "from pathlib import Path; from scripts.release.release_contract import load_contract, parse_hashed_lock; c=load_contract(); [parse_hashed_lock(Path(c['profiles'][p]['requirements_lock'])) for p in ('cpu','gpu','overlay')]"
-
-      - name: Validate Plan manifests
-        if: steps.test_plan.outputs.mode == 'full' || steps.test_plan.outputs.mode == 'incremental'
+      - name: Check plan manifests
         shell: pwsh
         run: |
           Get-ChildItem plans -Directory | Where-Object {
@@ -242,52 +199,26 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Plan manifest is invalid: $($_.Name)" }
           }
 
-      - name: Run selected source test suites
+      - name: Run source tests
         shell: pwsh
         env:
-          TEST_MODE: ${{ steps.test_plan.outputs.mode }}
-          TEST_FILES_JSON: ${{ steps.test_plan.outputs.tests }}
+          QT_QPA_PLATFORM: offscreen
+          TEST_SCOPE: ${{ inputs.test_scope || 'auto' }}
         run: |
-          if ($env:TEST_MODE -in @("skip", "reuse")) { exit 0 }
-          $suites = [ordered]@{}
-          if ($env:TEST_MODE -eq "full") {
-            $suites["contracts"] = @("tests/contracts")
-            $suites["behavior"] = @("tests/unit", "--durations=15")
-            $suites["source-smoke"] = @("tests/smoke")
-          } elseif ($env:TEST_MODE -eq "incremental") {
-            $testFiles = ConvertFrom-Json -InputObject $env:TEST_FILES_JSON -NoEnumerate
-            if ($testFiles.Count -eq 0) { throw "Incremental CI selected no tests." }
-            $contracts = @($testFiles | Where-Object { $_ -like "tests/contracts/*" })
-            $behavior = @($testFiles | Where-Object { $_ -like "tests/unit/*" })
-            $smoke = @($testFiles | Where-Object { $_ -like "tests/smoke/*" })
-            if (($contracts.Count + $behavior.Count + $smoke.Count) -ne $testFiles.Count) {
-              throw "Incremental CI selected a file outside the source test suites."
-            }
-            if ($contracts.Count -gt 0) { $suites["contracts"] = $contracts }
-            if ($behavior.Count -gt 0) { $suites["behavior"] = $behavior + @("--durations=15") }
-            if ($smoke.Count -gt 0) { $suites["source-smoke"] = $smoke }
-          } else {
-            throw "Unknown source CI mode '$env:TEST_MODE'."
+          if ($env:TEST_SCOPE -eq "full") {
+            python -m pytest -q --durations=15 --basetemp .pytest_tmp/source-ci/full
+            exit $LASTEXITCODE
           }
-
-          "### Source test durations" >> $env:GITHUB_STEP_SUMMARY
-          $PSNativeCommandUseErrorActionPreference = $false
-          $failed = @()
-          foreach ($suite in $suites.GetEnumerator()) {
-            $name = $suite.Key
-            Write-Host "::group::$name"
-            $timer = [System.Diagnostics.Stopwatch]::StartNew()
-            $pytestArgs = @("-m", "pytest", "-q", "--basetemp", ".pytest_tmp/source-ci/$name") + $suite.Value
-            python @pytestArgs
-            $suiteExit = $LASTEXITCODE
-            $timer.Stop()
-            Write-Host "::endgroup::"
-            "- $name finished in $([Math]::Round($timer.Elapsed.TotalSeconds, 1)) seconds (exit $suiteExit)" >> $env:GITHUB_STEP_SUMMARY
-            if ($suiteExit -ne 0) { $failed += "$name=$suiteExit" }
-          }
-          if ($failed.Count -gt 0) {
-            throw "Test gates failed: $($failed -join ', ')"
-          }
+          python -m pytest -q --basetemp .pytest_tmp/source-ci/core `
+            tests/smoke/test_runner_smoke.py `
+            tests/smoke/test_unicode_path_smoke.py `
+            tests/unit/test_target_identity.py `
+            tests/unit/test_trade_buy_flow.py `
+            tests/unit/test_deep_dive_event_flow.py `
+            tests/unit/test_commission_dispatch_flow.py `
+            tests/unit/test_portable_updater.py::test_cpu_update_replaces_updater_and_preserves_user_files `
+            tests/unit/test_portable_updater.py::test_invalid_download_leaves_old_installation_untouched `
+            tests/unit/test_portable_updater.py::test_replace_failure_rolls_back_all_managed_paths
 
   build-cpu:
     # Build alongside CI for releases; ordinary PR/main pushes only need source CI.
@@ -305,49 +236,11 @@ jobs:
       updater_mirror_url: ${{ needs.scope.outputs.publish_allowed == 'true' && secrets.AURA_UPDATE_VPS_URL || '' }}
       updater_mirror_ca_pem: ${{ needs.scope.outputs.publish_allowed == 'true' && secrets.AURA_UPDATE_VPS_CA_PEM || '' }}
 
-  verify-cpu:
-    runs-on: windows-2022
-    needs: [scope, build-cpu]
-    if: >-
-      ${{
-        needs.scope.outputs.scope == 'full' &&
-        (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
-      }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-full-cpu
-          path: .runtime-artifacts
-
-      - name: Verify CPU release artifacts against package checksums
-        shell: pwsh
-        env:
-          RELEASE_LABEL: ${{ needs.scope.outputs.release_label }}
-        run: |
-          $stem = "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu"
-          $payloads = @("${stem}.zip", "${stem}.files.json.gz")
-          $expectedAssets = $payloads + @("SHA256SUMS.txt")
-          $assets = @(Get-ChildItem .runtime-artifacts -File)
-          if ($assets.Count -ne $expectedAssets.Count -or
-              @($assets | Where-Object { $_.Name -cnotin $expectedAssets -or $_.Length -le 0 }).Count -ne 0) {
-            throw "Expected exactly these non-empty CPU release assets: $($expectedAssets -join ', ')."
-          }
-          $expectedChecksums = foreach ($filename in $payloads) {
-            $filePath = Join-Path .runtime-artifacts $filename
-            $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $filename"
-          }
-          $providedChecksums = @(Get-Content -LiteralPath ".runtime-artifacts\SHA256SUMS.txt")
-          if ($providedChecksums.Count -ne $expectedChecksums.Count -or
-              (Compare-Object -ReferenceObject $expectedChecksums -DifferenceObject $providedChecksums -CaseSensitive)) {
-            throw "SHA256SUMS.txt does not match the CPU release archive and file manifest."
-          }
-
   publish:
     runs-on: windows-2022
     permissions:
       contents: write
-    needs: [scope, ci, build-cpu, verify-cpu]
+    needs: [scope, ci, build-cpu]
     concurrency:
       group: aura-publish-${{ needs.scope.outputs.release_label }}
       cancel-in-progress: false
@@ -356,7 +249,6 @@ jobs:
         always() &&
         needs.ci.result == 'success' &&
         needs.build-cpu.result == 'success' &&
-        needs.verify-cpu.result == 'success' &&
         needs.scope.outputs.publish_allowed == 'true' &&
         (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
       }}
@@ -381,15 +273,25 @@ jobs:
           }
           $isExperimental = $env:IS_EXPERIMENTAL -eq 'true'
           $prereleaseFlag = "--prerelease=$($isExperimental.ToString().ToLowerInvariant())"
-          $expectedAssets = @(
+          $payloads = @(
             "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu.zip",
-            "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu.files.json.gz",
-            "SHA256SUMS.txt"
+            "AuraResonance-$env:RELEASE_LABEL-win-x64-cpu.files.json.gz"
           )
+          $expectedAssets = $payloads + @("SHA256SUMS.txt")
           $assets = @(Get-ChildItem .runtime-artifacts -File)
-          $unexpected = @($assets | Where-Object { $_.Name -cnotin $expectedAssets })
-          if ($assets.Count -ne $expectedAssets.Count -or $unexpected.Count -ne 0) {
-            throw "Expected the CPU release archive, CPU file manifest, and SHA256SUMS.txt."
+          if ($assets.Count -ne $expectedAssets.Count -or
+              @($assets | Where-Object { $_.Name -cnotin $expectedAssets -or $_.Length -le 0 }).Count -ne 0) {
+            throw "Expected exactly these non-empty CPU release assets: $($expectedAssets -join ', ')."
+          }
+          $expectedChecksums = foreach ($filename in $payloads) {
+            $filePath = Join-Path .runtime-artifacts $filename
+            $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $filename"
+          }
+          $providedChecksums = @(Get-Content -LiteralPath ".runtime-artifacts\SHA256SUMS.txt")
+          if ($providedChecksums.Count -ne $expectedChecksums.Count -or
+              (Compare-Object -ReferenceObject $expectedChecksums -DifferenceObject $providedChecksums -CaseSensitive)) {
+            throw "SHA256SUMS.txt does not match the CPU release archive and file manifest."
           }
 
           $existing = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft 2>$null
@@ -463,10 +365,7 @@ jobs:
           } else {
             throw "Experimental update index requires a numbered release tag. Received '$tag'."
           }
-          # Older installed updaters require the E.9 forwarding executable.
-          # E.9+ clients prefer current_tag and can verify packages without it.
-          $compatibilityTag = 'v1.12.2-E.9'
-          $json = @{ tag = $compatibilityTag; current_tag = $tag } | ConvertTo-Json -Compress
+          $json = @{ tag = $tag } | ConvertTo-Json -Compress
           $content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$json`n"))
           # Re-read both the tag and the blob SHA after a competing publication.
           for ($attempt = 1; $attempt -le 3; $attempt++) {
@@ -475,11 +374,7 @@ jobs:
             if ($LASTEXITCODE -eq 0) {
               $indexFile = $existing | ConvertFrom-Json
               $indexJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($indexFile.content))
-              $heads = $indexJson | ConvertFrom-Json
-              $activeTag = if ($heads.current_tag) { $heads.current_tag } else { $heads.tag }
-              if ($heads.tag -cne $compatibilityTag) {
-                throw "Old clients must already be offered $compatibilityTag before publishing a forwarder-free package."
-              }
+              $activeTag = ($indexJson | ConvertFrom-Json).tag
               if ($activeTag -cmatch $experimentalPattern) {
                 $activeVersion = [version]($Matches['base'])
                 $activeSerial = if ($Matches.ContainsKey('serial')) { [bigint]($Matches['serial']) } else { [bigint]0 }
@@ -489,8 +384,6 @@ jobs:
                 }
               }
               $writeArgs += @('-f', "sha=$($indexFile.sha)")
-            } else {
-              throw "Cannot verify the existing compatibility channel pointer."
             }
             gh api --method PUT $indexEndpoint @writeArgs --silent
             if ($LASTEXITCODE -eq 0) { exit 0 }

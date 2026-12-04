@@ -44,6 +44,9 @@ internal sealed class RunStatusModel
     private bool _hostBusy;
     private bool _connectionLost;
     private bool _notificationPending;
+    private string _activeCid = "";
+    private long _pauseSequence = -1;
+    private string _reconnectState = "";
     private string _connectionIssue = "";
     private Operation? _presented;
     private RuntimeSnapshot _notified;
@@ -155,6 +158,15 @@ internal sealed class RunStatusModel
                 Detail = First(_connectionIssue, "无法连接执行端。")
             }
             : selected?.Snapshot ?? ConnectionStatus();
+        if (!_connectionLost && selected is { Active: true } && Current.State is ("running" or "waiting_confirmation"))
+        {
+            Current = _reconnectState switch
+            {
+                "reconnecting" => Current with { State = _reconnectState, Detail = "正在重连" },
+                "waiting_manual_reconnect" => Current with { State = _reconnectState, Detail = "等待手动重连" },
+                _ => Current
+            };
+        }
 
         if (_notificationPending || !NeedsNotification(selected)) return;
         _notificationPending = true;
@@ -191,7 +203,8 @@ internal sealed class RunStatusModel
         }
         else if (name is "progress" or "result" or "failure")
         {
-            if (!ApplyHostObservation(name, data)) return;
+            var pauseChanged = ApplyRunPause(name, data);
+            if (!ApplyHostObservation(name, data) && !pauseChanged) return;
         }
         else return;
         Refresh();
@@ -202,6 +215,7 @@ internal sealed class RunStatusModel
 
     private void ApplyHostState(JsonObject data)
     {
+        ApplyRunPause("state", data);
         var fromSnapshot = _connected && data.ContainsKey("root_path");
         if (!fromSnapshot) _hostBusy = Flag(data, "busy") || Flag(data, "workflow_active");
         _connected = true;
@@ -259,6 +273,28 @@ internal sealed class RunStatusModel
             ApplyHostObservation("result", result, fromSnapshot: true);
         if (fromSnapshot) return;
         ClearHostTool();
+    }
+
+    private bool ApplyRunPause(string name, JsonObject data)
+    {
+        var previous = _reconnectState;
+        var cid = Text(data, "cid");
+        if ((name == "state" && !Flag(data, "busy")) || (name == "result" && cid == _activeCid) ||
+            (name == "state" && cid != _activeCid) || Text(data, "phase") == "dispatched" && cid != _activeCid)
+        {
+            _activeCid = name == "result" ? "" : cid;
+            _pauseSequence = -1;
+            _reconnectState = "";
+        }
+
+        if (cid.Length > 0 && cid == _activeCid && data["pause"] is JsonObject pause &&
+            Text(pause, "cid") == cid && pause["sequence"] is JsonValue number &&
+            number.TryGetValue<long>(out var sequence) && sequence > _pauseSequence)
+        {
+            _pauseSequence = sequence;
+            _reconnectState = Text(pause, "state");
+        }
+        return previous != _reconnectState;
     }
 
     private void ClearHostTool()

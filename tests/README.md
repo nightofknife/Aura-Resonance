@@ -10,15 +10,18 @@ The repository separates tests by the kind of guarantee they provide:
   compatibility checks. These answer whether the source runtime can operate.
 
 Packaged executable smoke checks remain in `scripts/release/validate_release.py`
-and run after PyInstaller assembly. GitHub Actions uses
-`.github/ci-test-groups.json` to select the affected contract and behavior tests
-plus basic source smoke for mapped changes. Formal releases run every source
-suite. Experimental releases can reuse successful source CI from the same
-`main` commit. Each release also requires the packaged checks to pass.
+and run after PyInstaller assembly. GitHub Actions runs a small source suite from
+`.github/workflows/release.yml` on pull requests, pushes to `main`, and releases.
+It covers runner startup and task execution, Unicode paths, input target identity,
+freight purchases, Deep Dive events, commission dispatch, and update recovery.
+Use `scope=ci` and `test_scope=full` to run every source test in Actions, or run
+`python -m pytest tests -q --basetemp .pytest_tmp/full` from the repository root.
 
 Test doubles for framework services should implement the public interface they
-stand in for. Avoid assertions on raw workflow source or private implementation
-details unless that exact structure is the documented contract.
+stand in for. Exercise rejected inputs at the boundary that accepts them and
+use inputs that can reach downstream helpers. Keep separate cases for distinct
+failure modes. Check related outputs from the same execution together and use
+representative inputs when they exercise the same path.
 
 ### Freight tree in the Windows status page
 

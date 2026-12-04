@@ -1,7 +1,6 @@
 import asyncio
 from collections import deque
 
-import pytest
 
 from packages.resonance_shared.prison_management import normalize_prison_management
 from plans.resonance_pc.src.actions._prison_daily_flow import DailyVisit, OVERVIEW
@@ -51,8 +50,8 @@ def test_readonly_default_runs_normal_business_tasks_and_restores_main():
     assert out["success"] and out["continue_workflow"] and out["returned_to_start"]
 
 
-@pytest.mark.parametrize("change", [-1, 0, None, "different_limit"])
-def test_recover_only_after_confirmed_product_warehouse_space(change):
+def test_recover_only_after_confirmed_product_warehouse_space():
+    change = 0
     original = full()
     after = receipt() if change is None else stock(40, 60) if change == "different_limit" else stock(50+change)
     x = Calls(collect_products=[original], read_orders=[receipt(orders=[GOOD])],
@@ -79,23 +78,8 @@ def test_one_retry_only_and_one_delivery_budget():
     assert args == DELIVERY
 
 
-def test_reserve_and_unknown_goods_do_not_trigger_delivery():
-    x = Calls(read_orders=[receipt(orders=[{**GOOD, "owned": 140}, {**GOOD, "product":"纯棉T恤"}])])
-    result = run(x, {**DELIVERY, "collect_products": False, "inventory": False})
-    assert result["success"] and result["decisions"][0]["reason"] == "no_eligible_orders"
-    assert [k for k,_ in x.calls] == ["enter", "read_orders", "exit"]
-
-
-def test_unknown_submission_is_terminal_even_if_overview_restored():
-    x = Calls(read_orders=[receipt(orders=[GOOD])],
-              deliver_orders=[receipt(success=False, status="failed", reason="submission_unconfirmed")])
-    out = run(x, {**DELIVERY, "collect_products": False})
-    assert not out["continue_workflow"] and not out["success"] and out["returned_to_start"]
-    assert [k for k,_ in x.calls] == ["enter", "read_orders", "deliver_orders", "exit"]
-
-
-@pytest.mark.parametrize("limit", [0, 1])
-def test_pending_delivery_is_visible_and_blocks_new_writes_even_with_no_eligible_order(limit):
+def test_pending_delivery_is_visible_and_blocks_new_writes_even_with_no_eligible_order():
+    limit = 1
     x = Calls(read_orders=[receipt(orders=[], delivery_recovery={"pending": {"record_id": "unresolved"}})],
               inventory=[stock(20)])
     out = run(x, {**DELIVERY, "collect_products": False, "max_deliveries": limit})

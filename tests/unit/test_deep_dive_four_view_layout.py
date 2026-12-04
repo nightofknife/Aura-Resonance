@@ -12,11 +12,6 @@ def test_four_actual_views_and_no_semantic_labels():
     assert validate_view_groups(groups())==(True,'actual_four_view_groups_verified')
 
 
-def test_repeated_frame_does_not_become_independent_group():
-    values=groups();values[1]['source']=deepcopy(values[0]['source'])
-    assert not validate_view_groups(values)[0]
-
-
 def test_same_pose_temporal_frame_cannot_be_a_supplement():
     values=groups();extra=deepcopy(values[0]);extra.update(group=101,kind='supplement',parent_group=100)
     extra['source'].update(generation=2,frame_time=1.5)

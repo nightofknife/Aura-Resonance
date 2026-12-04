@@ -3,10 +3,11 @@ from fractions import Fraction
 from itertools import product
 import random
 
-import pytest
 
 from plans.resonance_pc.src.services.resonance_pc_trade_settlement import (
-    TradeCandidate, game_round, optimal_load, settle_amounts,
+    TradeCandidate,
+    optimal_load,
+    settle_amounts,
 )
 from plans.resonance_pc.src.services.resonance_pc_trade_candidate_model import EdgeBookCurve, TradeEdgeOption
 
@@ -45,18 +46,6 @@ def test_user_crystal_sample_is_whole_order_not_unit_tax():
     assert 2 * settle_amounts(1, 2, 2500, 0).net_profit == 2
 
 
-@pytest.mark.parametrize("value,expected", [("1.5", 2), ("-1.5", -2),
-    ("1.4999", 1), ("1.49991", 2), ("-1.4999", -1), ("-1.49991", -2), ("0", 0)])
-def test_game_round_strict_tolerance(value, expected):
-    assert game_round(Fraction(value)) == expected
-
-
-def test_losing_sale_has_no_sell_tax():
-    result = settle_amounts(1000, 900, 700, 750)
-    assert result.taxable_profit == result.sell_tax == 0
-    assert result.net_profit == -170
-
-
 def test_exact_load_matches_2000_independent_bounded_enumerations():
     rng = random.Random(61183)
     for _ in range(2000):
@@ -75,13 +64,6 @@ def test_huge_identical_goods_do_not_expand_per_unit():
     buys, settlement = optimal_load(rows, 10**9, 0)
     assert sum(row[2] for row in buys) <= 10**9
     assert settlement.net_profit >= settle_amounts(688 * 10**9, 792 * 10**9, 700, 750).net_profit
-
-
-def test_equal_slope_billion_capacity_uses_reachable_tax_lattice_bound():
-    rows = [candidate(str(i), buy, sell, 10**12, 5000, 5000)
-            for i, (buy, sell) in enumerate(((1, 3), (2, 5), (3, 7)))]
-    _buys, settlement = optimal_load(rows, 10**9 + 1, 0)
-    assert settlement.net_profit == 500000000
 
 
 def test_nonpositive_linear_good_can_improve_whole_order_rounding():

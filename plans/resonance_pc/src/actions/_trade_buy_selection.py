@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 import cv2
 import numpy as np
+from packages.aura_core.scheduler.run_control import InputNotSent, business_monotonic
 
 
 MATCH_THRESHOLD = .92
@@ -186,7 +187,7 @@ class _Selection:
                                          template_image=template, **_match_args())
 
     def confirm(self, item, rect):
-        deadline = time.monotonic() + 1.6
+        deadline = business_monotonic(time.monotonic) + 1.6
         frame = None
         for _ in range(8):
             self.pause(.2)
@@ -196,7 +197,7 @@ class _Selection:
             self.event("selection_probe", product_id=item.product_id, score=float(hit.confidence))
             if matched:
                 return True, frame
-            if time.monotonic() >= deadline:
+            if business_monotonic(time.monotonic) >= deadline:
                 break
         return False, frame
 
@@ -208,7 +209,16 @@ class _Selection:
         y = icon_top + ICON_SIZE[1]//2
         for attempt in (1, 2):
             self.check_cancelled()
-            self.app.click(x=x, y=y)
+            while True:
+                try:
+                    self.app.click(x=x, y=y)
+                    break
+                except InputNotSent:
+                    frame = self.capture()
+                    if _match_ok(self.in_row(frame, item.selected, rect)):
+                        return True, frame
+                    if not _match_ok(self.in_row(frame, item.available, rect)):
+                        return False, frame
             self.event("product_clicked", product_id=item.product_id, attempt=attempt,
                        click_target="row_blank", template_rect=list(rect), x=x, y=y)
             confirmed, frame = self.confirm(item, rect)

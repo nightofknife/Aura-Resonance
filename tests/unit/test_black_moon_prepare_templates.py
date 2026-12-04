@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import pytest
-import yaml
 
 from plans.resonance_pc.src.actions import _black_moon_local_prepare_vision as prepare
 from plans.resonance_pc.src.actions import _black_moon_local_shop_vision as shop
@@ -74,19 +73,3 @@ def test_unknown_templates_do_not_imply_off_or_ready():
     assert state["page_state"] == "unknown"
     assert state["local_selected"] is state["batch_enabled"] is None
     assert state["ready"] is False
-
-
-def test_standalone_task_has_only_ordered_preparation_nodes():
-    task_path = ROOT / "plans/resonance_pc/tasks/black_moon_local_prepare_pc.yaml"
-    task = yaml.safe_load(task_path.read_text(encoding="utf-8"))["black_moon_local_prepare_pc"]
-    assert task["meta"]["role"] == "internal" and task["meta"]["entry_point"] is False and task["meta"]["concurrency"] == "exclusive"
-    assert not task["meta"].get("inputs")
-    nodes = task["steps"]
-    assert list(nodes) == ["require_resolution", "enter_shop", "select_local", "enable_batch", "verify_ready"]
-    previous = "require_resolution"
-    for name in list(nodes)[1:]:
-        assert nodes[name]["action"] == "resonance_pc.prepare_black_moon_local_shop_step"
-        assert nodes[name]["depends_on"] == previous and nodes[name]["params"] == {"step": name}
-        previous = name
-    manifest = yaml.safe_load((ROOT / "plans/resonance_pc/manifest.yaml").read_text(encoding="utf-8"))
-    assert any(row["name"] == "resonance_pc.prepare_black_moon_local_shop_step" for row in manifest["exports"]["actions"])

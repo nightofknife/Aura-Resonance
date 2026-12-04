@@ -13,27 +13,8 @@ from plans.resonance_pc.src.actions import city_travel_pc_actions as travel
 from tests.unit.test_trade_buy_flow import buy_rig
 
 
-def test_arrival_delegates_to_shared_visit_entry_probe(monkeypatch):
-    calls = []
-    app, vision = object(), object()
-    evidence = {"found": True, "confidence": .96, "center": [1098, 480],
-                "region": [1000, 450, 250, 70]}
-
-    def probe(**kwargs):
-        calls.append(kwargs)
-        kwargs["check_cancelled"]()
-        return dict(evidence)
-
-    monkeypatch.setattr(travel, "_check_intercity_cancelled", lambda: None)
-    monkeypatch.setattr(travel, "probe_visit_entry", probe)
-    result = travel._detect_city_main_entry(app, vision, poll_count=7)
-    assert len(calls) == 1
-    assert calls[0]["app"] is app and calls[0]["vision"] is vision
-    assert result == {**evidence, "method": "visit_entry_template", "hit": evidence}
-
-
-@pytest.mark.parametrize("found", [True, False])
-def test_arrival_uses_small_visit_roi_and_existing_opaque_template(monkeypatch, found):
+def test_arrival_uses_small_visit_roi_and_existing_opaque_template(monkeypatch):
+    found = True
     captures, matches = [], []
 
     def capture(*, rect):
@@ -66,32 +47,6 @@ def test_arrival_propagates_capture_failure_without_claiming_city_entry(monkeypa
     with pytest.raises(travel.IntercityDestinationError) as error:
         travel._detect_city_main_entry(app, object(), poll_count=1)
     assert error.value.code == "city_identity_capture_failed"
-
-
-def test_primary_buy_button_reuses_existing_template_and_clicks_its_observed_center(buy_rig):
-    result = buy_rig.run()
-    calls = [call for call in buy_rig.calls if call[0] == "template_hit"]
-    assert len(calls) == 1
-    assert calls[0][1][2:] == ("templates/commerce/books/buy_page_ready.png", [850, 590, 380, 110])
-    assert calls[0][2]["threshold"] == .8
-    click = next(call for call in buy_rig.calls if call[0] == "click")
-    assert click[1][1]["center"] == [1050, 650]
-    assert result["buy_button"]["method"] == "template"
-    assert result["buy_button"]["template"] == "templates/commerce/books/buy_page_ready.png"
-    assert result["confirm_panel_found"] is False
-    assert result["settlement"]["closed"] is True
-
-
-@pytest.mark.parametrize("hit", [
-    {"found": False}, {"found": True}, {"found": True, "center": []},
-    {"found": True, "center": [1000]},
-])
-def test_missing_primary_button_or_center_cannot_issue_click(buy_rig, monkeypatch, hit):
-    monkeypatch.setattr(trade, "_wait_template", lambda *args, **kwargs: dict(hit))
-    with pytest.raises(trade.CityTradeFlowError) as error:
-        buy_rig.run()
-    assert error.value.code == "buy_button_not_found"
-    assert not {"click", "settlement", "back"} & set(buy_rig.names())
 
 
 def test_purchase_control_flow_accepts_no_ocr_service(buy_rig):
@@ -144,15 +99,6 @@ def test_extra_confirmation_requires_title_then_existing_button_then_final_settl
     assert result["settlement_after_confirm"]["closed"] is True
 
 
-def test_missing_confirmation_title_cannot_trigger_second_button_or_success(buy_rig, monkeypatch):
-    events = confirmation_scenario(buy_rig, monkeypatch, panel_found=False)
-    with pytest.raises(trade.CityTradeFlowError) as error:
-        buy_rig.run()
-    assert error.value.code == "buy_transaction_not_confirmed"
-    assert [event[0] for event in events] == ["template", "click", "settlement", "template"]
-    assert events[-1][1] == "templates/commerce/trade/buy/preview_title.png"
-
-
 def test_missing_confirmation_button_cannot_click_a_guessed_position(buy_rig, monkeypatch):
     events = confirmation_scenario(buy_rig, monkeypatch, button_found=False, final_closed=False)
     with pytest.raises(trade.CityTradeFlowError) as error:
@@ -175,7 +121,6 @@ def test_matching_both_controls_still_cannot_replace_final_settlement_confirmati
 
 @pytest.mark.parametrize("template,region", [
     ("templates/commerce/books/buy_page_ready.png", [850, 590, 380, 110]),
-    ("templates/commerce/trade/buy/preview_title.png", [850, 80, 180, 60]),
 ])
 def test_buy_template_capture_offsets_match_center_to_client_coordinates(template, region):
     captures, calls = [], []

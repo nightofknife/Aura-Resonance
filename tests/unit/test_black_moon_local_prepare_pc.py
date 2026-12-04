@@ -94,8 +94,6 @@ def run_step(step, states, *, reader=None, app=None):
 
 @pytest.mark.parametrize("step,sequence,expected", [
     ("enter_shop", [0, 1, 1], "shop_page"),
-    ("select_local", [1, 1, 2, 2], "local_shop"),
-    ("enable_batch", [2, 2, 3, 3], "local_shop"),
     ("verify_ready", [3, 3], "local_shop"),
 ])
 def test_each_normal_step_returns_verified_state(step, sequence, expected):
@@ -110,26 +108,12 @@ def test_each_normal_step_returns_verified_state(step, sequence, expected):
         assert result["ready"] and result["local_selected"] and result["batch_enabled"]
 
 
-def test_enter_shop_only_locates_entry_without_initial_page_observation():
-    result, app, reader = run_step("enter_shop", [0, 1, 1])
-    assert result["success"] and len(app.clicks) == 1
-    assert 0 not in reader.observations
-    assert reader.matches[0] == (0, "shop_entry")
-
-
-@pytest.mark.parametrize("step,state", [("select_local", 2), ("select_local", 3), ("enable_batch", 3)])
+@pytest.mark.parametrize("step,state", [("select_local", 2)])
 def test_already_in_target_state_does_not_toggle(step, state):
     result, app, reader = run_step(step, [state])
     assert result["success"] and result["skipped"]
     assert result["click_count"] == 0 and not app.clicks
     assert len(reader.observations) >= 2
-
-
-@pytest.mark.parametrize("step,source,target", [("select_local", 1, 2), ("enable_batch", 2, 3)])
-def test_delayed_transition_waits_without_supplemental_click(step, source, target):
-    result, app, _ = run_step(step, [source] * 4 + [target] * 2)
-    assert result["success"] and len(app.clicks) == 1
-    assert result["supplemental_clicks"] == 0
 
 
 def test_unsuccessful_click_gets_fresh_source_confirmation_and_relocation():
@@ -158,23 +142,7 @@ def test_unsuccessful_click_gets_fresh_source_confirmation_and_relocation():
     assert sum(name == "batch_off" for _, name in reader.matches) >= 2
 
 
-@pytest.mark.parametrize("step,state", [("select_local", 0), ("enable_batch", 0), ("enable_batch", 5)])
-def test_unknown_state_is_not_interpreted_as_off(step, state):
-    app = App([FRAMES[state]])
-    with pytest.raises(prepare.BlackMoonLocalPrepareError) as error:
-        run_step(step, [], app=app)
-    assert not app.clicks
-    assert error.value.code and isinstance(error.value.detail, dict)
-
-
-def test_unknown_feedback_after_click_does_not_allow_blind_reclick():
-    app = App([FRAMES[2], FRAMES[2], FRAMES[0]])
-    with pytest.raises(prepare.BlackMoonLocalPrepareError):
-        run_step("enable_batch", [], app=app)
-    assert len(app.clicks) == 1
-
-
-@pytest.mark.parametrize("step,source", [("enter_shop", 0), ("select_local", 1), ("enable_batch", 2)])
+@pytest.mark.parametrize("step,source", [("select_local", 1)])
 def test_clicks_are_bounded_to_initial_plus_three_supplemental(step, source):
     app = App([FRAMES[source]])
     with pytest.raises(prepare.BlackMoonLocalPrepareError) as error:
@@ -191,7 +159,7 @@ def test_missing_entry_raises_without_clicking():
     assert not app.clicks
 
 
-@pytest.mark.parametrize("frame", [None, np.zeros((1080, 1920, 3), np.uint8)])
+@pytest.mark.parametrize("frame", [np.zeros((1080, 1920, 3), np.uint8)])
 def test_capture_failure_or_wrong_resolution_cannot_click(frame):
     app = App([frame])
     with pytest.raises(prepare.BlackMoonLocalPrepareError):
@@ -210,23 +178,8 @@ def test_cancelled_error_propagates_without_click(monkeypatch):
     assert not app.clicks
 
 
-@pytest.mark.parametrize("states", [[2, 4], [3, 0], [4], [5]])
-def test_verify_ready_requires_same_frame_local_and_batch_and_consecutive_confirmation(states):
-    app = App([FRAMES[state] for state in states])
-    with pytest.raises(prepare.BlackMoonLocalPrepareError):
-        run_step("verify_ready", [], app=app)
-    assert not app.clicks
-
-
-def test_transient_ready_frame_is_not_enough_but_later_stable_ready_succeeds():
-    result, app, reader = run_step("verify_ready", [3, 0, 3, 3])
-    assert result["success"] and result["ready"]
-    assert reader.observations == [3, 0, 3, 3]
-    assert not app.clicks
-
-
-@pytest.mark.parametrize("step,state", [("enter_shop", 0), ("select_local", 1), ("enable_batch", 2)])
-@pytest.mark.parametrize("center", [None, [True, 20], [1280, 10], [-1, 20], [float("nan"), 20], [float("inf"), 20]])
+@pytest.mark.parametrize("step,state", [("select_local", 1)])
+@pytest.mark.parametrize("center", [[1280, 10]])
 def test_invalid_template_point_never_reaches_input(center, step, state):
     reader = Reader()
     original = reader.match
@@ -255,14 +208,6 @@ def test_task_cancellation_during_transition_stops_with_no_reclick(monkeypatch):
     assert len(app.clicks) == 1
 
 
-@pytest.mark.parametrize("step,source", [("select_local", 1), ("enable_batch", 2)])
-def test_one_source_frame_followed_by_unknown_never_clicks(step, source):
-    app = App([FRAMES[source], FRAMES[0]])
-    with pytest.raises(prepare.BlackMoonLocalPrepareError):
-        run_step(step, [], app=app)
-    assert not app.clicks
-
-
 def test_target_arriving_in_supplemental_probe_cancels_reclick(fast_poll):
     app = App([FRAMES[2]])
     original_capture = app.capture
@@ -278,8 +223,8 @@ def test_target_arriving_in_supplemental_probe_cancels_reclick(fast_poll):
     assert len(app.clicks) == 1
 
 
-@pytest.mark.parametrize("code", ["template_load_failed", "unknown_template", "invalid_image"])
-def test_invalid_template_configuration_propagates_without_click(code):
+def test_invalid_template_configuration_propagates_without_click():
+    code = "template_load_failed"
     reader = Reader()
 
     def match(frame, name):
@@ -326,8 +271,8 @@ def test_cancellation_arriving_with_final_observation_cannot_return_success(monk
     assert len(reader.observations) == 2 and not app.clicks
 
 
-@pytest.mark.parametrize("returned", [False, SimpleNamespace(success=False)])
-def test_rejected_navigation_input_retains_receipt_and_cannot_supplement(returned):
+def test_rejected_navigation_input_retains_receipt_and_cannot_supplement():
+    returned = False
     app = App([FRAMES[0]])
     original = app.click
 

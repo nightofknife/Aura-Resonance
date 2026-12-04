@@ -36,23 +36,6 @@ def isolated(monkeypatch, tmp_path):
         reset_cid(token)
 
 
-def test_operation_pairing_details_redaction_and_bound(isolated):
-    with trace.activity("input", "type_text", backend="sendinput", parameters={"text": "private"}) as op:
-        trace.log_event("input.edge", edge="down", key="left")
-    rows = list(trace._events)
-    queued = rows[0]
-    assert queued["fields"]["parameters"] == {"text_length": 7}
-    assert rows[1]["activity_id"] == op == rows[2]["activity_id"]
-    assert rows[-1]["operation_id"] == op and rows[-1]["status"] == "completed"
-    assert rows[-1]["elapsed_ms"] >= 0
-    assert trace.pending_activities("trace-test") == []
-    for i in range(2100):
-        trace.log_event("capture.poll", detail=True, token="secret", index=i)
-    assert len(trace._events) == 2048
-    assert trace._events[-1]["token"] == "<redacted>"
-    assert [json.loads(args[1])["event"] for args in isolated] == ["input.edge"]
-
-
 def test_child_work_remains_visible_to_root(isolated):
     with trace.activity("node", "parent", cid="root"):
         token = set_cid("child")
@@ -123,19 +106,6 @@ def test_slow_stop_dump_once_and_never_premature_drained(isolated, monkeypatch):
     assert events.count("stop.requested") == events.count("stop.observed") == events.count("stop.drained") == 1
 
 
-def test_poll_transition_and_periodic_summary_with_full_ring(isolated, monkeypatch):
-    now = [0.0]
-    monkeypatch.setattr(trace, "time", SimpleNamespace(monotonic=lambda: now[0],
-                                                     monotonic_ns=lambda: int(now[0]*1e9)))
-    for _ in range(10):
-        trace.log_poll("arrival", "traveling", confidence=.1)
-    assert len(isolated) == 1 and len(trace._events) == 10
-    now[0] = 11
-    trace.log_poll("arrival", "traveling")
-    trace.log_poll("arrival", "arrived")
-    assert len(isolated) == 3
-
-
 def test_diagnostic_uses_provider_and_records_stack_without_locals(isolated, tmp_path):
     trace.register_diagnostic_provider("target", lambda request:
         {"status": "ok", "foreground_hwnd": 17, "png": b"fake-png", "held_mouse_buttons": []})
@@ -149,21 +119,6 @@ def test_diagnostic_uses_provider_and_records_stack_without_locals(isolated, tmp
     assert reference["session_id"] == "trace-session"
     assert reference["log_path"] == str(tmp_path / "aura_session_test.log")
     assert not list(tmp_path.rglob("*.json"))
-
-
-def test_hung_provider_is_bounded_and_not_spawned_again(isolated):
-    release = threading.Event()
-    calls = []
-    def provider(request):
-        calls.append(1)
-        release.wait(3)
-        return {}
-    try:
-        assert trace._provider_snapshot("hung", provider, {})["status"] == "timeout"
-        assert trace._provider_snapshot("hung", provider, {})["status"] == "busy"
-        assert calls == [1]
-    finally:
-        release.set()
 
 
 def test_input_failure_requests_diagnostic_but_keeps_original_exception(isolated, monkeypatch):

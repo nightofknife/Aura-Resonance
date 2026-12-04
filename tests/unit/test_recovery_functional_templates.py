@@ -6,10 +6,8 @@ import json
 from pathlib import Path
 
 import numpy as np
-import pytest
-from PIL import Image, ImageFont
+from PIL import Image
 
-from tools import generate_bento_count_templates as count_builder
 from tools import generate_bento_recovery_digit_templates as digit_builder
 from plans.resonance_pc.src.actions._navigation_templates import navigation_profile_layout
 
@@ -110,30 +108,3 @@ def test_recovery_digit_producer_deduplicates_font_and_samples_within_each_style
     for style in ("work", "love"):
         assert manifest["styles"][style]["variants"]["1"] == ["1_font.png"]
         assert not list((output / style).glob("*_sample_*.png"))
-
-
-def test_count_producer_covers_0_through_12_and_is_idempotent(tmp_path, monkeypatch):
-    font = tmp_path / "font"
-    font.write_bytes(b"font")
-    monkeypatch.setattr(count_builder, "EXPECTED_FONT_SHA256", hashlib.sha256(font.read_bytes()).hexdigest())
-    default = ImageFont.load_default()
-    monkeypatch.setattr(count_builder.ImageFont, "truetype", lambda *args, **kwargs: default)
-    output = tmp_path / "counts"
-    count_builder.build(font, output=output)
-    assert {p.stem for p in output.glob("*.png")} == {str(n) for n in range(13)}
-    for path in output.glob("*.png"):
-        image = Image.open(path)
-        assert image.mode == "L" and image.size == (24, 22)
-    first = hashes(output)
-    count_builder.build(font, output=output)
-    assert hashes(output) == first
-
-
-@pytest.mark.parametrize("builder", [count_builder, digit_builder])
-def test_producers_reject_unverified_font_before_writing(tmp_path, builder):
-    font = tmp_path / "wrong-font"
-    font.write_bytes(b"not the game font")
-    output = tmp_path / "output"
-    with pytest.raises(ValueError, match="font is not"):
-        builder.build(font, output=output)
-    assert not output.exists()

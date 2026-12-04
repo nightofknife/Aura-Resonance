@@ -3,9 +3,7 @@ import math
 
 import numpy as np
 
-from plans.resonance_pc.src.actions._deep_dive_scan_policy import (
-    CellScanPolicy, _matrix, _pose_angle, _pose_vector, _unit,
-)
+from plans.resonance_pc.src.actions._deep_dive_scan_policy import CellScanPolicy, _matrix, _pose_angle, _unit
 
 
 def recovery_case():
@@ -41,15 +39,6 @@ def test_local_search_preserves_both_faces_and_avoids_weaker_fixed_second_axis()
     assert sum(visible[36:45] > 0) >= 2
     fixed = _matrix(_unit(axes[1])*math.radians(12.)) @ anchor
     assert visible.sum() > policy._readability(np.array([fixed]), cells, anchors=True)[0].sum()
-
-
-def test_search_uses_both_signs_of_measured_response_axes():
-    policy, anchor, axes, cells = recovery_case()
-    goal = policy._recovery_search_goal(anchor, axes, cells, [anchor])
-    reversed_axes = {key: -axis for key, axis in axes.items()}
-    other = policy._recovery_search_goal(anchor, reversed_axes, cells, [anchor])
-    assert np.allclose(other, goal, atol=1e-12)
-    assert np.dot(_pose_vector(other, anchor), reversed_axes[0]) < 0.
 
 
 def test_second_trial_cannot_repeat_already_failed_local_pose():

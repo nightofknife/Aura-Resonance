@@ -272,7 +272,7 @@ class EmbeddedGameRunner:
         return runtime.cancel_task(str(cid))
 
     def request_battle_stop(self, cid: str) -> Dict[str, Any]:
-        """Request cooperative stop inside this worker; never latch core cancel."""
+        """Request cooperative battle stop, or cancel an already blocked run."""
         from packages.resonance_shared.battle_control import request_stop
 
         row = self.get_run(str(cid))
@@ -283,6 +283,9 @@ class EmbeddedGameRunner:
         if (str(row.get("status") or "").lower() in _TERMINAL_STATUSES
                 and row.get("execution_pending") is not True):
             return {"status": "success", "cid": str(cid), "soft_stop_requested": False, "already_finished": True}
+        if row.get("pause", {}).get("state", "running") != "running":
+            result = self.cancel_task(str(cid))
+            return {**result, "cid": str(cid), "paused_cancel_requested": result.get("status") == "success"}
         if not request_stop(str(cid), allow_pending=True):
             raise RuntimeError("Battle stop request could not be registered")
         return {"status": "success", "cid": str(cid), "soft_stop_requested": True}
@@ -364,6 +367,7 @@ class EmbeddedGameRunner:
     def get_run(self, cid: str) -> Dict[str, Any]:
         runtime = self._ensure_runtime()
         from packages.aura_core.scheduler.cancellation import has_pending_sync_actions
+        from packages.aura_core.scheduler.run_control import get_pause_snapshot
         from packages.aura_core.observability.runtime_trace import pending_activities
 
         row = _normalize_run_row(runtime.get_run_detail(cid))
@@ -371,6 +375,9 @@ class EmbeddedGameRunner:
         pending = pending_activities(cid)
         row["pending_activities"] = pending
         row["execution_pending"] = bool(pending) or has_pending_sync_actions(cid)
+        pause = get_pause_snapshot(cid)
+        if pause is not None:
+            row["pause"] = pause
         return row
 
     def close_task_input(self, cid: str) -> bool:

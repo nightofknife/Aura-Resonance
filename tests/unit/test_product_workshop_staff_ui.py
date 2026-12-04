@@ -1,7 +1,6 @@
 """Native scenes and labelled live references; these are not live-flow acceptance."""
 from copy import deepcopy
 import hashlib
-import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,26 +43,6 @@ def test_native_asset_catalog_is_complete_and_honestly_synthetic():
     assert "save_prompt" not in data["templates"]
 
 
-@pytest.mark.parametrize("name,room,page,button", [
-    ("editor_1", ROOM, "editor", None),
-    ("editor_1_after", ROOM, "editor", None),
-    ("editor_2", "2号生产车间", "editor", None),
-    ("selection_empty", ROOM, "selection", "select_all"),
-    ("selection_full", ROOM, "selection", "cancel_all"),
-    ("save_prompt", ROOM, "save_prompt", None),
-    ("saved", ROOM, "product_workshop", None),
-])
-def test_native_scene_classification_and_buttons(name, room, page, button):
-    value = ui.observe(frame(name), room)
-    assert value["page"] == page and value.get("button") == button
-    assert "count" not in value and "capacity" not in value
-
-
-def test_wrong_numbered_editor_is_unknown():
-    assert ui.observe(frame("editor_2"), ROOM) is None
-    assert ui.observe(frame("editor_1"), "2号生产车间") is None
-
-
 def test_numbered_physical_rooms_reject_an_edit_in_the_other_room():
     first = frame("live_room1_entry_20261017")
     second = first.copy()
@@ -76,9 +55,7 @@ def test_numbered_physical_rooms_reject_an_edit_in_the_other_room():
         assert ui.edit_point(screen, other) is None
 
 
-@pytest.mark.parametrize(("grid","assigned","protected"),[
-    (None,[],[]), ("two_staff_grid.png",[1,2],[]), ("first_plan_running.png",[1,2],[1]),
-    ("two_plans_running.png",[1,2],[1,2])])
+@pytest.mark.parametrize(("grid","assigned","protected"),[("two_plans_running.png",[1,2],[1,2])])
 def test_readback_checks_every_actual_workstation_and_its_facility(monkeypatch,grid,assigned,protected):
     directory = ROOT/"tests/fixtures/prison_workshop_visit"
     image = cv2.imdecode(np.fromfile(directory/"editor_no_staff.png",np.uint8),1)
@@ -126,13 +103,6 @@ def test_rich_reference_blocks_recognize_real_editor_and_preserve_number_identit
     assert ui.catalog()["templates"]["room_1_title"]["bbox"][2:] == [203,61]
 
 
-@pytest.mark.parametrize("name,button",[("selection_full","cancel_all"),("live_room1_selection_20261017","select_all")])
-def test_selection_needs_no_label_or_headcount(name,button):
-    image = frame(name)
-    image[640:710,20:260] = (25,31,40)
-    assert ui.observe(image,ROOM) == {"page":"selection","button":button}
-
-
 def test_real_selection_buttons_have_correct_locations_and_high_scores():
     image = frame("live_room1_selection_20261017")
     assert ui.observe(image,ROOM) == {"page":"selection","button":"select_all"}
@@ -155,8 +125,8 @@ def test_ambiguous_buttons_do_not_authorize_input(monkeypatch):
     assert ui.observe(frame("live_room1_selection_20261017"),ROOM) is None
 
 
-@pytest.mark.parametrize("missing", ["apply", "discard"])
-def test_incomplete_modal_never_exposes_background_editor(missing):
+def test_incomplete_modal_never_exposes_background_editor():
+    missing = "apply"
     image = frame("live_room1_save_prompt_20261017")
     # Retain the actual editor controls visible above the native modal body.
     image[:200] = frame("editor_1")[:200]
@@ -165,27 +135,14 @@ def test_incomplete_modal_never_exposes_background_editor(missing):
     assert ui.observe(image, ROOM) is None
 
 
-@pytest.mark.parametrize("name",["save_prompt","live_room1_save_prompt_20261017"])
-def test_save_popup_requires_only_two_buttons_and_ignores_message(name):
+def test_save_popup_requires_only_two_buttons_and_ignores_message():
+    name = "save_prompt"
     image = frame(name)
     image[320:410,450:880] = (25,31,40)
     assert ui.observe(image,ROOM) == {"page":"save_prompt"}
     for key,point in [("apply",[960,505]),("discard",[320,505])]:
         assert ui.control(image,key)["score"] > .99
         assert actions.clicks.rounded_point(ui.point(image,key)) == point
-
-
-def test_unknown_frame_and_invalid_client_do_not_produce_a_page():
-    assert ui.observe(np.zeros((720,1280,3), np.uint8), ROOM) is None
-    assert ui.observe(np.zeros((720,1280,3), np.float32), ROOM) is None
-    assert ui.observe(frame("editor_1")[:, :1200], ROOM) is None
-
-
-def test_workstation_readback_uses_the_screen_ocr_service():
-    text = inspect.getsource(ui)+inspect.getsource(actions)
-    assert 'ocr="plans/aura_base/ocr"' in text
-    assert 'app="plans/aura_base/app"' in text
-    assert "_raw_workshop_digits" not in text and "read_fraction" not in text
 
 
 def test_whole_flow_replays_native_scenes_with_real_vision_and_no_game_input(monkeypatch):

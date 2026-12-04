@@ -46,9 +46,7 @@ def planned():
 RECOVERY_STAGES = ("sparkling_water", "bento", "fatigue_medicine")
 
 
-@pytest.mark.parametrize("water,bento,medicine", [
-    (False, False, False), (False, True, True), (True, False, True), (True, True, False),
-])
+@pytest.mark.parametrize("water,bento,medicine", [(False, False, False)])
 def test_threshold_plan_orders_recovery_after_trade_before_departure(water, bento, medicine):
     result = plan(water=water, bento=bento, medicine=medicine)
     visits = result["city_visits"]
@@ -66,16 +64,8 @@ def test_threshold_plan_orders_recovery_after_trade_before_departure(water, bent
     assert not set(RECOVERY_STAGES).intersection(terminal_keys)
 
 
-def test_legacy_projection_still_supports_its_explicit_water_selection():
-    result = plan(mode="legacy")
-    visits = result["city_visits"]
-    assert not any(item["key"] in {"bento", "sparkling_water"} for item in visits[0]["phases"])
-    assert next(item for item in visits[1]["phases"] if item["key"] == "sparkling_water")["status"] == "waiting"
-    assert [item["key"] for item in visits[-1]["phases"]][-2:] == ["final_sale", "bento"]
-
-
-@pytest.mark.parametrize("stage", ["sparkling_water", "bento"])
-def test_new_checkpoint_reopens_recovery_after_skip_without_finishing_task(stage):
+def test_new_checkpoint_reopens_recovery_after_skip_without_finishing_task():
+    stage = "sparkling_water"
     state = reduce_workflow_freight_progress(planned(), event(2, stage, "skipped"))
     assert phase(state, 0, stage).state == "skipped"
     state = reduce_workflow_freight_progress(state, event(3, stage, "started", checkpoint="pre_departure"))

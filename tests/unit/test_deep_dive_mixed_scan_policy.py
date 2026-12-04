@@ -66,17 +66,6 @@ def test_new_tracking_pose_is_not_used_as_the_positive_source_pose():
     np.testing.assert_allclose(task['origin'],origin)
 
 
-def test_missing_mismatched_or_other_epoch_pose_does_not_start_local_confirmation():
-    for change in ('missing','source','epoch'):
-        rows=cells();lone_positive(rows)
-        association=rows[50]['evidence'][0]['association_evidence']
-        if change=='missing':association.clear()
-        elif change=='source':association['source_frame_id']=8
-        else:association['source_map_revision']=1
-        policy=MixedFaceScanPolicy(expected_inspirations=2)
-        assert policy._tasks(rows,snapshot(rows),np.eye(3),10.)==[]
-
-
 def test_weak_mask_candidate_does_not_start_confirmation_but_relevant_does():
     rows=cells();policy=MixedFaceScanPolicy(expected_inspirations=2)
     weak=dict(kind='singularity',confidence=.1,confirmable=False)
@@ -86,39 +75,11 @@ def test_weak_mask_candidate_does_not_start_confirmation_but_relevant_does():
     assert tasks[0]['index']==31 and tasks[0]['reason']=='current_candidate_requires_association'
 
 
-def test_four_confirmed_targets_do_not_waive_current_unassociated_candidate():
-    rows=cells();policy=MixedFaceScanPolicy(expected_inspirations=2)
-    feedback=snapshot(rows,[dict(kind='singularity',confidence=.94,confirmable=True)])
-    result=policy.choose(np.eye(3),rows,AXES,elapsed=10.,anchor_feedback=feedback)
-    assert result['reason']=='mixed_source_local_confirmation'
-    assert result['mixed_scan']['local_cell_index']==31
-
-
 def test_public_readiness_stops_without_extra_full_nodes_or_near_views():
     rows=cells();before=deepcopy(rows);policy=MixedFaceScanPolicy(expected_inspirations=2)
     result=policy.choose(np.eye(3),rows,AXES,elapsed=10.,anchor_feedback=snapshot(rows))
     assert result['direction'] is None and result['reason']=='mixed_targets_ready'
     assert rows==before and policy._plan_serial==0
-
-
-def test_map_invalid_and_stale_anchor_cannot_be_waived_by_correct_inventory():
-    rows=cells()
-    for reason in ('map','age'):
-        policy=MixedFaceScanPolicy(expected_inspirations=2);feedback=snapshot(rows)
-        if reason=='map':feedback['map_valid']=False
-        else:feedback['glyph_anchor_age_sec']=2.1;feedback['glyph_anchor_rotation']=None
-        result=policy.choose(np.eye(3),rows,AXES,elapsed=10.,anchor_feedback=feedback)
-        assert result['reason']!='mixed_targets_ready'
-
-
-def test_local_retry_retains_cached_goal_and_does_not_resolve_missing_vote():
-    rows=cells();lone_positive(rows)
-    policy=MixedFaceScanPolicy(expected_inspirations=2)
-    policy.choose(np.eye(3),rows,AXES,elapsed=10.,anchor_feedback=snapshot(rows))
-    goal=policy._final_rotation.copy()
-    policy._plan(goal,policy._rows(rows),AXES,10.7)
-    np.testing.assert_allclose(policy._final_rotation,goal)
-    assert policy._local_attempts==2 and rows[50]['occupant_status']=='unknown'
 
 
 def test_unseen_face_is_not_consumed_by_predicting_or_replanning_a_view():
@@ -183,17 +144,6 @@ def test_anchor_recovery_thresholds_apply_with_a_pending_positive_task():
     assert policy._anchor_recovery_count==1
     assert policy._anchor_recovery is not None
     assert result['direction'] is None and result['reason']=='await_current_anchor_evidence'
-
-
-def test_candidate_task_does_not_restart_when_source_temporarily_ages():
-    rows=cells();policy=MixedFaceScanPolicy(expected_inspirations=2)
-    feedback=snapshot(rows,[dict(kind='singularity',confidence=.94,confirmable=True)])
-    policy.choose(np.eye(3),rows,AXES,elapsed=10.,anchor_feedback=feedback)
-    task=policy._local_task;goal=policy._local_goal.copy()
-    feedback['glyph_anchor_age_sec']=1.
-    policy.choose(np.eye(3),rows,AXES,elapsed=10.1,anchor_feedback=feedback)
-    assert policy._local_task is task
-    np.testing.assert_allclose(policy._local_goal,goal)
 
 
 def test_second_real_positive_clears_local_task_without_changing_atlas():

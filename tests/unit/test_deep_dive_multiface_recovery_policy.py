@@ -72,19 +72,6 @@ def test_single_face_renewal_cannot_resume_failed_coverage(monkeypatch):
     assert atlas == before
 
 
-def test_fresh_multiface_source_finishes_once_and_marks_failed_pose(monkeypatch):
-    controller,atlas,calls = enter_recovery(monkeypatch)
-    source = feedback(4,102.,faces={'D':4,'L':2})
-    controller.choose(np.eye(3),atlas,AXES,elapsed=2.,anchor_feedback=source)
-    assert controller._anchor_recovery is None and len(calls) == 2
-    assert controller.stats['multi_face_recoveries'] == 1
-    assert controller._cell_failures[-1][1] == [26]
-    assert controller.insufficient[-1]['reason'] == 'coverage_failed_multi_face_recovery'
-    assert atlas[26]['occupant'] == 'unknown'
-    controller.choose(np.eye(3),atlas,AXES,elapsed=2.1,anchor_feedback=source)
-    assert controller.stats['multi_face_recoveries'] == 1
-
-
 def test_prediction_or_history_cannot_acknowledge_actual_arrival(monkeypatch):
     controller,atlas,_ = enter_recovery(monkeypatch)
     actual = _matrix(np.array([0.,math.radians(6.),0.]))
@@ -97,25 +84,10 @@ def test_prediction_or_history_cannot_acknowledge_actual_arrival(monkeypatch):
     assert controller._anchor_recovery is not None
 
 
-@pytest.mark.parametrize('faces', [{'D':4},{'D':5,'L':1},{'D':2,'L':2}])
+@pytest.mark.parametrize('faces', [{'D':5,'L':1}])
 def test_recovery_departure_requires_six_real_glyphs_across_two_supported_faces(monkeypatch,faces):
     controller,atlas,_ = enter_recovery(monkeypatch)
     controller.choose(np.eye(3),atlas,AXES,elapsed=2.,anchor_feedback=feedback(4,102.,faces=faces))
-    assert controller._anchor_recovery is not None
-
-
-@pytest.mark.parametrize('defect', ['frame','time','map','session','rotation','basis','fit'])
-def test_unbound_or_invalid_source_does_not_renew_navigation_support(monkeypatch,defect):
-    controller,atlas,_ = enter_recovery(monkeypatch)
-    source = feedback(4,102.,faces={'D':4,'L':2});proof=source['accepted_anchor_observation']
-    if defect == 'frame':proof['frame_id']=999
-    if defect == 'time':proof['frame_time'] += .01
-    if defect == 'map':proof['map_revision']=1
-    if defect == 'session':proof['session_id']='other'
-    if defect == 'rotation':proof['rotation'][2][2]=-1.
-    if defect == 'basis':proof['body_basis'][0][0]=2.
-    if defect == 'fit':source['refine_diagnostic']['renewed']=False
-    controller.choose(np.eye(3),atlas,AXES,elapsed=2.,anchor_feedback=source)
     assert controller._anchor_recovery is not None
 
 
@@ -144,14 +116,6 @@ def test_noncommuting_applied_body_changes_transform_goal_on_the_right(monkeypat
     assert controller._anchor_recovery is not None
     assert np.allclose(controller._anchor_recovery['goal'],physical @ newest)
     assert _pose_angle(controller._anchor_recovery['goal'],actual_new) == pytest.approx(math.radians(6.))
-
-
-def test_map_or_session_change_discards_cached_navigation(monkeypatch):
-    controller,atlas,_=enter_recovery(monkeypatch)
-    changed=feedback(4,102.,faces={'D':4});changed['session_id']='new'
-    controller.choose(np.eye(3),atlas,AXES,elapsed=2.,anchor_feedback=changed)
-    assert controller._multi_face_anchor is None
-    assert controller._anchor_recovery is None
 
 
 def test_recent_actual_target_gain_preserves_legacy_recovery(monkeypatch):

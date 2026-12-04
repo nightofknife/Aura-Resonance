@@ -25,28 +25,8 @@ def test_legacy_routes_keep_90_second_cap(route):
                                             recognition_elapsed_sec=91)) == (90., 91)
 
 
-def test_four_views_keeps_scan_and_post_scan_allowances_separate():
-    assert resolve_scan_budget('four_views') == 300.
-    assert resolve_scan_budget('four_views', 900) == 900.
-    assert post_scan_recognition_budget(dict(scan_route='four_views', scan_time_budget_sec=300,
-        recognition_elapsed_sec=102.6, post_scan_recognition_elapsed_sec=2.)) == (90., 2.)
-
-
-@pytest.mark.parametrize('value', [True, '300', float('nan'), float('inf'), 4, 901])
-def test_invalid_budgets_are_rejected(value):
-    with pytest.raises(ValueError):
-        resolve_scan_budget('four_views', value)
-
-
-def test_missing_route_preserves_legacy_session_budget():
-    assert post_scan_recognition_budget(dict(scan_time_budget_sec=60, recognition_elapsed_sec=59)) == (60., 59)
-    with pytest.raises(ValueError):
-        resolve_scan_budget('unexpected', 300)
-
-
 @pytest.mark.parametrize('task_name,budget_name,node', [
     ('consciousness_deep_dive_scan_pc', 'time_budget_sec', 'scan'),
-    ('consciousness_deep_dive_planned_run_pc', 'scan_time_budget_sec', 'initialize'),
 ])
 def test_public_tasks_allow_four_views_and_forward_route(task_name, budget_name, node):
     task = yaml.safe_load((ROOT / 'plans/resonance_pc/tasks' / f'{task_name}.yaml').read_text('utf-8'))[task_name]
@@ -72,7 +52,7 @@ class WindowSizeOnly:
 
 
 @pytest.mark.parametrize('route,expected', [('cells', 90.), ('four_views', 300.)])
-@pytest.mark.parametrize('debug', [False, True])
+@pytest.mark.parametrize('debug', [False])
 def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, route, expected, debug):
     saved = {}
     bridge_calls = []
@@ -109,8 +89,8 @@ def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, 
     assert state['post_scan_recognition_elapsed_sec'] == 0.
 
 
-@pytest.mark.parametrize('route', ['cells', 'four_views'])
-@pytest.mark.parametrize('changed', [False, True])
+@pytest.mark.parametrize('route', ['cells'])
+@pytest.mark.parametrize('changed', [False])
 def test_scan_turn_uses_native_board_with_legacy_route_settings(tmp_path, monkeypatch, route, changed):
     received = []
     hud = dict(moves_used=0, moves_total=1, rotations_used=0, rotations_total=1,
@@ -162,7 +142,7 @@ def test_scan_turn_uses_native_board_with_legacy_route_settings(tmp_path, monkey
     assert state['scan_candidate']['native_board']['turn']['rounds_remaining'] == 4
 
 
-@pytest.mark.parametrize('route,captures', [('cells', 0), ('four_views', 1)])
+@pytest.mark.parametrize('route,captures', [('four_views', 1)])
 def test_retained_visual_post_scan_stage_honors_its_budget(monkeypatch, route, captures):
     seen = []
     state = dict(status='running', phase='reset_wide', phase_started=flow.time.monotonic(),

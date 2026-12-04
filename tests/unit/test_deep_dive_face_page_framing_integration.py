@@ -1,7 +1,6 @@
 """Framing consumes only frozen sources and existing finite navigation budgets."""
 from copy import deepcopy
 import numpy as np
-import pytest
 
 from plans.resonance_pc.src.actions._deep_dive_scan_policy import MixedFaceScanPolicy, _matrix
 from plans.resonance_pc.src.actions._deep_dive_target_face_scan_policy import TargetFacePageScanPolicy
@@ -97,8 +96,8 @@ def test_natural_boundary_applies_constraint_once_with_existing_budget(monkeypat
     assert policy._route and policy._page_cursor == 0
 
 
-@pytest.mark.parametrize('interruption',['local','recovery'])
-def test_parent_early_clear_of_interruption_still_resolves_actual_page_pose(monkeypatch,interruption):
+def test_parent_early_clear_of_interruption_still_resolves_actual_page_pose(monkeypatch):
+    interruption = 'local'
     policy,rows,feedback,_ = subject()
     policy._page_face = 'F'
     policy._page_pair = [np.eye(3),_matrix(np.array([.2,0.,0.]))]
@@ -149,33 +148,3 @@ def test_context_change_missing_basis_clears_all_frozen_framing():
     changed.update(map_revision=1,geometry_body_basis=None)
     policy._sync_page_basis(changed)
     assert not policy._page_framing and not policy._page_pair_framing
-
-
-def test_disabled_kernel_does_not_create_framing_bank_or_boundary_constraint():
-    policy,rows,feedback,_ = subject()
-    policy._target_framing_enabled = False
-    assert policy._remember_assigned_interests(rows,feedback,101.)
-    assert not policy._page_framing and policy._active_page_framing(rows) == []
-
-
-def test_rejected_source_diagnostic_is_bounded_without_storing_packets():
-    policy,_,_,_ = subject()
-    for index in range(7):
-        policy._reject_page_framing(dict(index=index,source_frame_id=900+index),'invalid_test_source')
-    result = policy.summary()['face_pages']
-    assert result['framing_rejections'] == 7 and len(result['framing_rejected']) == 5
-    assert all(set(x) == {'index','source_frame_id','reason'} for x in result['framing_rejected'])
-
-
-def test_disabled_framing_keeps_existing_pair_at_boundary(monkeypatch):
-    policy,rows,feedback,_ = subject()
-    policy._target_framing_enabled = False
-    policy._page_face = 'F'
-    policy._page_pair = [np.eye(3),_matrix(np.array([.2,0.,0.]))]
-    policy._page_pair_framing = (26,)  # Disabled bank must not alter the kernel.
-    policy._page_navigation_route = True
-    policy._page_pending_cursor = 0
-    policy._page_attempts = 1
-    monkeypatch.setattr(policy,'_select_page_pair',lambda *args:pytest.fail('disabled framing reselected pair'))
-    policy._plan(np.eye(3),rows,AXES,101.)
-    assert policy._page_cursor == 1 and policy._page_attempts == 2

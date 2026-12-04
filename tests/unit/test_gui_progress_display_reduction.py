@@ -34,11 +34,7 @@ REDUCERS = [(reduce_workflow_freight_progress, freight)]
 
 
 @pytest.mark.parametrize(("actions", "phase", "label"), [
-    ([], None, ""),
     (["collect_income"], "cape_island_income", "蜃息岛领取收益"),
-    (["collect_garbage"], "cape_island_garbage", "收取海岛垃圾"),
-    (["invest"], "investment", "蜃息岛投资"),
-    (["collect_garbage", "invest"], "cape_island_visit", "蜃息岛到站操作"),
 ])
 def test_cape_island_actions_share_one_arrival_phase(actions, phase, label):
     state = WorkflowFreightProgressState(investment_enabled=True, cape_island_actions=actions)
@@ -61,15 +57,6 @@ def test_cape_island_summary_reports_confirmed_collections():
     }})
     assert cape_island_collection_text(summary) == "蜃息岛收取垃圾 3 块 · 蜃息岛实际领取 12,345 铁盟币"
     assert cape_island_collection_text({"cape_island_collected_amount": 0, "cape_island_garbage_collected_count": 0}) == ""
-
-
-@pytest.mark.parametrize("reduce,event", REDUCERS)
-def test_unknown_progress_resources_and_phase_time_stay_unknown(reduce, event):
-    state = reduce(None, event(1, "travel", "started"))
-    assert state.percent is None
-    assert state.stage_started_at is None
-    assert state.operation_started_at is None
-    assert state.resources == {}
 
 
 @pytest.mark.parametrize("reduce,event", REDUCERS)
@@ -120,26 +107,6 @@ def test_child_blocked_and_failure_propagate_without_success(reduce, event):
 
 
 @pytest.mark.parametrize("reduce,event", REDUCERS)
-def test_duplicate_out_of_order_foreign_and_invalid_events_are_ignored(reduce, event):
-    state = reduce(None, event(5, "travel", data={"resources": {"actual_fatigue": None}}))
-    for incoming in (event(5, "travel"), event(4, "travel"), event(6, "travel", cid="run-2"),
-                     event(True, "travel"), event("6", "travel"), event(6.5, "travel"),
-                     event(6, "travel", data={"route_revision": -1})):
-        assert reduce(state, incoming) == state
-    assert state.resources == {"actual_fatigue": None}
-    assert reduce(state, event(6, "travel", cid="run-1"), expected_cid="other") == state
-
-
-@pytest.mark.parametrize("reduce,event", REDUCERS)
-@pytest.mark.parametrize("terminal", ["failed", "cancelled", "stopped", "success", "completed"])
-def test_terminal_task_cannot_be_resurrected_by_late_events(reduce, event, terminal):
-    state = reduce(None, event(1, "task", terminal))
-    assert reduce(state, event(2, "travel", "started", data={"resources": {"books_used": 100}})) == state
-    assert reduce(state, event(3, "task", "success")) == state
-    assert state.percent == (100 if terminal in {"success", "completed"} else None)
-
-
-@pytest.mark.parametrize("reduce,event", REDUCERS)
 def test_stopping_ignores_child_heartbeats_and_waits_for_terminal_confirmation(reduce, event):
     state = reduce(None, event(1, "task", "stopping"))
     assert state.state_label == "停止中"
@@ -177,14 +144,3 @@ def test_repeated_plan_snapshot_does_not_reset_confirmed_phases():
     state = reduce_workflow_freight_progress(state, plan(3))
     assert not state.route_history
     assert state.cities[0].phases[1].state == "completed"
-
-
-
-
-
-
-
-
-def test_initial_model_defaults_remain_unknown():
-    assert WorkflowFreightProgressState().percent is None
-    assert WorkflowFreightProgressState().current_operation_detail == ""

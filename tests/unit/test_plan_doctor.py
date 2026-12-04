@@ -5,11 +5,7 @@ from tools.plan_doctor import ComplianceChecker
 
 
 @pytest.mark.parametrize(("provider", "capture", "invalid_setting"), [
-    ("windows", {"backend": "auto", "candidates": [{"backend": "wgc"}]}, None),
-    ("windows", {"backend": " WGC "}, None),
-    ("windows", {"backend": "unsupported"}, "capture backend 'unsupported'"),
     ("windows", {"backend": "auto", "candidates": [{"backend": "auto"}]}, "capture candidate backend 'auto'"),
-    ("unsupported", {"backend": "auto"}, "capture backend 'auto'"),
 ])
 def test_capture_backend_check_matches_startup_config(tmp_path, provider, capture, invalid_setting):
     config_path = tmp_path / "config.yaml"

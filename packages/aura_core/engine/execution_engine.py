@@ -183,10 +183,13 @@ class ExecutionEngine:
 
         迁移自 engine.py:110-116
         """
-        if not self.pause_event:
-            return
-        if not self.pause_event.is_set():
+        if self.pause_event and not self.pause_event.is_set():
             await self.pause_event.wait()
+        from packages.aura_core.scheduler.run_control import current_run_control
+
+        control = current_run_control()
+        if control is not None:
+            await control.wait()
 
     def _prepare_node_context(self, node_id: str) -> ExecutionContext:
         """为即将执行的节点准备其执行上下文（通过分支和合并父上下文）

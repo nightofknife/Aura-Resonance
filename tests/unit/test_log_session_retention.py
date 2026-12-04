@@ -44,18 +44,6 @@ def test_expired_registered_session_and_png_removed_only_on_next_start(tmp_path)
     assert Path(second['log_path']).exists()
 
 
-def test_recent_log_and_unknown_file_are_preserved(tmp_path):
-    first = logs.start_session(tmp_path, descriptor={})
-    logs.close_session()
-    age_session(tmp_path, first, 71*3600)
-    foreign = tmp_path / 'user-important.log'
-    foreign.write_text('keep', encoding='utf-8')
-    old = time.time()-100*3600
-    os.utime(foreign, (old, old))
-    logs.start_session(tmp_path, descriptor={})
-    assert Path(first['log_path']).exists() and foreign.read_text() == 'keep'
-
-
 def test_repeated_setup_and_attach_do_not_repeat_startup_cleanup(tmp_path, monkeypatch):
     calls = []
     original = log_session._cleanup

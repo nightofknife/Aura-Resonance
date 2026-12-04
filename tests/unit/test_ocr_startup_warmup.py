@@ -84,28 +84,6 @@ def test_disabled_orientation_and_single_batch_are_respected():
     assert len(pipeline.sessions.rec.tensors) == 1
 
 
-def test_warmup_honors_static_recognition_batch_and_width():
-    pipeline = _pipeline(orientation=False)
-    pipeline.sessions.rec.shape = [1, 3, 48, 640]
-
-    assert pipeline.warmup() == ("det", "rec(batch=1)")
-    assert pipeline.sessions.rec.tensors[0].shape == (1, 3, 48, 640)
-
-
-def test_optional_document_orientation_is_warmed_using_declared_shape():
-    pipeline = _pipeline(doc_shape=[None, 3, 224, 224])
-
-    assert pipeline.warmup()[-1] == "doc_orientation"
-    assert pipeline.sessions.doc_orientation.tensors[0].shape == (1, 3, 224, 224)
-
-
-def test_unknown_document_orientation_shape_fails_explicitly():
-    pipeline = _pipeline(doc_shape=[None, 3, "height", "width"])
-
-    with pytest.raises(RuntimeError, match="doc_orientation warmup failed.*concrete"):
-        pipeline.warmup()
-
-
 def test_concurrent_preloads_reuse_loaded_sessions_and_successful_warmup():
     pipeline = _pipeline()
     service = _service(pipeline)

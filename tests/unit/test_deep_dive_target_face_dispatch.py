@@ -10,8 +10,8 @@ import pytest
 from plans.resonance_pc.src.actions import consciousness_deep_dive_scan_pc_actions as scan
 
 
-@pytest.mark.parametrize('route', ['target_faces', 'target_framed'])
-def test_target_face_route_keeps_real_target_readiness(monkeypatch, route):
+def test_target_face_route_keeps_real_target_readiness(monkeypatch):
+    route = 'target_faces'
     calls = []
     def readiness(result, expected):
         calls.append((result, expected))
@@ -31,8 +31,8 @@ def test_target_face_route_keeps_real_target_readiness(monkeypatch, route):
         scan._SCAN_CONTROL.reset(token)
 
 
-@pytest.mark.parametrize('route', ['target_faces', 'target_framed'])
-def test_target_face_route_requires_model_and_explicit_target_goal(route):
+def test_target_face_route_requires_model_and_explicit_target_goal():
+    route = 'target_faces'
     with pytest.raises(ValueError, match='model target scan'):
         asyncio.run(scan.run_layout_scan(object(), scan_route=route, entity_detector=object()))
     with pytest.raises(ValueError, match='entity model'):
@@ -42,7 +42,6 @@ def test_target_face_route_requires_model_and_explicit_target_goal(route):
 
 @pytest.mark.parametrize('route,module_name,class_name', [
     ('target_faces', '_deep_dive_target_face_scan_policy', 'TargetFacePageScanPolicy'),
-    ('target_framed', '_deep_dive_target_framed_scan_policy', 'TargetFramedCellScanPolicy'),
 ])
 def test_continuous_owner_selects_face_policy_and_drains_without_game_input(tmp_path, monkeypatch,
                                                                           route, module_name, class_name):

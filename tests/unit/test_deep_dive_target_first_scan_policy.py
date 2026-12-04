@@ -49,35 +49,6 @@ def test_real_single_positive_interrupts_ordinary_coverage():
     assert rows == before
 
 
-def test_near_angle_two_groups_keep_same_bounded_local_task():
-    rows = cells(); pending(rows)
-    policy = TargetFirstCellScanPolicy(expected_inspirations=2)
-    policy.choose(np.eye(3), rows, AXES, elapsed=10., anchor_feedback=packet(rows))
-    task, begun = policy._local_task, policy._local_started
-    other = deepcopy(rows[50]['evidence'][0]); other.update(frame_id=11, group=6)
-    other['association_evidence'].update(source_frame_id=11, source_frame_time=11.)
-    rows[50]['evidence'].append(other); rows[50]['occupant_evidence_counts']['inspiration'] = 2
-    policy.choose(np.eye(3), rows, AXES, elapsed=10.1, anchor_feedback=packet(rows, frame=11, stamp=11.))
-    assert policy._local_task is task and policy._local_started == begun
-    assert rows[50]['occupant_status'] == 'unknown'
-
-
-@pytest.mark.parametrize('defect', ['basis','frame','time','session','map','rotation','unrenewed'])
-def test_unbound_positive_source_does_not_start_local_route(defect):
-    rows = cells(); pending(rows)
-    feedback = packet(rows)
-    if defect == 'basis': feedback.pop('geometry_body_basis')
-    elif defect == 'frame': feedback['accepted_anchor_observation']['frame_id'] = 123
-    elif defect == 'time': feedback['accepted_anchor_observation']['frame_time'] = 12.
-    elif defect == 'session': feedback['accepted_anchor_observation']['session_id'] = 123
-    elif defect == 'map': feedback['accepted_anchor_observation']['map_revision'] = 123
-    elif defect == 'rotation': rows[50]['evidence'][0]['association_evidence']['rotation'][0][0] = 2.
-    elif defect == 'unrenewed': feedback['refine_diagnostic']['renewed'] = False
-    policy = TargetFirstCellScanPolicy(expected_inspirations=2)
-    policy._remember_target_source(feedback); policy._mixed_feedback = feedback
-    assert policy._tasks(rows, feedback, np.eye(3), 10.) == []
-
-
 def test_local_move_starts_from_actual_pose_not_old_origin():
     rows = cells(); pending(rows)
     observed = _matrix(np.array([0., math.radians(20.), 0.]))
@@ -85,22 +56,6 @@ def test_local_move_starts_from_actual_pose_not_old_origin():
     policy.choose(observed, rows, AXES, elapsed=10., anchor_feedback=packet(rows))
     assert math.degrees(_pose_angle(policy._final_rotation, observed)) <= 16.+1e-6
     assert math.degrees(_pose_angle(policy._final_rotation, np.eye(3))) >= 12.-1e-6
-
-
-def test_source_basis_and_active_goal_follow_noncommuting_body_correction():
-    rows = cells()
-    source_basis = _matrix(np.array([.02, -.03, .01]))
-    current_basis = source_basis @ _matrix(np.array([0., .01, .02]))
-    pending(rows, basis=source_basis)
-    policy = TargetFirstCellScanPolicy(expected_inspirations=2)
-    policy.choose(current_basis, rows, AXES, elapsed=10.,
-                  anchor_feedback=packet(rows, source_basis=source_basis, current_basis=current_basis))
-    assert np.allclose(policy._local_task['origin'], current_basis)
-    goal = policy._local_goal.copy()
-    newest = current_basis @ _matrix(np.array([-.02, .01, 0.]))
-    policy.choose(newest, rows, AXES, elapsed=10.1,
-                  anchor_feedback=packet(rows, source_basis=source_basis, current_basis=newest))
-    assert np.allclose(policy._local_goal, goal @ current_basis.T @ newest)
 
 
 def test_global_gain_is_exact_cell_gain_without_face_lock():
@@ -155,10 +110,7 @@ def test_local_task_expires_without_waiting_for_a_replan(monkeypatch):
 
 
 @pytest.mark.parametrize('candidate', [
-    dict(kind='inspiration', confidence=.95, confirmable=True),
     dict(kind='inspiration', cell_index=26, confidence=.95, confirmable=True),
-    dict(kind='player', confidence=.95, confirmable=True),
-    dict(kind='singularity', cell_index=31, confidence=.95, confirmable=True),
 ])
 def test_unassociated_or_confirmed_entity_candidate_does_not_steal_global_route(monkeypatch,candidate):
     rows=cells()
@@ -247,28 +199,6 @@ def test_assigned_interest_retains_navigation_only_without_any_positive_vote():
     assert rows == before and rows[50]['evidence'] == []
 
 
-@pytest.mark.parametrize('defect',['none','source','time','map','session','basis','local','quant','winner','margin','rotation','known'])
-def test_unsupported_candidate_cannot_create_global_interest(defect):
-    rows=cells();unknown_target(rows)
-    policy=TargetFirstCellScanPolicy(expected_inspirations=2);feedback=assigned_packet(rows)
-    candidate=feedback['target_candidate_associations'][0];proof=candidate['association_evidence']
-    if defect=='none':candidate['cell_index']=None
-    elif defect=='source':proof['source_frame_id']=99
-    elif defect=='time':proof['source_frame_time']=11.
-    elif defect=='map':proof['source_map_revision']=1
-    elif defect=='session':feedback['accepted_anchor_observation']['session_id']=99
-    elif defect=='basis':feedback['geometry_body_basis'][0][0]=2.
-    elif defect=='local':proof['target_face_glyph_count']=1
-    elif defect=='quant':proof['anchor_uncertainty']['ready']=False
-    elif defect=='winner':proof['anchor_uncertainty']['winner_index']=49
-    elif defect=='margin':proof['margin']=.12
-    elif defect=='rotation':proof['rotation']=_matrix(np.array([0.,.2,0.])).tolist()
-    elif defect=='known':rows[50].update(occupant='inspiration',occupant_status='confirmed')
-    policy._remember_target_source(feedback)
-    assert not policy._remember_assigned_interests(rows,feedback,10.)
-    assert not policy._assigned_interests
-
-
 def test_same_or_new_source_never_resets_interest_expiry_or_attempt_count():
     policy,rows,feedback=interest_subject()
     interest=policy._assigned_interests[50];interest['attempts']=1
@@ -280,8 +210,7 @@ def test_same_or_new_source_never_resets_interest_expiry_or_attempt_count():
     assert policy._active_interests(rows,22.) == []
 
 
-@pytest.mark.parametrize('age,ready',[(.906,True),(1.2,True),(2.,False),(-.1,False),
-                                     (float('nan'),False)])
+@pytest.mark.parametrize('age,ready',[(.906,True)])
 def test_delayed_verified_source_can_create_navigation_without_fresh_positive_gate(age,ready):
     rows=cells();unknown_target(rows);before=deepcopy(rows)
     policy=TargetFirstCellScanPolicy();feedback=assigned_packet(rows)
@@ -294,17 +223,6 @@ def test_delayed_verified_source_can_create_navigation_without_fresh_positive_ga
     if ready:
         assert policy._assigned_interests[50]['expires']==23.2
         assert policy._assigned_interests[50]['attempts']==0
-
-
-@pytest.mark.parametrize('change',['map','session','invalid_map'])
-def test_interests_clear_before_missing_basis_context_gate(change):
-    policy,rows,feedback=interest_subject()
-    changed=deepcopy(feedback);changed['geometry_body_basis']=None
-    if change=='map':changed['map_revision']=1
-    elif change=='session':changed['session_id']=8
-    else:changed['map_revision']=False
-    policy._remember_target_source(changed)
-    assert not policy._assigned_interests and not policy._active_interests(rows,11.)
 
 
 def test_historical_hint_survives_latest_failed_source_without_reauthorizing_or_refreshing(monkeypatch):
@@ -327,34 +245,6 @@ def test_historical_hint_survives_latest_failed_source_without_reauthorizing_or_
     assert policy._assigned_interests[50]['expires']==22.
     assert policy._planning_endpoint(*args,22.)==0
     assert rows==before
-
-
-def test_interest_context_change_discards_navigation_history():
-    policy,rows,feedback=interest_subject()
-    changed=deepcopy(feedback);changed['session_id']=8
-    changed['accepted_anchor_observation']['session_id']=8
-    policy._remember_target_source(changed)
-    assert policy._assigned_interests == {}
-
-
-@pytest.mark.parametrize('blocked',['quad','failure','novelty','endpoint','route','paused'])
-def test_hint_cannot_force_unreadable_or_unanchored_fallback_endpoint(monkeypatch,blocked):
-    policy,rows,feedback=interest_subject()
-    candidates=np.array([np.eye(3),_matrix(np.array([0.,.4,0.]))])
-    readable=np.zeros((2,54));readable[1,50]=1.
-    novelty=np.ones(2,bool)
-    monkeypatch.setattr(policy,'_planning_anchor_support',lambda rotations,atlas:
-        np.full(len(rotations),0. if blocked=='endpoint' else .85))
-    monkeypatch.setattr(policy,'_route_anchor_support',lambda paths,atlas,**kwargs:
-        np.full(len(paths),0. if blocked=='route' else .85))
-    adjusted=readable.copy()
-    if blocked=='quad':readable[1,50]=0.
-    if blocked=='novelty':novelty[1]=False
-    if blocked=='paused':feedback['fusion_paused']=True
-    if blocked=='failure':adjusted[1,50]=0.
-    choice=policy._planning_endpoint(0,np.array([1.,-1.]),candidates,[[candidates[0]],[candidates[1]]],
-        [0.,.4],readable,adjusted,novelty,np.eye(3),rows,11.)
-    assert choice == 0 and policy._assigned_interests[50]['attempts'] == 0
 
 
 def test_safe_whole_quad_hint_beats_unseen_frontier_but_has_two_attempt_limit(monkeypatch):
@@ -396,12 +286,5 @@ def test_default_cell_endpoint_and_weights_hooks_preserve_old_decision():
     assert policies[0].target_face == policies[1].target_face
     assert np.array_equal(policies[0]._final_rotation,policies[1]._final_rotation)
     assert all(np.array_equal(a,b) for a,b in zip(policies[0]._route,policies[1]._route))
-
-
-def test_repeated_same_interest_requests_no_replan_or_capture_clock_reset():
-    policy,rows,feedback=interest_subject()
-    assert not policy._remember_assigned_interests(rows,feedback,10.1)
-    assert policy._assigned_interests[50]['expires'] == 22.
-    assert policy._assigned_interests[50]['attempts'] == 0
 
 

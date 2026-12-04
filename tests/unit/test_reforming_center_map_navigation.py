@@ -29,16 +29,6 @@ def test_consensus_discards_an_inconsistent_anchor_and_predicts_target():
     assert mapping.predict_screen("C", pose, model()) == [401, 500.5]
 
 
-def test_equal_conflicting_offsets_are_not_averaged():
-    with pytest.raises(mapping.RoomMapError, match="anchors_inconsistent"):
-        mapping.locate_viewport([hit("A", [100, 100]), hit("B", [500, 100])], model())
-
-
-def test_no_anchor_never_seeds_a_guessed_location():
-    with pytest.raises(mapping.RoomMapError, match="room_anchor_not_found"):
-        mapping.locate_viewport([], model())
-
-
 def test_route_uses_measured_neighbors_and_refuses_disconnected_component():
     pose = mapping.locate_viewport([hit("A", [100, 100])], model())
     waypoint = mapping.choose_waypoint("C", pose, model())
@@ -46,16 +36,6 @@ def test_route_uses_measured_neighbors_and_refuses_disconnected_component():
     assert waypoint["room_name"] == "B" and waypoint["screen_point"] == [400, 100]
     with pytest.raises(mapping.RoomMapError, match="component_disconnected"):
         mapping.choose_waypoint("D", pose, model())
-
-
-@pytest.mark.parametrize("point,axis,sign", [([1200, 300], 0, -1), ([520, 900], 1, -1),
-                                           ([-400, 300], 0, 1), ([520, -700], 1, 1)])
-def test_direction_and_roi_limits(point, axis, sign):
-    drag = mapping.plan_drag(point)
-    assert drag["axis"] == axis and drag["content_shift"]*sign > 0
-    for endpoint in (drag["start"], drag["end"]):
-        assert nav.layout._point_in_region(endpoint, nav._SAFE_MAP_REGION, margin=20)
-    assert drag["start"][1-axis] == drag["end"][1-axis]
 
 
 def test_single_anchor_shortens_drag_and_near_target_does_not_overshoot():

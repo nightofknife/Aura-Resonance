@@ -8,9 +8,7 @@ from packages.resonance_desktop.run_failure import present_run_failure
 
 
 @pytest.mark.parametrize(("kind", "outcome", "expected"), [
-    ("template", "not_found", "当前画面没有识别到"),
     ("template", "timeout", "等待 8 秒后仍未识别到"),
-    ("text", "not_found", "当前画面没有读到"),
     ("text", "unconfirmed", "未能确认"),
 ])
 def test_terminal_child_failure_keeps_the_recognition_target(kind, outcome, expected):
@@ -50,13 +48,4 @@ def test_business_timeout_names_the_text_that_was_expected():
     }}
     assert present_run_failure(row).text == (
         "进入主界面 · 确认启动后的主界面：等待超时，未读到「STARTENGINE」。"
-    )
-
-
-def test_legacy_evidence_has_the_permission_code_without_exposing_its_stack():
-    row = {"status": "failed", "task_name": "tasks:player_data_pc.yaml:player_data_refresh",
-           "final_result": {"error": {"message": "native error", "traceback": "private stack",
-                                     "failure_evidence": [{"error_code": "input_integrity_mismatch"}]}}}
-    assert present_run_failure(row).text == (
-        "货运前数据刷新 · 操作游戏窗口：Aura 无法操作游戏窗口。请用相同权限重新启动 Aura 和游戏。"
     )

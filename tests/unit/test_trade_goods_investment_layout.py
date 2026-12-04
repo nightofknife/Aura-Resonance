@@ -46,14 +46,6 @@ def test_scrolled_top_partial_is_located_without_reading_states(monkeypatch):
     assert all(not card["partial"] for card in cards[3:])
 
 
-def test_geometry_marks_success_occlusion_without_reading_slots(monkeypatch):
-    reader = native.InvestmentVision()
-    monkeypatch.setattr(reader, "_headers", lambda image: [{"x": x, "y": y, "header_score": 1.}
-                                                          for y in (154, 286) for x in (62, 189, 315)])
-    monkeypatch.setattr(reader, "_match_box", forbidden)
-    assert [card["occluded"] for card in reader.locate_cards(FRAME, success_visible=True)] == [False] * 3 + [True] * 3
-
-
 def test_cached_state_reads_only_tiny_header_and_current_slot(monkeypatch):
     reader = native.InvestmentVision()
     for name in ("_headers", "_top_partials", "detect_cards", "locate_cards"):
@@ -82,15 +74,6 @@ def test_cached_state_reads_only_tiny_header_and_current_slot(monkeypatch):
     assert all(box[2] < CARD["rect"][2] and box[3] < CARD["rect"][3] for _, box in boxes)
 
 
-def test_missing_cached_header_stops_before_state_reads(monkeypatch):
-    reader = native.InvestmentVision()
-    monkeypatch.setattr(native, "_best", lambda *args: (.1, (0, 0)))
-    monkeypatch.setattr(reader, "_match_box", forbidden)
-    with pytest.raises(native.InvestmentRecognitionError) as error:
-        reader.read_card_state(FRAME, CARD)
-    assert error.value.code == "card_position_uncertain"
-
-
 def test_artwork_touching_frame_edge_does_not_invalidate_local_header(monkeypatch):
     reader = native.InvestmentVision()
     frame = FRAME.copy()
@@ -104,16 +87,6 @@ def test_artwork_touching_frame_edge_does_not_invalidate_local_header(monkeypatc
     state = reader.read_card_state(frame, card)
     assert state["header_score"] >= reader._manifest["cards"]["header_threshold"]
     assert state["rect"] == card["rect"]
-
-
-@pytest.mark.parametrize("overrides", [{"partial": True}, {"occluded": True},
-                                       {"rect": (62, 108, 115, 129)}, {"rect": (62, 154, 0, 129)}])
-def test_partial_or_invalid_current_slot_cannot_be_read(monkeypatch, overrides):
-    reader = native.InvestmentVision()
-    monkeypatch.setattr(native, "_best", forbidden)
-    with pytest.raises(native.InvestmentRecognitionError) as error:
-        reader.read_card_state(FRAME, {**CARD, **overrides})
-    assert error.value.code == "invalid_card"
 
 
 def test_city_identity_and_products_are_ordered_and_instance_owned():

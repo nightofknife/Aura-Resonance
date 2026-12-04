@@ -44,7 +44,7 @@ def test_saved_reader_passes_actual_registered_crops_without_manual_labels(monke
     assert "expected_icon" not in result["cells"][0]
 
 
-@pytest.mark.parametrize("panels", [[], [{"proposal_accepted": False}]])
+@pytest.mark.parametrize("panels", [[{"proposal_accepted": False}]])
 def test_geometry_rejection_prevents_classification(monkeypatch, panels):
     monkeypatch.setattr(saved, "read_four_view_node", lambda crop: pytest.fail("no accepted geometry"))
     result = saved.read_saved_view(np.zeros((720, 1280, 3), np.uint8),

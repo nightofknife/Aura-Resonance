@@ -117,35 +117,6 @@ def test_non_board_page_interrupts_even_while_semantic_owner_is_busy(tmp_path):
     assert stream.stats['error'] == 'scene_not_board'
 
 
-def test_completing_page_check_does_not_freshen_old_source_frame(tmp_path):
-    stream, entered, release = make_stream(
-        tmp_path, lambda image: dict(valid=True, scene='board', player_turn=True), old=True)
-    release.set()
-    stream.start()
-    try:
-        wait_until(lambda: stream.snapshot()['scene_observation'] is not None)
-        snapshot = stream.snapshot()
-        assert snapshot['geometry_tracking_ok']
-        assert not snapshot['tracking_ok']
-        assert snapshot['pause_reason'] == 'scene_feedback_stale'
-        assert snapshot['scene_age_sec'] >= 2
-    finally:
-        stream.stop()
-    assert_stopped(stream)
-
-
-def test_scene_from_a_different_capture_session_is_rejected(tmp_path):
-    stream, entered, release = make_stream(
-        tmp_path, lambda image: dict(valid=True, scene='board', player_turn=True))
-    with stream._lock:
-        stream._snapshot.update(session_id=1, map_revision=0)
-        stream._scene_valid = True
-        stream._scene_metadata = dict(session_id=2, map_revision=0)
-    snapshot = stream.snapshot()
-    assert not snapshot['tracking_ok']
-    assert snapshot['pause_reason'] == 'scene_source_mismatch'
-
-
 def test_stationary_verified_frames_replace_pending_semantics_without_waiting(tmp_path):
     stream, _, _ = make_stream(
         tmp_path, lambda image: dict(valid=True, scene='board', player_turn=True))

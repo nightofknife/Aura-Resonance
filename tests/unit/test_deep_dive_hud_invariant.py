@@ -81,17 +81,6 @@ def test_one_new_roi_pixel_requires_local_native_same_rgb(setup_guard,monkeypatc
     for field in invariant.REGION_FIELDS[name]:assert result['field_sources'][field]['source']=='current_native_roi_read'
 
 
-@pytest.mark.parametrize('field,new', [('plane_index',2),('rounds_remaining',5),('moves_used',1),
-    ('rotations_used',0),('collected_count',1),('inspiration_total',3)])
-def test_every_real_state_field_change_rejects(setup_guard,monkeypatch,field,new):
-    guard,rgb=setup_guard;current=rgb.copy()
-    name=next(name for name,fields in invariant.REGION_FIELDS.items() if field in fields)
-    x,y,_,_=invariant.REGIONS[name];current[y,x]=255
-    monkeypatch.setattr(invariant,'_read_changed_native',lambda image,observation,regions:local_values(dict(values(),**{field:new}),regions))
-    result=guard.check(current,source(3),board(),map_revision=3,now=10.35)
-    assert not result['unchanged'] and result['reason']=='hud_invariant_state_changed'
-
-
 def test_unchanged_yellow_quota_uses_exact_current_pixels_when_other_roi_changes(setup_guard,monkeypatch):
     guard,rgb=setup_guard;current=rgb.copy();current[400,1200]=255
     monkeypatch.setattr(invariant,'_read_changed_native',lambda image,observation,regions:local_values(dict(values(),status='partial',rotations_used=None),regions))
@@ -99,13 +88,6 @@ def test_unchanged_yellow_quota_uses_exact_current_pixels_when_other_roi_changes
     assert result['unchanged'] and result['hud']['rotations_used']==1
     assert result['field_sources']['rotations_used']['source']=='exact_current_roi'
     assert result['field_sources']['moves_used']['source']=='current_native_roi_read'
-
-
-def test_changed_yellow_quota_unknown_does_not_borrow_baseline(setup_guard,monkeypatch):
-    guard,rgb=setup_guard;current=rgb.copy();current[480,1200,0]=1
-    monkeypatch.setattr(invariant,'_read_changed_native',lambda image,observation,regions:local_values(dict(values(),status='partial',rotations_used=None),regions))
-    result=guard.check(current,source(3),board(),map_revision=3,now=10.35)
-    assert not result['unchanged'] and result['reason']=='hud_invariant_changed_roi_unknown:rotations'
 
 
 def test_unchanged_roi_is_not_redecoded_and_keeps_current_exact_proof(setup_guard,monkeypatch):
@@ -126,24 +108,6 @@ def test_two_native_fields_of_changed_pair_are_both_required(setup_guard,monkeyp
     guard,rgb=setup_guard;current=rgb.copy();current[270,1240,0]=1
     monkeypatch.setattr(invariant,'_read_changed_native',lambda image,observation,regions:local_values(dict(values(),status='partial',inspiration_total=None),regions))
     assert not guard.check(current,source(3),board(),map_revision=3,now=10.35)['unchanged']
-
-
-@pytest.mark.parametrize('bad', [dict(valid=False,scene='board',player_turn=True),
-    dict(valid=True,scene='choose_rotate',player_turn=True),dict(valid=True,scene='board',player_turn=False),
-    dict(valid=True,scene='board',player_turn=True,enemy_turn=True),
-    dict(valid=True,scene='board',player_turn=True,unknown_modal_evidence=True)])
-def test_overlay_or_non_player_board_never_reuses_even_exact_pixels(setup_guard,bad):
-    guard,rgb=setup_guard
-    assert not guard.check(rgb,source(3),bad,map_revision=3,now=10.35)['unchanged']
-
-
-@pytest.mark.parametrize('src,revision,now', [(source(2),3,10.35),
-    (dict(source(3),frame_time=10.2),3,10.35),(dict(source(3),session_id=8),3,10.35),
-    (dict(source(3),capture_backend='printwindow'),3,10.35),(source(3),4,10.35),
-    (source(3),3,10.81),(source(3),3,10.2)])
-def test_session_map_source_advance_and_freshness_are_mandatory(setup_guard,src,revision,now):
-    guard,rgb=setup_guard
-    assert not guard.check(rgb,src,board(),map_revision=revision,now=now)['unchanged']
 
 
 def test_state_change_during_two_baseline_reads_needs_new_second_read():

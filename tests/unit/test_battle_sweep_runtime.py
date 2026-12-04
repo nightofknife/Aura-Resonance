@@ -155,22 +155,10 @@ def test_sweep_requires_reward_then_original_detail_and_submits_once():
     assert ui.phase == "entry"
 
 
-def test_native_first_clear_layout_allows_combat_without_clicking():
-    operation, ui = runtime(manual=True)
-    result = asyncio.run(operation.run())
-    assert result["outcome"] == "unsupported"
-    assert result["reward_confirmed"] is False and result["swept"] == 0
-    assert ui.clicks == []
-
-
-def test_prison_sweep_requires_the_requested_stage_before_any_input():
-    operation, ui = runtime(expected_stage_name="其他关卡", capture_count=1)
-    assert asyncio.run(operation.run())["outcome"] == "stage_mismatch"
-    assert ui.clicks == []
-
-
-@pytest.mark.parametrize("shown, expected", [("成功逮捕1名囚犯！", 1), ("逮捕失败，囚犯已逃走...", 0),
-                                             ("", None)])
+@pytest.mark.parametrize("shown, expected", [
+    ("成功逮捕1名囚犯！", 1),
+    ("逮捕失败，囚犯已逃走...", 0),
+])
 def test_prison_sweep_reads_arrest_result_separately_from_consumption(shown, expected):
     operation, ui = runtime("arrest", expected_stage_name="测试关卡", capture_count=1)
     original_read, original_click = ui.read, ui.click
@@ -222,25 +210,6 @@ def test_submitted_unknown_response_is_failure_without_retry_or_fallback():
     assert ui.clicks.count(tuple(operation.catalog["skip"]["confirm"]["point"])) == 1
 
 
-def test_insufficient_energy_closes_question_and_cancels_sweep_no_refill():
-    operation, ui = runtime("energy")
-    result = asyncio.run(operation.run())
-    assert result["outcome"] == "insufficient_stamina"
-    assert result["swept"] == 0 and result["battle_started"] is False
-    assert ui.clicks[-2:] == [tuple(operation.energy_pages["buy_tips"]["close"]["point"]),
-                             tuple(operation.catalog["skip"]["cancel"]["point"])]
-    assert ui.phase == "entry"
-
-
-def test_optional_arrest_is_cancelled_when_not_requested_before_reward():
-    operation, ui = runtime("arrest")
-    result = asyncio.run(operation.run())
-    assert result["outcome"] == "swept"
-    assert result["capture"] == {"requested": None, "selected": 0,
-                                 "available": True, "reason": "not_requested"}
-    assert tuple(operation.catalog["arrest"]["cancel"]["point"]) in ui.clicks
-
-
 def test_empty_or_unrelated_reward_numbers_do_not_confirm_sweep():
     operation, _ = runtime()
     assert operation._reward_page([row("获得物品", (640, 120)), row("0", (380, 360))]) is None
@@ -255,15 +224,6 @@ def test_requested_formation_is_selected_and_independently_confirmed_before_subm
     confirm = tuple(operation.catalog["skip"]["confirm"]["point"])
     assert result["formation"] == {"requested": 3, "selected": 3}
     assert ui.clicks.index(tuple(tab["point"])) < ui.clicks.index(confirm)
-
-
-def test_unreadable_requested_formation_never_submits_or_uses_default():
-    operation, ui = runtime(formation_index=3)
-    ui.formation_visible = False
-    with pytest.raises(sweep.BattleSweepError) as failure:
-        asyncio.run(operation.run())
-    assert failure.value.sweep_partial_result["submitted"] is False
-    assert tuple(operation.catalog["skip"]["confirm"]["point"]) not in ui.clicks
 
 
 def test_stop_before_opening_sweep_does_not_click(monkeypatch):

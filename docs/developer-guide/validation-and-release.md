@@ -19,10 +19,8 @@ python tools\plan_doctor.py --plan resonance_pc
 其他 checkout 或外部项目目录作为测试工作目录。
 
 `pytest.ini` 将默认临时目录设为 `.pytest_tmp`。显式指定 `tests/smoke`
-可以单独运行源码冒烟，覆盖项目导入、计划发现、Runner、GUI 构造，以及选定的
-Aura base action、PC 角色识别和任务复用契约。它不执行依赖真实游戏画面的完整
-自动化流程；这部分仍需发布自检和实机验证。需要隔离运行时，可以显式使用
-`.pytest_tmp/<scope>`，但不得把 `--basetemp` 指向仓库外：
+可以运行源码冒烟，覆盖计划发现、Runner 执行、桌面入口及 Unicode 路径。
+完整游戏流程仍需实机验证。隔离运行时可把 `--basetemp` 设为 `.pytest_tmp/<scope>`。
 
 ```powershell
 New-Item -ItemType Directory -Force -Path .pytest_tmp | Out-Null
@@ -63,21 +61,13 @@ $env:TMPDIR = $testTemp
 
 ## Release Smoke
 
-PR 和普通 `main` 推送运行源码 CI。深潜、货运和贸易及其下游功能按
-`.github/ci-test-groups.json` 选择测试，并运行基础冒烟。白名单内的纯文档改动
-跳过测试。共享组件、未映射路径或缺少可靠基准的变更执行全量。新增映射时应同时
-考虑源码、任务、模板、fixtures 以及使用共享功能的测试。路径使用正斜杠，
-通配符 `*` 可以跨目录匹配。
+PR、`main` 推送和版本标签默认运行同一组源码检查。CI 核对已生成的计划清单，
+并运行启动与任务执行、目标窗口识别、货运采购、深潜事件、委托派遣和更新回滚等核心用例。
+手动选择 `scope=ci` 和 `test_scope=full` 可以运行全量源码测试，包含需 OCR 模型的离线回放。
 
-编号实验版优先复用同一提交已通过的 `main` 源码 CI。同提交的 CI 正在运行时最多
-等 3 分钟，随后从最近通过 CI 的 `main` 祖先补跑增量，缺少基准时执行全量。
-正式版本标签和带正式版本号的手动构建执行全量源码 CI。
-
-版本标签和手动 `scope=full` 的 CPU 打包与源码 CI 并行。发布要求源码 CI、
-CPU 构建和产物校验成功。每份 CPU 包都执行冻结运行时、GUI、更新器、ZIP 和校验和
-检查。只跑全量源码 CI 时手动选择 `scope=ci` 和 `test_scope=full`。预演打包
-时选择 `scope=full` 和 `publish_release=false`，并通过 `test_scope` 指定
-源码测试范围。每次作业的摘要列出比较提交、选组原因和实际测试耗时。
+版本标签和手动 `scope=full` 的 CPU 打包与源码 CI 并行。每份 CPU 包执行冻结运行时、
+GUI、更新器和 ZIP 检查。发布作业下载产物后核对 SHA-256，再上传到 GitHub Release。
+预演打包时可选择 `scope=full` 和 `publish_release=false`。
 
 更新器优先使用 GitHub 检查所选通道和下载更新。GitHub 源不可用时，
 更新器会尝试对应通道的 VPS 镜像。GitHub 沿用系统默认信任和代理。
@@ -101,10 +91,6 @@ ZIP 可以用 HTTP `Range` 和 `If-Range` 下载指定字节段或断点续传�
 `AuraResonance-<tag>-win-x64-cpu.files.json.gz`，同步也按清单校验这份文件索引。
 每个通道分别同步，确认要发布的文件可用后才原子替换该通道索引。
 文件索引随对应版本一起公布。只有 CPU ZIP 的历史版本仍可通过镜像整包更新。
-
-行为单元套件输出最慢的 15 项耗时，后续优化以实际慢项和重复断言为依据。
-已合并跨文件的同一几何搜索、原生眼睛素材直角遍历，以及已有精确场景断言覆盖的
-商店负例；保留非直角样本、真实截图、数值边界及故障路径。
 
 本地打包统一从高层入口开始，它会按 profile 创建并复用隔离的发布环境：
 

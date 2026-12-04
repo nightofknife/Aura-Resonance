@@ -192,6 +192,12 @@ class WindowsDesktopAdapter(RuntimeAdapter):
     def capture(self, rect: tuple[int, int, int, int] | None = None) -> CaptureResult:
         return self._run_read_operation("capture", lambda: self.capture_backend.capture(rect=rect))
 
+    def capture_passive(self, rect: tuple[int, int, int, int]) -> CaptureResult:
+        """Read the bound client without the ordinary restore/resize path."""
+        with self._operation_lock:
+            self.target.ensure_valid()
+            return self.capture_backend.capture(rect=rect)
+
     def capture_diagnostic(self, *, allow_cold_capture: bool = False) -> CaptureResult:
         """Read only the existing target; never restore, resize or rebuild it."""
         if not self._operation_lock.acquire(blocking=False):

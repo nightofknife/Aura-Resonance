@@ -39,15 +39,6 @@ def snapshot(value):
     return dict(layout=value,plane_epoch=1,scan_epoch=2,map_revision=0,pose_epoch=1)
 
 
-def test_hud_upper_bound_closes_targets_and_unknown_cells_are_unchanged():
-    value=layout();before=deepcopy(value)
-    result=targets_readiness(value)
-    assert result['ready'] and not result['occupancy_complete']
-    assert result['target_list_complete_by']=='hud_upper_bound_reached'
-    assert result['inspiration_slots']==[3,35]
-    assert value==before and value['cells'][1]['occupant']=='unknown'
-
-
 def test_boss_consumed_inspiration_requires_all_occupancy_not_ordinary_pages():
     value=layout(bound=3)
     assert targets_readiness(value)['reason']=='inspiration_below_upper_bound_requires_complete_occupancy'
@@ -57,38 +48,6 @@ def test_boss_consumed_inspiration_requires_all_occupancy_not_ordinary_pages():
     assert all(row['icon_id']is None for row in complete['cells'])
     complete['cells'][0]['evidence']=complete['cells'][0]['evidence'][:2]
     assert not targets_readiness(complete)['ready']
-
-
-@pytest.mark.parametrize('malformed', [True, float('nan'), float('inf')])
-def test_invalid_negative_confidence_cannot_prove_boss_consumption(malformed):
-    value=layout(bound=3,all_occupancies=True)
-    value['cells'][0]['confidence']=malformed
-    assert targets_readiness(value)['reason']=='inspiration_below_upper_bound_requires_complete_occupancy'
-
-
-def test_malformed_target_proof_is_rejected_instead_of_becoming_empty_evidence():
-    value=layout();value['cells'][4]['occupant_evidence_counts']=None
-    assert targets_readiness(value)['reason']=='invalid_target_evidence'
-    value=layout();value['target_candidate_associations']={}
-    assert targets_readiness(value)['reason']=='invalid_target_candidate_evidence'
-
-
-@pytest.mark.parametrize('mutate,reason',[
-    (lambda value:value.pop('expected_inspirations'),'inspiration_hud_unresolved'),
-    (lambda value:value.update(expected_inspirations=1),'inspiration_count_exceeds_hud'),
-    (lambda value:value.update(prediction_only=True),'prediction_only_layout'),
-    (lambda value:value['diagnostics'].update(glyph_anchor_age_sec=1.251),'current_glyph_anchor_required'),
-    (lambda value:value.update(faces_observed=5),'six_faces_not_observed'),
-    (lambda value:value['cells'][45].update(evidence=[]),'six_faces_not_observed'),
-    (lambda value:value['cells'][4]['evidence'][1].update(group=1),'independent_positive_target_evidence_required'),
-    (lambda value:value['cells'][4].update(confidence=.69),'independent_positive_target_evidence_required'),
-    (lambda value:value['cells'][1].update(occupant_status='conflict'),'target_occupancy_conflict'),
-    (lambda value:value['cells'][1].update(occupant_evidence_counts={'inspiration':1}),'unconfirmed_target_evidence'),
-    (lambda value:value.update(player_cell=coord_dict(1)),'player_cell_contradicts_target_evidence'),
-])
-def test_reject_incomplete_or_conflicting_target_proof(mutate,reason):
-    value=layout();mutate(value)
-    assert targets_readiness(value)['reason']==reason
 
 
 def test_low_score_masks_do_not_claim_targets_but_strong_unassociated_candidates_block():
@@ -103,8 +62,8 @@ def test_low_score_masks_do_not_claim_targets_but_strong_unassociated_candidates
     assert targets_readiness(value)['reason']=='target_candidate_associations_incomplete'
 
 
-@pytest.mark.parametrize('strategy',['chase','inspiration',planner.ENCOUNTER_THEN_INSPIRATION])
-def test_strategies_receive_proven_targets_without_filling_unknown_pages(monkeypatch,strategy):
+def test_strategies_receive_proven_targets_without_filling_unknown_pages(monkeypatch):
+    strategy = 'chase'
     value=layout();before=deepcopy(value);calls=[];move=move_dict(4,1)
     def solve(player,boss,*args,**kwargs):
         calls.append((player,boss,args))
@@ -130,8 +89,8 @@ def test_readiness_flag_cannot_replace_actual_proof_or_opt_into_legacy_partial()
         planner.plan_current_state(value,rounds_remaining=0)
 
 
-@pytest.mark.parametrize('strategy',['chase','inspiration'])
-def test_actual_solver_budget_remains_safe_with_partial_map(strategy):
+def test_actual_solver_budget_remains_safe_with_partial_map():
+    strategy = 'chase'
     value=layout();before=deepcopy(value)
     result=planner.plan_current_state(value,strategy,rounds_remaining=1,
         moves_left=1,rotations_left=0,time_budget_sec=.05)

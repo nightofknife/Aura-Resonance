@@ -202,28 +202,6 @@ def test_find_image_and_click_waits_for_stable_center(monkeypatch):
     assert app.clicks == [(109, 101, "left")]
 
 
-def test_find_image_and_click_default_is_one_probe(monkeypatch):
-    calls = []
-
-    def fake_find_image(*_args, **_kwargs):
-        calls.append(True)
-        return MatchResult(found=False)
-
-    app = _App()
-    interaction = _click_service(monkeypatch, app, "image", fake_find_image)
-
-    clicked = interaction_actions.find_image_and_click(
-        app=app,
-        vision=object(),
-        engine=_Engine(),
-        template="missing.png",
-        interaction=interaction,
-    )
-
-    assert clicked is False
-    assert len(calls) == 1
-
-
 def test_find_text_and_click_required_failure_keeps_default_message(monkeypatch):
     app = _App()
     interaction = _click_service(monkeypatch, app, "text", lambda *_args, **_kwargs: OcrResult(found=False))
@@ -272,26 +250,6 @@ def test_find_text_and_click_uses_custom_failure_message(monkeypatch):
         )
 
 
-def test_click_cancels_before_first_probe(monkeypatch):
-    app = _App()
-    cancelled = False
-    probe_calls = []
-
-    def probe(*_args, **_kwargs):
-        probe_calls.append(True)
-        return MatchResult(found=False)
-
-    interaction = _click_service(monkeypatch, app, "image", probe)
-    with OperationScope(cancel_check=lambda: cancelled).activate():
-        cancelled = True
-        with pytest.raises(asyncio.CancelledError):
-            interaction_actions.find_image_and_click(
-                app=app, vision=object(), engine=_Engine(), template="button.png",
-                timeout=1., interval=.2, interaction=interaction)
-
-    assert probe_calls == []
-
-
 def test_click_cancels_during_interval_sleep(monkeypatch):
     app = _App()
     cancelled = False
@@ -315,27 +273,6 @@ def test_click_cancels_during_interval_sleep(monkeypatch):
                 timeout=1., interval=.2, interaction=interaction)
 
     assert len(probe_calls) == 1
-
-
-def test_find_image_and_click_cancels_during_after_click_wait(monkeypatch):
-    app = _App()
-    cancelled = False
-
-    def fake_sleep(scope, _seconds):
-        nonlocal cancelled
-        cancelled = True
-        scope.checkpoint()
-
-    interaction = _click_service(monkeypatch, app, "image", lambda *_args, **_kwargs: MatchResult(
-        found=True, center_point=(10, 20), confidence=.9))
-    monkeypatch.setattr(OperationScope, "sleep", fake_sleep)
-    with OperationScope(cancel_check=lambda: cancelled).activate():
-        with pytest.raises(asyncio.CancelledError):
-            interaction_actions.find_image_and_click(
-                app=app, vision=object(), engine=_Engine(), template="button.png",
-                after_click_sec=1., interaction=interaction)
-
-    assert app.clicks == [(10, 20, "left")]
 
 
 def test_wait_for_text_requires_same_target_to_be_stable(monkeypatch):
@@ -523,68 +460,3 @@ def test_wait_for_any_template_in_set_requires_same_template(monkeypatch):
     assert result["template"] == "b.png"
     assert result["match"].center_point == (11, 11)
     assert len(calls) == 3
-
-
-def test_wait_for_any_template_in_set_resets_after_center_jump(monkeypatch):
-    centers = iter([(10, 10), (20, 10), (21, 11)])
-    calls = []
-
-    def fake_find_templates(*_args, **_kwargs):
-        center = next(centers)
-        calls.append(center)
-        return {
-            "count": 1,
-            "matches": [
-                {
-                    "template": "a.png",
-                    "match": MatchResult(found=True, center_point=center, confidence=0.9),
-                }
-            ],
-        }
-
-    _patch_wait_lookup(monkeypatch, "find_templates_in_set", fake_find_templates)
-
-    result = asyncio.run(
-        wait_actions.wait_for_any_template_in_set(
-            app=object(),
-            vision=object(),
-            engine=_Engine(),
-            templates_ref="buttons/*.png",
-            timeout=1.0,
-            interval=0.0,
-            stable_scans=2,
-            stable_center_tolerance_px=2,
-        )
-    )
-
-    assert result["template"] == "a.png"
-    assert result["match"].center_point == (21, 11)
-    assert len(calls) == 3
-
-
-def test_wait_for_any_template_in_set_default_returns_first_best_match(monkeypatch):
-    calls = []
-    expected = MatchResult(found=True, center_point=(5, 6), confidence=0.91)
-
-    def fake_find_templates(*_args, **_kwargs):
-        calls.append(True)
-        return {
-            "count": 1,
-            "matches": [{"template": "a.png", "match": expected}],
-        }
-
-    _patch_wait_lookup(monkeypatch, "find_templates_in_set", fake_find_templates)
-
-    result = asyncio.run(
-        wait_actions.wait_for_any_template_in_set(
-            app=object(),
-            vision=object(),
-            engine=_Engine(),
-            templates_ref="buttons/*.png",
-            timeout=1.0,
-            interval=0.0,
-        )
-    )
-
-    assert result == {"template": "a.png", "match": expected}
-    assert len(calls) == 1

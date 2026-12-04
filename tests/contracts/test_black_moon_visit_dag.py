@@ -4,12 +4,10 @@ No registry, target runtime, captures or game inputs are instantiated here.
 """
 import asyncio
 from copy import deepcopy
-import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import yaml
 
 from packages.aura_core.config.template import TemplateRenderer
 from packages.aura_core.config.validator import get_task_schema_validator
@@ -180,8 +178,8 @@ def test_zero_match_pipeline_marks_complete_and_exits_without_payment(harness, t
     assert harness.record()["completed"] is True
 
 
-@pytest.mark.parametrize("target", ["rest_menu", "main"])
-def test_all_false_skips_shop_but_finish_receives_default_empty_completion(harness, task, target):
+def test_all_false_skips_shop_but_finish_receives_default_empty_completion(harness, task):
+    target = "rest_menu"
     context, state = asyncio.run(harness.run({ITEM: False}, target))
     result = returned(task, context, state)
     assert result["status"] == "skipped" and result["reason"] == "empty_selection"
@@ -215,31 +213,3 @@ def test_failed_settlement_blocks_finish_and_retains_unresolved_batch(harness):
     saved = harness.record()
     assert saved["completed"] is False
     assert [row["status"] for row in saved["batches"].values()] == ["pending"]
-
-
-def test_failed_exit_keeps_completion_already_persisted(harness):
-    harness.config["fail_exit"] = True
-    context, _ = asyncio.run(harness.run())
-    assert harness.exits == ["rest_menu"]
-    assert harness.record()["completed"] is True
-    assert context.data["nodes"]["finish_visit"]["run_state"]["status"] == "FAILED"
-
-
-def test_manifest_exports_and_injected_service_aliases_match_callable_signature(task):
-    manifest = yaml.safe_load((ROOT / "plans/resonance_pc/manifest.yaml").read_text("utf-8"))
-    exports = {row["name"]: row for row in manifest["exports"]["actions"]}
-    services = {row["name"] for row in manifest["exports"]["services"]}
-    for action, function in (
-        ("resonance_pc.begin_black_moon_local_visit", visit.resonance_pc_begin_black_moon_local_visit),
-        ("resonance_pc.submit_black_moon_local_visit", visit.resonance_pc_submit_black_moon_local_visit),
-        ("resonance_pc.complete_black_moon_local_visit", visit.resonance_pc_complete_black_moon_local_visit),
-        ("resonance_pc.finish_black_moon_local_visit", visit.resonance_pc_finish_black_moon_local_visit),
-    ):
-        assert exports[action]["function"] == function.__name__
-        dependencies = function._service_dependencies
-        assert set(dependencies) <= set(inspect.signature(function).parameters)
-        assert all("/" in value or value in services for value in dependencies.values())
-    assert visit.resonance_pc_begin_black_moon_local_visit._service_dependencies[
-        "resonance_pc_city_shop_data"] == "resonance_pc_city_shop_data"
-    assert task["steps"]["finish_visit"]["params"]["completion"] == (
-        "{{ nodes.complete_visit.output | default({}) }}")

@@ -23,6 +23,7 @@ from packages.aura_core.utils.task_errors import task_error_details
 from packages.aura_core.config.template import TemplateRenderer
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from packages.aura_core.scheduler.operation_scope import OperationScope, OperationTimeout, current_operation_scope
+from packages.aura_core.scheduler.run_control import business_sleep
 from packages.aura_core.engine.execution_facade import _await_scoped
 from packages.aura_core.observability.failure_evidence import (
     failure_scope, capture_failure, attach_evidence, evidence_from,
@@ -204,7 +205,7 @@ class NodeExecutor:
                                         'reason': 'condition',
                                         'delay_sec': delay_sec,
                                     })
-                                await asyncio.sleep(delay_sec)
+                                await business_sleep(delay_sec)
                                 attempt += 1
                                 continue
                             raise RuntimeError("RetryConditionNotSatisfied")
@@ -227,7 +228,7 @@ class NodeExecutor:
                                 'exception_message': str(e),
                                 'delay_sec': delay_sec,
                             })
-                        await asyncio.sleep(delay_sec)
+                        await business_sleep(delay_sec)
                         attempt += 1
                         continue
                     raise

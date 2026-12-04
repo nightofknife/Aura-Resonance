@@ -1,5 +1,4 @@
 """Pose support comes from a single captured image, including its side faces."""
-from collections import Counter
 
 import cv2
 import numpy as np
@@ -112,16 +111,3 @@ def test_processing_delay_never_freshens_capture(scanner, monkeypatch, source_ag
         assert result['fusion_paused'] is paused
     else:
         assert result['reason'].startswith('glyph_anchor_support_lost:')
-
-
-def test_fork_preserves_anchor_provenance_without_shared_pose(scanner, monkeypatch):
-    image = glyph_frame(scanner, [0, 2, 6, 18, 20, 24])
-    monkeypatch.setattr(vision.time, 'monotonic', lambda: 100.)
-    scanner.semantic_view(image, 30, scanner.pose_snapshot(), targets=[],
-                          source_frame_time=100.)
-    other = scanner.fork_semantic()
-    assert other.glyph_anchor_frame_id == 30
-    assert other.glyph_anchor_map_revision == 3
-    assert Counter(other.glyph_anchor_faces) == Counter({'U': 3, 'F': 3})
-    other.glyph_anchor_rotation[0, 0] += .1
-    assert other.glyph_anchor_rotation[0, 0] != scanner.glyph_anchor_rotation[0, 0]

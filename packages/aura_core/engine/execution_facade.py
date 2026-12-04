@@ -23,7 +23,7 @@ async def _await_scoped(awaitable, scope: OperationScope):
     policy; this helper does not pretend to forcibly stop such a worker.
     """
     try:
-        scope.checkpoint()
+        await scope.wait_if_paused_async()
     except BaseException:
         if asyncio.iscoroutine(awaitable):
             awaitable.close()

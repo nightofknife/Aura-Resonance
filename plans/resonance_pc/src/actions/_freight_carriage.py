@@ -229,24 +229,35 @@ class CarriageStock:
         self._catalog_limits = None
         self._catalog = []
         self._uncertain = False
+        self._protected_counts = {}
 
     @property
     def current_id(self):
         return _formation_id(self.mounted)
 
+    def protect_passenger_carriages(self):
+        self._protected_counts = {i: self.mounted[i] for i, name in enumerate(CARRIAGE_NAMES)
+                                  if CARRIAGE_CAPACITIES[name][1]}
+        self._catalog_limits = None
+
+    def confirm_passenger_capacity(self, seats, *, occupied):
+        self.extra_seats = seats - _capacity(self.mounted)[1]
+        self._protected_counts = dict(enumerate(self.mounted)) if occupied else {}
+        self._catalog_limits = None
+
     def _limits(self):
         return _FormationLimits(self.minimum, self.maximum, frozenset(self.rejected))
 
-    def _counts(self, index, slots, chosen, check_cancelled=None):
-        if index == len(self.stock):
+    def _counts(self, fixed, stock, index, slots, chosen, check_cancelled):
+        if index == len(stock):
             if check_cancelled is not None:
                 check_cancelled()
             if sum(chosen) >= self.minimum:
                 yield tuple(chosen)
             return
-        for movable in range(min(slots, self.stock[index]) + 1):
-            chosen.append(self.fixed[index] + movable)
-            yield from self._counts(index + 1, slots - movable, chosen, check_cancelled)
+        for movable in range(min(slots, stock[index]) + 1):
+            chosen.append(fixed[index] + movable)
+            yield from self._counts(fixed, stock, index + 1, slots - movable, chosen, check_cancelled)
             chosen.pop()
 
     def exclude_target(self, formation_id):
@@ -276,8 +287,10 @@ class CarriageStock:
     def _build_catalog(self, limits, excluded_targets, check_cancelled):
         formations = {}
         catalog = []
+        fixed = tuple(self._protected_counts.get(i, count) for i, count in enumerate(self.fixed))
+        stock = tuple(0 if i in self._protected_counts else count for i, count in enumerate(self.stock))
         counts_by_formation = ((self.mounted,) if limits.minimum == limits.maximum else
-                               self._counts(0, limits.maximum - sum(self.fixed), [], check_cancelled))
+                               self._counts(fixed, stock, 0, limits.maximum - sum(fixed), [], check_cancelled))
         for counts in counts_by_formation:
             base_cargo, base_seats = _capacity(counts)
             cargo = base_cargo + self.extra_cargo
@@ -316,6 +329,8 @@ class CarriageStock:
         if formation_id not in self._formations:
             raise ValueError("目标编组不在本轮候选中")
         target = self._formations[formation_id]
+        if any(target[index] != count for index, count in self._protected_counts.items()):
+            raise CarriageUnavailable("目标编组会改动受保护的车厢")
         if any(want > fixed + movable for want, fixed, movable in zip(target, self.fixed, self.stock)):
             raise CarriageUnavailable("目标编组超过已确认的可用车厢库存")
         receipts = []

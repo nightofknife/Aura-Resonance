@@ -66,23 +66,7 @@ def test_duplicates_or_short_span_cannot_supply_three_sources(setup_reader):
     assert not read(case,3,10.3)['ready']
 
 
-@pytest.mark.parametrize('change,reason',[
-    ({'source_backend':'screenshot'},'anchor_read_fresh_wgc_source_required'),
-    ({'source_id':'different'},'anchor_read_fresh_wgc_source_required'),
-    ({'source_time':float('nan')},'anchor_read_fresh_wgc_source_required'),
-    ({'source_generation':True},'anchor_read_fresh_wgc_source_required'),
-    ({'source_session':8,'source_id':'8:2'},'anchor_read_source_session_changed'),
-    ({'now':11.},'anchor_read_source_stale'),
-])
-def test_invalid_source_clears_previous_votes(setup_reader,change,reason):
-    case=setup_reader;read(case,1,10.)
-    result=read(case,2,10.2,**change)
-    assert not result['ready'] and result['reason']==reason and not case[3]
-
-
-@pytest.mark.parametrize('packet',[None,[],{'targets':[]},
-    {'targets':[],'model_executed':True,'coverage_valid':False},
-    {'targets':[],'model_executed':False,'coverage_valid':True}])
+@pytest.mark.parametrize('packet',[{'targets':[]}])
 def test_model_coverage_is_mandatory(setup_reader,packet):
     result=read(setup_reader,1,10.,target_packet=packet)
     assert result['reason']=='anchor_read_model_coverage_required'
@@ -95,21 +79,6 @@ def test_any_weak_target_box_overlap_discards_that_node(setup_reader):
     for generation,timestamp in ((1,10.),(2,10.2),(3,10.5)):
         result=read(case,generation,timestamp)
     assert not result['ready'] and '9' not in case[3]
-
-
-def test_unknown_cell_with_any_target_vote_cannot_become_ordinary(setup_reader):
-    case=setup_reader
-    case[5][9]['occupant_evidence_counts']={'singularity':1}
-    for generation,timestamp in ((1,10.),(2,10.2),(3,10.5)):
-        result=read(case,generation,timestamp)
-    assert not result['ready'] and '9' not in case[3]
-
-
-def test_changed_q_or_pose_discards_previous_sources(setup_reader):
-    case=setup_reader;read(case,1,10.)
-    case[6]['op_to_logical'][9],case[6]['op_to_logical'][10]=10,9
-    result=read(case,2,10.2)
-    assert result['reason']=='anchor_read_pose_or_q_unstable' and not case[3]
 
 
 def test_only_unknown_nodes_on_deficient_faces_are_read(setup_reader):

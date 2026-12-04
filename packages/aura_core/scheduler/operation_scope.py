@@ -6,7 +6,7 @@ therefore belongs to the actual worker, not to the task awaiting its result.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 import math
@@ -22,6 +22,7 @@ from packages.aura_core.observability.runtime_trace import (
 from .cancellation import (
     begin_sync_action, end_sync_action, is_task_cancel_requested, request_task_cancel,
 )
+from .run_control import current_run_control
 
 
 class OperationTimeout(TimeoutError):
@@ -135,7 +136,7 @@ def target_operation_guard(target, *, cleanup=False):
         if scope.target is not None and scope.target is not target:
             raise ValueError("Operation scope and runtime target differ")
         scope.checkpoint()
-    owner = scope._stop if scope is not None else (_current_owner.get() or object())
+    owner = scope._owner if scope is not None else (current_run_control() or _current_owner.get() or object())
     lease = _TargetLease(target, owner)
     token = _current_owner.set(owner)
     try:
@@ -163,9 +164,15 @@ class OperationScope:
     """
 
     def __init__(self, timeout: float | None = None, *, parent=None, cid=None,
-                 target=None, cancel_check=None, monotonic=time.monotonic):
-        self._monotonic = parent._monotonic if parent is not None else monotonic
+                 target=None, cancel_check=None, monotonic=None):
+        self.run_control = parent.run_control if parent is not None else current_run_control()
+        self._monotonic = parent._monotonic if parent is not None else (
+            monotonic or (self.run_control.now if self.run_control is not None else time.monotonic)
+        )
         self._stop = parent._stop if parent is not None else _StopToken()
+        self._owner = self.run_control or self._stop
+        self.input_epoch = (parent.input_epoch if parent is not None else self.run_control.epoch
+                            if self.run_control is not None else None)
         self.cid = str(cid if cid is not None else (parent.cid if parent is not None else current_cid()))
         self.target = target if target is not None else (parent.target if parent is not None else None)
         self._cancel_check = cancel_check if cancel_check is not None else (
@@ -200,6 +207,8 @@ class OperationScope:
     @property
     def cancelled(self):
         requested = self._stop.cancelled.is_set() or is_task_cancel_requested(self.cid)
+        if self.run_control is not None and self.run_control.stopped:
+            requested = True
         if not requested and self._cancel_check is not None:
             try:
                 requested = bool(self._cancel_check())
@@ -247,17 +256,28 @@ class OperationScope:
         if self.expired:
             raise OperationTimeout("Operation deadline expired")
 
+    def wait_if_paused(self):
+        if self.run_control is not None:
+            self.run_control.wait_sync(self.check_cancelled)
+        self.checkpoint()
+
+    async def wait_if_paused_async(self):
+        if self.run_control is not None:
+            await self.run_control.wait()
+        self.checkpoint()
+
     @contextmanager
     def activate(self):
         """Bind this scope and exclude unrelated use of its target synchronously."""
         self.checkpoint()
-        lease = _TargetLease(self.target, self._stop)
+        lease = _TargetLease(self.target, self._owner)
         token = _current_scope.set(self)
-        owner_token = _current_owner.set(self._stop)
+        owner_token = _current_owner.set(self._owner)
         cid_token = set_cid(self.cid)
         try:
-            self.checkpoint()
-            yield self
+            with self.run_control.context() if self.run_control is not None else nullcontext():
+                self.checkpoint()
+                yield self
         finally:
             reset_cid(cid_token)
             _current_owner.reset(owner_token)
@@ -267,7 +287,7 @@ class OperationScope:
     def sleep(self, seconds):
         until = self._now() + _seconds(seconds, "seconds")
         while True:
-            self.checkpoint()
+            self.wait_if_paused()
             remaining = until - self._now()
             if remaining <= 0:
                 return
@@ -277,7 +297,7 @@ class OperationScope:
         until = self._now() + _seconds(seconds, "seconds")
         try:
             while True:
-                self.checkpoint()
+                await self.wait_if_paused_async()
                 remaining = until - self._now()
                 if remaining <= 0:
                     return
@@ -315,8 +335,8 @@ class OperationScope:
         Exceptions are retrieved even after drain timeout. Target exclusion ends
         only in the worker's finally block, never merely because its waiter left.
         """
-        self.checkpoint()
-        lease = _TargetLease(self.target, self._stop)
+        await self.wait_if_paused_async()
+        lease = _TargetLease(self.target, self._owner)
         completed = asyncio.Event()
         started = threading.Event()
         worker_exited = threading.Event()
@@ -339,7 +359,7 @@ class OperationScope:
             started.set()
             try:
                 with self.activate():
-                    self.checkpoint()
+                    self.wait_if_paused()
                     try:
                         value = call(*args, **kwargs)
                     except Exception:
@@ -394,10 +414,16 @@ class OperationScope:
             raise
         task.add_done_callback(retrieve)
         try:
-            done, _ = await asyncio.wait({task}, timeout=self.remaining)
-            if not done:
+            while True:
+                remaining = self.remaining
+                if remaining is not None and self.run_control is not None:
+                    remaining = min(remaining, .05)
+                done, _ = await asyncio.wait({task}, timeout=remaining)
+                if done:
+                    break
                 self.checkpoint()
-                raise OperationTimeout("Operation worker exceeded its deadline")
+                if self.run_control is None:
+                    raise OperationTimeout("Operation worker exceeded its deadline")
             self.checkpoint()
             value = task.result()
             self.checkpoint()

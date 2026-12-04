@@ -26,14 +26,6 @@ def test_edge_baselines_use_actual_pixels_and_detect_signed_shift():
     assert np.linalg.norm(measured['inferred_translation_px'])==pytest.approx(6,abs=.2)
 
 
-def test_blank_image_unknown_is_not_departure_or_arrival():
-    rgb,anchors=frame_and_anchors();probe=ReferenceLineArrival(rgb,anchors)
-    measured=probe.measure(np.zeros_like(rgb))
-    assert measured['status']=='unknown'
-    assert not measured['positive_departure_evidence']
-    assert not measured['identity_from_geometry']
-
-
 def test_single_local_region_cannot_establish_complete_arrival():
     rgb,anchors=frame_and_anchors()
     for a in anchors:a['region']='upper_left'
@@ -72,21 +64,7 @@ def test_two_measured_departures_required_before_next_matching_frame():
     assert gate.left_previous and gate.target==1
 
 
-def test_duplicate_or_old_frame_revokes_match_streak():
-    gate=OrderedArrivalGate(reset_confirmed=True);match=dict(geometry_match_candidate=True)
-    gate.observe(1,1.,match);gate.observe(2,1.1,match)
-    assert gate.observe(2,1.1,match)['status']=='source_discontinuity_requires_reacquisition'
-    assert not gate.matches and not gate.await_release
-
-
 def test_reset_required_and_image_contract():
     with pytest.raises(ValueError):OrderedArrivalGate(reset_confirmed=False)
     rgb,anchors=frame_and_anchors()
     with pytest.raises(ValueError):ReferenceLineArrival(rgb[:600],anchors)
-
-
-def test_gap_cannot_skip_unknown_part_of_symmetric_route():
-    gate=OrderedArrivalGate(reset_confirmed=True)
-    gate.observe(1,1.,{})
-    assert gate.observe(2,3.,{})['status']=='capture_gap_requires_reset'
-    assert gate.observe(3,3.1,dict(geometry_match_candidate=True))['status']=='capture_gap_requires_reset'

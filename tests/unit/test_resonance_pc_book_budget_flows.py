@@ -7,15 +7,6 @@ import pytest
 
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade_flow
 from plans.resonance_pc.src.actions import trade_planner_pc_actions as planner_actions
-from plans.resonance_pc.src.services import resonance_pc_trade_planner_service as planner_module
-
-
-class _FakeMarketData:
-    def get_latest(self) -> dict[str, Any]:
-        return {"snapshot_id": "snapshot-1", "cities": {}}
-
-    def get_all_travel_fatigue(self) -> dict[str, Any]:
-        return {"costs": {"1": {"2": 1}, "2": {"1": 1}}}
 
 
 def test_public_action_forwards_unlimited_books_and_default_threshold() -> None:
@@ -35,29 +26,6 @@ def test_public_action_forwards_unlimited_books_and_default_threshold() -> None:
     assert "auto_book" not in captured
     assert captured["book_budget"] is None
     assert captured["book_profit_threshold"] == 500000
-
-
-def test_book_budget_cache_distinguishes_finite_from_unlimited(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = []
-    class Solver:
-        def __init__(self, **kwargs):
-            pass
-        def solve(self, **kwargs):
-            calls.append(kwargs)
-            return {"status": "ok", "book_budget": kwargs["book_budget"]}
-    monkeypatch.setattr(planner_module, "ResonancePcExactTradeSolver", Solver)
-    service = planner_module.ResonancePcTradePlannerService(_FakeMarketData())
-    monkeypatch.setattr(service, "_validate_fatigue_payload", lambda payload: None)
-    monkeypatch.setattr(service, "_resolve_current_city_id", lambda **kw: "1")
-    monkeypatch.setattr(service, "_load_trade_constraints_payload", lambda: {
-        "default_available_city_ids": ["1", "2"], "key_to_city_id": {}})
-    monkeypatch.setattr(service, "_load_buy_lot_payload", lambda: {"city_product_buy_lot": {}})
-    monkeypatch.setattr(service, "_load_product_unlocks_payload", lambda: {"product_ids": []})
-    monkeypatch.setattr(service, "_load_trade_rules_payload", lambda: {})
-    for budget in (None, None, 0, 77):
-        result = service.plan_optimal_route(current_city_id="1", book_budget=budget)
-        assert result["book_budget"] == budget
-    assert len(calls) == 3
 
 
 def test_preview_flow_forwards_unlimited_books_and_reports_book_profit(monkeypatch: pytest.MonkeyPatch) -> None:

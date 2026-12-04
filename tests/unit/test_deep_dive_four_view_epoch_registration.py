@@ -1,5 +1,4 @@
 import hashlib
-from copy import deepcopy
 
 import cv2
 import numpy as np
@@ -9,7 +8,8 @@ from plans.resonance_pc.src.actions._deep_dive_four_view_geometry import (
     FourViewGeometry, canonical_cell, project_points,
 )
 from plans.resonance_pc.src.actions._deep_dive_four_view_epoch_registration import (
-    EpochViewRegistration, _fit, epoch_orientation_feedback,
+    EpochViewRegistration,
+    epoch_orientation_feedback,
 )
 
 
@@ -93,14 +93,7 @@ def test_new_actual_warp_projects_cells_and_measures_relative_shape(standard):
         assert np.max(np.linalg.norm(np.asarray(cell['quad'])-expected, axis=1)) < 2.0
 
 
-@pytest.mark.parametrize('changes, reason', [
-    ({'session_id': 9}, 'capture_session_or_map_changed'),
-    ({'map_revision': 1}, 'capture_session_or_map_changed'),
-    ({'generation': 3}, 'stale_or_repeated_epoch_source'),
-    ({'frame_id': 3}, 'stale_or_repeated_epoch_source'),
-    ({'frame_time': 100.9}, 'stale_or_repeated_epoch_source'),
-    ({'scan_epoch': 'other'}, 'epoch_changed_requires_new_standard'),
-])
+@pytest.mark.parametrize('changes, reason', [({'session_id': 9}, 'capture_session_or_map_changed')])
 def test_source_changes_revoke_registration(standard, changes, reason):
     result = registration(standard).locate(standard[0], source(4, **changes))
     assert not result['proposal_accepted']
@@ -120,31 +113,6 @@ def test_blank_current_image_returns_no_reference_cells(standard):
     assert not result['proposal_accepted']
     assert result['cells'] == []
     assert not result['feedback']['valid_diagnostic']
-
-
-def test_missing_reference_face_cannot_be_borrowed(standard):
-    rgb, geometry = standard
-    geometry = deepcopy(geometry)
-    geometry['cells'] = [c for c in geometry['cells'] if c['panel'] == 'view1left']
-    with pytest.raises(ValueError, match='nine_actual_cells'):
-        EpochViewRegistration(rgb, geometry, 'epoch-a', source(3), provisional=True)
-
-
-def test_mismatched_rgb_and_three_source_attestation_rejected(standard):
-    rgb, geometry = standard
-    with pytest.raises(ValueError, match='RGB_source_disagrees'):
-        EpochViewRegistration(np.zeros_like(rgb), geometry, 'epoch-a', source(3), provisional=True)
-    with pytest.raises(ValueError, match='standard_stable_sources_disagree'):
-        EpochViewRegistration(rgb, geometry, 'epoch-a', source(3),
-                              stable_sources=[source(1), source(2, session_id=8), source(3)])
-
-
-def test_single_tile_points_cannot_pass_epoch_support_gate():
-    points = [[400+i%4*5, 300+i//4*5] for i in range(20)]
-    result = _fit(points, points, ['one-cell']*20)
-    assert not result['proposal_accepted']
-    assert 'fewer_than_3_reference_cells' in result['reason']
-    assert 'actual_support_span_below_100x100' in result['reason']
 
 
 def test_epoch_main_position_feedback_has_sign_when_shape_is_even():

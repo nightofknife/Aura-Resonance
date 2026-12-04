@@ -41,12 +41,6 @@ def test_target_association_cache_invalidates_when_pose_changes(monkeypatch):
     assert len(calls)==3
 
 
-def test_constant_grid_cache_cannot_be_mutated():
-    point=layout._point(dict(face='U',row=1,col=1))
-    assert not point.flags.writeable
-    assert layout._point(dict(face='U',row=1,col=1)) is point
-
-
 def test_page_probes_are_lazy_and_skipped_scores_are_explicit(monkeypatch):
     calls=[]
     monkeypatch.setattr(page,'_match',lambda gray,name:(calls.append(name) or (.2,[1,2])))

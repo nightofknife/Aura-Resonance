@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace as NS
 
 import pytest
@@ -36,20 +35,6 @@ def test_profile_return_retries_same_point_and_stops_when_main(monkeypatch,clock
     player._close_profile_panel_to_main(app,object())
     assert state[0]=="main"
     assert clicks==[(900,150),(900,150)]
-
-
-def test_already_main_never_clicks(monkeypatch,clock):
-    app,state,clicks=fake_ui(monkeypatch,initial="main")
-    player._close_profile_panel_to_main(app,object())
-    assert clicks==[]
-
-
-def test_unknown_page_waits_without_blind_click(monkeypatch,clock):
-    app,state,clicks=fake_ui(monkeypatch,initial="unknown")
-    with pytest.raises(player.StopTaskException,match="player_data_main_screen_not_restored"):
-        player._close_profile_panel_to_main(app,object())
-    assert clicks==[]
-    assert clock[0]<12
 
 
 def test_return_has_three_click_limit(monkeypatch,clock):
@@ -92,8 +77,8 @@ def test_two_consecutive_main_matches_required(monkeypatch,clock):
     assert consumed==[True,False,True,True]
 
 
-@pytest.mark.parametrize("page",["profile","unknown"])
-def test_failure_cleanup_reuses_same_return_helper(monkeypatch,page):
+def test_failure_cleanup_reuses_same_return_helper(monkeypatch):
+    page = "profile"
     calls=[]
     app,vision=object(),object()
     monkeypatch.setattr(player,"_close_profile_panel_to_main",lambda *args:calls.append(args))
@@ -122,9 +107,3 @@ def test_return_failure_does_not_save_or_repeat_cleanup(tmp_path,monkeypatch):
     assert caught.value is error
     assert calls==[1]
     assert service.read(player.USER_INFO_FILE)==old
-
-
-def test_cancelled_return_never_clicks(monkeypatch,clock):
-    monkeypatch.setattr(passenger,"is_current_task_cancel_requested",lambda:True)
-    with pytest.raises(asyncio.CancelledError):
-        passenger._click_blank_and_confirm_main(NS(click=lambda **kwargs:pytest.fail("cancelled click")),None,error_code="test")

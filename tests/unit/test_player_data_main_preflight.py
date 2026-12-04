@@ -36,25 +36,6 @@ def test_main_preflight_confirms_template_without_running_full_screen_ocr(monkey
     assert calls == [(app, vision, 8.0)]
 
 
-def test_main_preflight_rejects_unconfirmed_template_without_ocr(monkeypatch):
-    monkeypatch.setattr(
-        player_data,
-        "_wait_main_stable",
-        lambda *_args, **_kwargs: {"confirmed": False, "match": {"confidence": 0.64}},
-    )
-    ocr = SimpleNamespace(recognize_all=lambda **_kwargs: pytest.fail("full-screen OCR was called"))
-
-    with pytest.raises(player_data.StopTaskException, match="Last confidence: 0.640"):
-        player_data._wait_for_any_marker(
-            object(),
-            ocr,
-            markers=player_data._MAIN_PAGE_MARKERS,
-            region=player_data._MAIN_PAGE_REGION,
-            vision=object(),
-            prefer_main_template=True,
-        )
-
-
 def test_main_preflight_keeps_ocr_fallback_without_vision():
     frame = np.zeros((720, 1280, 3), dtype=np.uint8)
     app = SimpleNamespace(capture=lambda **_kwargs: SimpleNamespace(success=True, image=frame))

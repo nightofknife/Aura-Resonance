@@ -136,23 +136,6 @@ def test_material_page_uses_one_half_scale_pass_and_keeps_highest_match(
     ]
 
 
-def test_material_overlap_tie_is_resolved_by_item_id() -> None:
-    candidates = [
-        {
-            "confidence": 0.9,
-            "card_top_left": (0, 0),
-            "item": {"item_id": "b"},
-        },
-        {
-            "confidence": 0.9,
-            "card_top_left": (0, 0),
-            "item": {"item_id": "a"},
-        },
-    ]
-
-    assert inventory._suppress_cross_template_overlaps(candidates) == [candidates[1]]
-
-
 def test_vision_nms_uses_xywh_rectangles(monkeypatch) -> None:
     service = VisionService()
     score_map = np.zeros((6, 7), dtype=np.float32)

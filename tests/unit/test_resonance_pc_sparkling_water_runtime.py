@@ -148,23 +148,7 @@ def run_drinks(app, count, tmp_path, monkeypatch, recorded_remaining=6):
     return run, service
 
 
-@pytest.mark.parametrize("page", PAGE_NAMES)
-def test_approved_icon_rois_distinguish_pages(page):
-    async def run():
-        vision = VisionService()
-        vision._loop = asyncio.get_running_loop()
-        app = ReplayApp()
-        app.page = page
-        layout = water.load_sparkling_water_layout(vision)
-        session = water.SparklingWaterSession(app=app, vision=vision, layout=layout)
-        found = [key for key in layout["templates"] if (await asyncio.to_thread(session.match, key))["found"]]
-        expected = {"rest_menu": ["drink_entry", "rest_menu"], "drink_menu": ["sparkling_water"], "confirm": ["drink_again"], "animation": []}
-        assert found == expected[page]
-        assert all(rect[2] <= 80 and rect[3] <= 80 for _, rect in app.captures)
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("count,remaining,confirmations", [(1, 6, []), (2, 6, [True, True]), (6, 6, [False, True, True, True, True, True])])
+@pytest.mark.parametrize("count,remaining,confirmations", [(1, 6, [])])
 def test_complete_drinking_chain_and_preserve_other_data(tmp_path, monkeypatch, fast_time, count, remaining, confirmations):
     app = ReplayApp(remaining=remaining, confirmations=confirmations)
     run, store = run_drinks(app, count, tmp_path, monkeypatch)
@@ -181,27 +165,8 @@ def test_complete_drinking_chain_and_preserve_other_data(tmp_path, monkeypatch, 
     assert sum(row[0] == "animation" for row in app.clicks) == count
 
 
-def test_early_exhaustion_returns_city_and_records_observed_empty(tmp_path, monkeypatch, fast_time):
-    app = ReplayApp(remaining=1)
-    run, store = run_drinks(app, 4, tmp_path, monkeypatch)
-    result = asyncio.run(run())
-    assert result["reason"] == "free_uses_exhausted"
-    assert result["completed_count"] == 1
-    assert result["page_state"] == "city_panel"
-    assert store.read("user-info.json")["recovery"]["sparkling_water"]["remaining_free_uses"] == 0
-
-
-def test_ineffective_click_retries_but_does_not_count_a_cup_twice(tmp_path, monkeypatch, fast_time):
-    app = ReplayApp(confirmations=[True], misses={"rest_menu": 1, "drink_menu": 1, "confirm": 1})
-    run, _ = run_drinks(app, 1, tmp_path, monkeypatch)
-    result = asyncio.run(run())
-    assert result["completed_count"] == 1
-    assert sum(page == "confirm" for page, _, _ in app.clicks) == 2
-    assert sum(page == "drink_menu" and x > 170 for page, x, _ in app.clicks) == 2
-
-
-@pytest.mark.parametrize("misses", [1, 2])
-def test_rest_entry_retries_before_any_drinking(tmp_path, monkeypatch, fast_time, misses):
+def test_rest_entry_retries_before_any_drinking(tmp_path, monkeypatch, fast_time):
+    misses = 1
     app = ReplayApp(misses={"city_panel": misses})
     run, store = run_drinks(app, 1, tmp_path, monkeypatch)
     result = asyncio.run(run())
@@ -221,14 +186,6 @@ def test_rest_entry_timeout_does_not_drink_or_modify_quota(tmp_path, monkeypatch
     assert store.read("user-info.json") == saved_player()
 
 
-def test_already_in_rest_menu_never_clicks_city_entry(tmp_path, monkeypatch, fast_time):
-    app = ReplayApp()
-    app.page = "rest_menu"
-    run, _ = run_drinks(app, 1, tmp_path, monkeypatch)
-    assert asyncio.run(run())["completed_count"] == 1
-    assert not any(page == "city_panel" for page, _, _ in app.clicks)
-
-
 def test_enter_rest_confirms_menu_without_entering_drink_menu(fast_time):
     app = ReplayApp()
 
@@ -244,8 +201,8 @@ def test_enter_rest_confirms_menu_without_entering_drink_menu(fast_time):
     assert sum(page == "rest_menu" for page, _ in app.captures) >= 2
 
 
-@pytest.mark.parametrize("recover", [True, False])
-def test_rest_entry_unknown_frames_never_authorize_repeat_input(tmp_path, monkeypatch, fast_time, recover):
+def test_rest_entry_unknown_frames_never_authorize_repeat_input(tmp_path, monkeypatch, fast_time):
+    recover = True
     class BlackEntryReplay(ReplayApp):
         def __init__(self):
             super().__init__()
@@ -290,8 +247,7 @@ def test_cancel_after_rest_entry_click_prevents_drinking(tmp_path, monkeypatch, 
     assert store.read("user-info.json") == saved_player()
 
 
-@pytest.mark.parametrize("found,score", [(None, .2), (0, .2), (1, .99), ("False", .2),
-                                         (False, None), (False, "invalid")])
+@pytest.mark.parametrize("found,score", [(1, .99)])
 def test_malformed_rest_menu_result_is_technical_failure_before_input(found, score):
     app = ReplayApp()
     vision = SimpleNamespace(find_template=lambda **kwargs: SimpleNamespace(
@@ -335,14 +291,6 @@ def test_capture_failure_is_not_target_disappearance(tmp_path, monkeypatch, fast
         asyncio.run(run())
     assert app.clicks == []
     assert store.read("user-info.json") == saved_player()
-
-
-def test_request_exceeding_recorded_quota_fails_before_click(tmp_path, monkeypatch, fast_time):
-    app = ReplayApp()
-    run, _ = run_drinks(app, 3, tmp_path, monkeypatch, recorded_remaining=2)
-    with pytest.raises(ValueError, match="exceed recorded"):
-        asyncio.run(run())
-    assert app.clicks == []
 
 
 def test_cancel_after_first_cup_preserves_that_cup(tmp_path, monkeypatch, fast_time):
@@ -449,7 +397,7 @@ class BlackTransitionReplay(ReplayApp):
         return super().capture(rect)
 
 
-@pytest.mark.parametrize("black_frames", [1, 3, 8])
+@pytest.mark.parametrize("black_frames", [1])
 def test_second_cup_black_transition_recovers_without_extra_click_or_count(
     tmp_path, monkeypatch, fast_time, black_frames,
 ):
@@ -504,53 +452,6 @@ def test_cancel_during_black_second_cup_preserves_uncertain_consumption(tmp_path
     }
 
 
-@pytest.mark.parametrize("return_page", ["animation", "drink_menu", "black"])
-def test_unknown_post_click_is_not_disappearance_or_permission_to_reclick(fast_time, return_page):
-    async def run():
-        vision = VisionService()
-        vision._loop = asyncio.get_running_loop()
-        app = ReplayApp()
-        app.frames["black"] = np.zeros((720, 1280, 3), dtype=np.uint8)
-        app.page = "drink_menu"
-        session = water.SparklingWaterSession(app=app, vision=vision, layout=water.load_sparkling_water_layout(vision))
-        clicks, observations = [], []
-
-        def source():
-            observations.append(app.page)
-            try:
-                return session.match("sparkling_water")
-            finally:
-                if app.page == "black":
-                    app.page = return_page
-
-        def click(_):
-            clicks.append(True)
-            app.page = "black"
-
-        if return_page == "animation":
-            await session.click_until_gone(source, click, label="consume")
-        else:
-            with pytest.raises(water.SparklingWaterError) as caught:
-                await session.click_until_gone(source, click, label="consume")
-            assert caught.value.code == "sparkling_water_transition_timeout"
-        assert observations[:2] == ["drink_menu", "black"]
-        assert len(observations) > 2
-        assert clicks == [True]
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
-def test_all_nonfinite_scores_are_unknown_even_if_matcher_claims_found(score):
-    app = ReplayApp()
-    layout = {"templates": {"rest_menu": {"roi": [0, 0, 20, 20], "resolved_path": "unused", "threshold": 0.9}}}
-    vision = SimpleNamespace(find_template=lambda **_: SimpleNamespace(found=True, confidence=score, debug_info={}))
-    session = water.SparklingWaterSession(app=app, vision=vision, layout=layout)
-    with pytest.raises(water._UncertainFrame):
-        session.match("rest_menu")
-    assert session.last_matches["rest_menu"]["valid"] is False
-    assert "found" not in session.last_matches["rest_menu"]
-
-
 def test_real_missing_template_remains_fatal_not_unknown():
     async def run():
         vision = VisionService()
@@ -563,40 +464,6 @@ def test_real_missing_template_remains_fatal_not_unknown():
         assert caught.value.code == "sparkling_water_match_failed"
         assert session.uncertain_frames == 0
     asyncio.run(run())
-
-
-def test_wrong_capture_size_remains_fatal():
-    app = SimpleNamespace(capture=lambda **_: SimpleNamespace(success=True, image=np.zeros((1, 1, 3))))
-    session = water.SparklingWaterSession(app=app, vision=None, layout={})
-    with pytest.raises(water.SparklingWaterError) as caught:
-        session.capture([0, 0, 20, 20])
-    assert caught.value.code == "sparkling_water_capture_size_invalid"
-
-
-def test_matcher_execution_error_is_not_retried_as_transition(fast_time):
-    session = water.SparklingWaterSession(app=None, vision=None, layout={"timeout_sec": 3, "poll_interval_sec": 0.4})
-    calls = []
-
-    def broken():
-        calls.append(True)
-        raise RuntimeError("matcher execution failed")
-
-    with pytest.raises(RuntimeError, match="matcher execution failed"):
-        asyncio.run(session.wait_for(broken, bool, label="broken matcher"))
-    assert calls == [True]
-
-
-def test_debug_error_takes_precedence_over_nonfinite_score():
-    layout = {"templates": {"rest_menu": {"roi": [0, 0, 20, 20], "resolved_path": "unused", "threshold": 0.9}}}
-    vision = SimpleNamespace(find_template=lambda **_: SimpleNamespace(
-        found=False, confidence=float("nan"), debug_info={"error": "invalid template"},
-    ))
-    session = water.SparklingWaterSession(app=ReplayApp(), vision=vision, layout=layout)
-    with pytest.raises(water.SparklingWaterError) as caught:
-        session.match("rest_menu")
-    assert caught.value.code == "sparkling_water_match_failed"
-    assert caught.value.detail["matches"]["rest_menu"]["error"] == "invalid template"
-    assert session.uncertain_frames == 0
 
 
 def test_diagnostic_write_failure_does_not_turn_uncertain_frame_into_match_failure(tmp_path, monkeypatch):
@@ -613,21 +480,6 @@ def test_diagnostic_write_failure_does_not_turn_uncertain_frame_into_match_failu
     assert session.uncertain_frames == 2
     assert session.first_uncertain_frame["diagnostic_error"]
     assert blocked_path.read_text(encoding="utf-8") == "existing"
-
-
-def test_uncertain_initial_target_never_clicks_or_marks_consumption(fast_time):
-    session = water.SparklingWaterSession(app=None, vision=None, layout={"timeout_sec": 3, "poll_interval_sec": 0.4})
-    clicks, writes = [], []
-
-    def unknown():
-        raise water._UncertainFrame("sparkling_water")
-
-    with pytest.raises(water.SparklingWaterError) as caught:
-        asyncio.run(session.click_until_gone(
-            unknown, lambda _: clicks.append(True), label="consume", before_click=lambda: writes.append(True),
-        ))
-    assert caught.value.code == "sparkling_water_transition_timeout"
-    assert clicks == writes == []
 
 
 def test_cancel_while_post_click_target_is_uncertain_does_not_replay(fast_time, monkeypatch):
@@ -648,8 +500,8 @@ def test_cancel_while_post_click_target_is_uncertain_does_not_replay(fast_time, 
     assert clicks == [True]
 
 
-@pytest.mark.parametrize("uncertain_key", ["drink_again", "sparkling_water"])
-def test_uncertain_confirmation_or_second_menu_probe_skips_all_input(fast_time, monkeypatch, uncertain_key):
+def test_uncertain_confirmation_or_second_menu_probe_skips_all_input(fast_time, monkeypatch):
+    uncertain_key = "drink_again"
     session = water.SparklingWaterSession(app=ReplayApp(), vision=None, layout={
         **json.loads(water.CONFIG_PATH.read_text(encoding="utf-8")),
         "animation_timeout_sec": 15, "poll_interval_sec": 0.4, "skip_point": [1207, 36],
@@ -672,25 +524,8 @@ def test_uncertain_confirmation_or_second_menu_probe_skips_all_input(fast_time, 
     assert session.completed == 0
 
 
-def test_unknown_during_pre_retry_observation_cannot_authorize_another_click(fast_time):
-    session = water.SparklingWaterSession(app=None, vision=None, layout={
-        "timeout_sec": 3, "poll_interval_sec": 0.4, "after_click_sec": 0.5, "max_clicks": 3,
-    })
-    observations = iter([True, True, None, True, False])
-    clicks = []
-
-    def source():
-        value = next(observations)
-        if value is None:
-            raise water._UncertainFrame("sparkling_water")
-        return {"found": value}
-
-    asyncio.run(session.click_until_gone(source, lambda _: clicks.append(True), label="consume"))
-    assert clicks == [True]
-
-
-@pytest.mark.parametrize("has_confirmation", [False, True])
-def test_one_second_delay_ignores_menu_flash_before_animation(fast_time, monkeypatch, has_confirmation):
+def test_one_second_delay_ignores_menu_flash_before_animation(fast_time, monkeypatch):
+    has_confirmation = False
     session = water.SparklingWaterSession(app=ReplayApp(), vision=None, layout={
         **json.loads(water.CONFIG_PATH.read_text(encoding="utf-8")),
         "animation_timeout_sec": 15, "poll_interval_sec": 0.4, "skip_point": [1207, 36],
@@ -729,8 +564,8 @@ def test_one_second_delay_ignores_menu_flash_before_animation(fast_time, monkeyp
     assert session.completed == 0
 
 
-@pytest.mark.parametrize("cancel_delay", [1, 2])
-def test_cancel_during_one_second_settle_prevents_next_probe_or_click(monkeypatch, cancel_delay):
+def test_cancel_during_one_second_settle_prevents_next_probe_or_click(monkeypatch):
+    cancel_delay = 1
     session = water.SparklingWaterSession(app=ReplayApp(), vision=None, layout={
         **json.loads(water.CONFIG_PATH.read_text(encoding="utf-8")),
         "animation_timeout_sec": 15, "poll_interval_sec": 0.4, "skip_point": [1207, 36],

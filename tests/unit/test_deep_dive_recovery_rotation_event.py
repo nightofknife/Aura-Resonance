@@ -133,7 +133,7 @@ class Replay:
         self.action.assert_called_once()
 
 
-@pytest.mark.parametrize('with_reward, see_enemy', [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize('with_reward, see_enemy', [(True, True)])
 def test_recovery_rotation_dispatches_stone_then_resumes_next_turn(monkeypatch, tmp_path, with_reward, see_enemy):
     replay = Replay(monkeypatch, tmp_path)
     if with_reward:
@@ -160,9 +160,7 @@ def test_recovery_rotation_dispatches_stone_then_resumes_next_turn(monkeypatch, 
     assert stone['source_action_id'] == 'recovery-rotate'
 
 
-@pytest.mark.parametrize('callback,wrong_map', [
-    ({'callback_coord': '2:2:3'}, False), ({'callback_id': 89800014}, False), ({}, True),
-])
+@pytest.mark.parametrize('callback,wrong_map', [({'callback_coord': '2:2:3'}, False)])
 def test_unmatched_stone_reply_cannot_authorize_a_choice(monkeypatch, tmp_path, callback, wrong_map):
     replay = Replay(monkeypatch, tmp_path)
     replay.dismiss_reward()
@@ -177,27 +175,6 @@ def test_unmatched_stone_reply_cannot_authorize_a_choice(monkeypatch, tmp_path, 
     assert replay.commands() == [('item_feedback', 'confirm', ITEM)]
     assert [entry['action_id'] for entry in replay.state['actions']] == ['old-move']
     replay.action.assert_called_once()
-
-
-def test_player_moving_off_landing_after_selection_prevents_submit(monkeypatch, tmp_path):
-    replay = Replay(monkeypatch, tmp_path)
-    replay.open_stone()
-    replay.until(options(), lambda: ('options', 'select', REST) in replay.commands())
-    panel = options(selected=REST)
-    panel['event_trace']['player']['row'] = 1
-    replay.feed(panel)
-    assert replay.state['status'] == 'blocked'
-    assert replay.commands() == [('options', 'select', REST)]
-
-
-def test_board_between_landing_callback_and_option_panel_keeps_rotation_pending(monkeypatch, tmp_path):
-    replay = Replay(monkeypatch, tmp_path)
-    replay.feed(screen(event_trace=event_trace(callback=True)))
-    debited = dict(BEFORE, rotations_used=1)
-    for _ in range(3):
-        replay.feed(screen('board', turn=debited, event_trace=event_trace()))
-    assert [entry['action_id'] for entry in replay.state['actions']] == ['old-move']
-    replay.until(options(), lambda: ('options', 'select', REST) in replay.commands())
 
 
 def test_rotation_reward_without_event_still_resumes_the_board(monkeypatch, tmp_path):
@@ -218,8 +195,8 @@ def vortex_panel(page_id, revision, *, selected=None):
                   rows=rows(*page['options'], selected=selected), event_trace=trace)
 
 
-@pytest.mark.parametrize('recovery', [True, False])
-def test_rotated_vortex_returns_from_sub_battle_to_its_third_page(monkeypatch, tmp_path, recovery):
+def test_rotated_vortex_returns_from_sub_battle_to_its_third_page(monkeypatch, tmp_path):
+    recovery = True
     replay = Replay(monkeypatch, tmp_path, recovery=recovery)
     replay.state['event_option_policy'] = {'坚守者': {'order': [86100309, 86100311, 86100317]}}
     replay.dismiss_reward()

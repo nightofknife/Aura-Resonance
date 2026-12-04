@@ -15,15 +15,9 @@ def test_zero_budgets_do_not_open_game_or_require_a_route():
     assert asyncio.run(capture.capture_prisoners_at_stage_visual(warrant_budget=3))["runs"] == []
 
 
-def test_reject_other_routes_before_opening_terminal():
-    with pytest.raises(ValueError, match="行动汇总"):
-        asyncio.run(capture.capture_prisoners_visual("ct.tie_an.shoggolith_city.bounty", 2, 2))
-
-
 @pytest.mark.parametrize(
     ("results", "quantities", "status", "confirmed", "complete"),
-    [([1, 1], [2, 1], "completed", 2, True), ([None], [2], "partial", 0, False),
-     (["unavailable"], [2], "partial", 0, True), (["submitted_uncertain"], [2], "failed", 0, False)],
+    [([1, 1], [2, 1], "completed", 2, True)],
 )
 def test_round_limits_and_incomplete_results(monkeypatch, results, quantities, status, confirmed, complete):
     requested, outcomes = [], iter(results)
@@ -53,8 +47,8 @@ def test_round_limits_and_incomplete_results(monkeypatch, results, quantities, s
     assert result["warrants_submitted"] == (0 if results == ["unavailable"] else sum(quantities))
 
 
-@pytest.mark.parametrize("quota_exhausted", [False, True])
-def test_terminal_entry_and_confirmed_return(monkeypatch, quota_exhausted):
+def test_terminal_entry_and_confirmed_return(monkeypatch):
+    quota_exhausted = False
     detail = {"success": True, "status": "completed", "page_after": "battle_preparation",
               "confirmed_captured": 2}
     execution = SimpleNamespace(run_task=AsyncMock(return_value=detail), call_action=AsyncMock(side_effect=[

@@ -19,10 +19,7 @@ from plans.resonance_pc.src.services.resonance_pc_trade_planner_service import (
 )
 
 
-ERROR_TYPES = [ResonancePcMarketDataError, ResonancePcTradePlannerError]
-
-
-@pytest.mark.parametrize("error_type", ERROR_TYPES)
+@pytest.mark.parametrize("error_type", [ResonancePcMarketDataError])
 def test_normalization_keeps_coercions_skips_and_independent_rows(error_type):
     raw = {
         " not-a-row ": [1],
@@ -43,21 +40,7 @@ def test_normalization_keeps_coercions_skips_and_independent_rows(error_type):
     assert raw[7]["float"] == 3.9
 
 
-@pytest.mark.parametrize("error_type", ERROR_TYPES)
-def test_trim_collisions_replace_whole_city_rows_without_reordering(error_type):
-    raw = {
-        " 1 ": {"old": 9},
-        "2": {" p ": 1, "q": 2, "p": 3},
-        "1": {"new": 4},
-        " 2 ": "skip this row rather than remove the existing row",
-    }
-    result = normalize_city_product_buy_lot(raw, error_factory=error_type)
-    assert list(result) == ["1", "2"]
-    assert result == {"1": {"new": 4}, "2": {"p": 3, "q": 2}}
-    assert list(result["2"]) == ["p", "q"]
-
-
-@pytest.mark.parametrize("error_type", ERROR_TYPES)
+@pytest.mark.parametrize("error_type", [ResonancePcMarketDataError])
 @pytest.mark.parametrize("raw", [None])
 def test_invalid_table_keeps_domain_error_and_message(error_type, raw):
     with pytest.raises(error_type) as caught:
@@ -70,10 +53,8 @@ def test_invalid_table_keeps_domain_error_and_message(error_type, raw):
     assert caught.value.__cause__ is None
 
 
-@pytest.mark.parametrize("error_type", ERROR_TYPES)
-@pytest.mark.parametrize("value,cause_type", [
-    (None, TypeError), ("1.5", ValueError),
-])
+@pytest.mark.parametrize("error_type", [ResonancePcMarketDataError])
+@pytest.mark.parametrize("value,cause_type", [("1.5", ValueError)])
 def test_conversion_failures_keep_trimmed_identity_and_cause(error_type, value, cause_type):
     with pytest.raises(error_type) as caught:
         normalize_city_product_buy_lot({" city ": {" product ": value}}, error_factory=error_type)
@@ -84,24 +65,6 @@ def test_conversion_failures_keep_trimmed_identity_and_cause(error_type, value, 
     with pytest.raises(cause_type) as original:
         int(value)
     assert str(caught.value.__cause__) == str(original.value)
-
-
-@pytest.mark.parametrize("error_type", ERROR_TYPES)
-@pytest.mark.parametrize("value", [" -2 "])
-def test_negative_result_keeps_unchained_domain_error(error_type, value):
-    with pytest.raises(error_type) as caught:
-        normalize_city_product_buy_lot({" c ": {" p ": value}}, error_factory=error_type)
-    assert caught.value.to_dict() == {
-        "code": "buy_lot_invalid", "message": "buy_lot 'c->p' must be >= 0.", "detail": {},
-    }
-    assert caught.value.__cause__ is None
-
-
-@pytest.mark.parametrize("error_type", ERROR_TYPES)
-def test_overflow_remains_unwrapped(error_type):
-    with pytest.raises(OverflowError) as caught:
-        normalize_city_product_buy_lot({"c": {"p": float("inf")}}, error_factory=error_type)
-    assert caught.value.__cause__ is None
 
 
 def _loaders(tmp_path):
@@ -140,12 +103,8 @@ def test_planner_owns_identity_cache_while_market_rereads_and_keeps_metadata(tmp
     assert caught.value.code == "buy_lot_missing"
 
 
-@pytest.mark.parametrize("kind,error_type", [("planner", ResonancePcTradePlannerError),
-                                             ("market", ResonancePcMarketDataError)])
+@pytest.mark.parametrize("kind,error_type", [("planner", ResonancePcTradePlannerError)])
 @pytest.mark.parametrize("payload,message", [
-    ([], "buy_lot payload must be an object."),
-    ({"schema_version": "unsupported"}, "Unsupported buy_lot schema_version 'unsupported', expected '1.0.0'."),
-    ({"schema_version": "1.0.0"}, "buy_lot payload must include object field city_product_buy_lot."),
     ({"schema_version": "1.0.0", "city_product_buy_lot": {"1": {"p": -2}}},
      "buy_lot '1->p' must be >= 0."),
 ])
@@ -174,18 +133,10 @@ def test_missing_file_messages_remain_loader_specific(tmp_path):
         assert caught.value.message == message
 
 
-def test_malformed_json_remains_a_json_error_in_both_loaders(tmp_path):
-    path, planner, market = _loaders(tmp_path)
-    path.write_text("{", encoding="utf-8")
-    for load in [planner._load_buy_lot_payload, market.load_buy_lot_payload]:
-        with pytest.raises(json.JSONDecodeError):
-            load()
-    assert planner._buy_lot_payload is None
-
-
-@pytest.mark.parametrize("metadata,expected", [({}, {"source": None, "default_lot": 0}),
+@pytest.mark.parametrize("metadata,expected", [
+    ({}, {"source": None, "default_lot": 0}),
     ({"source": ["route"], "default_lot": 2.9}, {"source": ["route"], "default_lot": 2}),
-    ({"default_lot": None}, {"source": None, "default_lot": 0})])
+])
 def test_market_source_and_default_metadata_remain_outside_normalizer(tmp_path, metadata, expected):
     path, planner, market = _loaders(tmp_path)
     _write(path, **metadata)

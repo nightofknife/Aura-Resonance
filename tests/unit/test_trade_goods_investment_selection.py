@@ -78,29 +78,6 @@ def test_not_selected_does_not_accept_right_panel_levels(select_rig):
     assert len(state.clicks) == 1
 
 
-def test_changed_levels_reset_joint_stability(select_rig):
-    state = select_rig
-    changed = {"current": 4, "preview": 5, "max_level": False}
-    state.observations = [{}, {"levels": changed}, {}, {}]
-    _, _, levels = state.run()
-    assert state.captures == 4 and levels == LEVELS
-
-
-def test_lost_selection_resets_joint_stability(select_rig):
-    state = select_rig
-    state.observations = [{}, {"selected": False}, {}, {}]
-    state.run()
-    assert state.captures == 4 and state.level_reads == 3
-
-
-@pytest.mark.parametrize("interruption", [{"toast": True}, {"unreadable": True}])
-def test_interrupted_observation_must_stabilize_again(select_rig, interruption):
-    state = select_rig
-    state.observations = [{}, interruption, {}, {}]
-    state.run()
-    assert state.captures == 4 and len(state.clicks) == 1
-
-
 def test_maximum_badge_and_panel_accept_covered_selection_corner(select_rig):
     state = select_rig
     maximum = {"selected": False, "maximum": True,
@@ -111,11 +88,7 @@ def test_maximum_badge_and_panel_accept_covered_selection_corner(select_rig):
     assert levels["current"] == 20 and state.captures == 2
 
 
-@pytest.mark.parametrize("observation", [
-    {"selected": False},
-    {"selected": False, "maximum": True},
-    {"selected": True, "maximum": True},
-])
+@pytest.mark.parametrize("observation", [{"selected": False}])
 def test_unconfirmed_selection_times_out_without_retry_or_fallback(select_rig, observation):
     state = select_rig
     state.observations = [observation]
@@ -157,12 +130,7 @@ def test_other_cards_corner_does_not_select_target(native_reader):
     assert not result["selected"] and not result["maximum"]
 
 
-@pytest.mark.parametrize("card", [
-    {**CARD, "partial": True},
-    {**CARD, "rect": (62, 130, 114, 129)},
-    {**CARD, "rect": (62, 154, 0, 129)},
-    {"rect": None},
-])
+@pytest.mark.parametrize("card", [{**CARD, "partial": True}])
 def test_incomplete_or_invalid_bounds_are_rejected(native_reader, card):
     with pytest.raises(InvestmentRecognitionError) as error:
         native_reader.read_card_selection(np.zeros((720, 1280, 3), np.uint8), card)

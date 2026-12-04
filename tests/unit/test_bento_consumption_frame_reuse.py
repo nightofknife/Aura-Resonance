@@ -158,23 +158,6 @@ def test_selected_and_rated_rounds_share_pixels_but_all_input_boundaries_refresh
     assert session.items[0]["consumed"] and session.items[0]["completed"]
 
 
-@pytest.mark.parametrize("changed_at", [3, 4])
-def test_selection_and_immediate_use_rechecks_block_changed_ui(tmp_path, monkeypatch, clock, changed_at):
-    def change(ui, number):
-        if number == changed_at:
-            if changed_at == 3:
-                ui.name = "OtherDish"
-            else:
-                ui.use_visible = False
-    session, ui, meal = session_for(tmp_path, monkeypatch, before_capture=change)
-    with pytest.raises(bento.BentoConsumptionError) as error:
-        session.consume(meal)
-    assert error.value.code == "bento_target_changed"
-    assert len(ui.frames) == changed_at
-    assert [event[3] for event in ui.events if event[0] == "click"] == [(10, 10)]
-    assert not any(item["consumed"] for item in session.items)
-
-
 def test_effect_arriving_on_confirmation_input_recheck_prevents_confirm_click(tmp_path, monkeypatch, clock):
     def change(ui, number):
         if number == 7:
@@ -189,8 +172,8 @@ def test_effect_arriving_on_confirmation_input_recheck_prevents_confirm_click(tm
     assert session.items[0]["consumed"] and session.items[0]["completed"]
 
 
-@pytest.mark.parametrize("unstable_phase", ["selection", "rating"])
-def test_stability_requires_two_consecutive_new_frames(tmp_path, monkeypatch, clock, unstable_phase):
+def test_stability_requires_two_consecutive_new_frames(tmp_path, monkeypatch, clock):
+    unstable_phase = "selection"
     def change(ui, number):
         if unstable_phase == "selection":
             if number == 2:

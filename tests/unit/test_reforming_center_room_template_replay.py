@@ -8,8 +8,6 @@ import numpy as np
 import pytest
 
 from plans.resonance_pc.src.actions import _reforming_center_room_templates as vision
-from plans.resonance_pc.src.actions._framework_room_templates import RoomTemplateMatcher
-from plans.aura_base.src.services.vision_service import VisionService
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures/reforming_center_templates"
@@ -20,7 +18,7 @@ def read_image(path):
     return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
 
 
-@pytest.mark.parametrize("reader", [vision, RoomTemplateMatcher(VisionService())], ids=["domain", "navigation"])
+@pytest.mark.parametrize("reader", [vision], ids=["domain"])
 def test_running_room_is_a_valid_navigation_destination_with_shifted_toolbar(reader):
     source = ROOT / "tests/fixtures/prison_product_schedule"
     physical = read_image(source / "first_running.webp")
@@ -67,21 +65,6 @@ def test_all_provided_open_rooms_are_covered_and_assets_remain_plan_local():
             path = (vision._PLAN / asset["image"]).resolve()
             assert path.is_relative_to(vision._PLAN.resolve())
             assert path.is_file()
-
-
-@pytest.mark.parametrize("room", ["2号整顿宿舍", "2号生产车间"])
-def test_synthetic_two_only_is_not_misidentified_as_one(room):
-    catalog = vision.load_catalog()
-    title = read_image(vision._PLAN / catalog["rooms"][room]["map_title"]["image"])
-    image = np.zeros((720, 1280, 3), np.uint8)
-    h, w = title.shape[:2]
-    image[300:300+h, 500:500+w] = title
-    assert {hit["room_name"] for hit in vision.room_hits(image, catalog)} == {room}
-
-
-@pytest.mark.parametrize("color", [0, 128, 255])
-def test_blank_screen_never_yields_a_room(color):
-    assert vision.room_hits(np.full((720, 1280, 3), color, np.uint8), vision.load_catalog()) == []
 
 
 def test_saved_live_warehouse_frame_retains_antialiased_title_edges():

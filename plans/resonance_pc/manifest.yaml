@@ -70,6 +70,13 @@ exports:
     singleton: true
     replace: null
     description: ResonancePc exact full-budget trade planner.
+  - name: resonance_pc_status_observation
+    module: plans.resonance_pc.src.services.status_observation_service
+    class: ResonancePcStatusObservationService
+    public: false
+    singleton: true
+    replace: null
+    description: ''
   actions:
   - name: resonance_pc.affix_refresh_read
     module: plans.resonance_pc.src.actions.affix_refresh_pc_actions
@@ -4538,4 +4545,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-02T18:04:23Z'
+  generated_at: '2026-12-04T18:04:51Z'

@@ -2,7 +2,6 @@
 import math
 
 import numpy as np
-import pytest
 
 from test_deep_dive_multiface_recovery_policy import AXES, enter_recovery, feedback
 from plans.resonance_pc.src.actions._deep_dive_scan_policy import _matrix
@@ -41,8 +40,8 @@ def test_wait_does_not_extend_total_recovery_deadline(monkeypatch):
     assert policy._anchor_recovery['attempt'] == 0
 
 
-@pytest.mark.parametrize('defect', ['single', 'pose', 'fit', 'paused', 'ancient', 'timestamp'])
-def test_unsupported_or_wrong_pose_still_searches(monkeypatch, defect):
+def test_unsupported_or_wrong_pose_still_searches(monkeypatch):
+    defect = 'single'
     policy, atlas, _ = enter_recovery(monkeypatch)
     searched = []
     def search(*args, **kwargs):

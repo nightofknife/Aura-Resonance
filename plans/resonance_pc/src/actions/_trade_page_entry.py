@@ -13,6 +13,7 @@ import numpy as np
 from packages.aura_core.observability.failure_evidence import attach_evidence, save_evidence_png
 from packages.aura_core.observability.logging.core_logger import logger
 from ._trade_sell_state import TARGETS as SELL_TARGETS
+from packages.aura_core.scheduler.run_control import InputNotSent, business_monotonic
 
 ROOT = Path(__file__).resolve().parents[2]
 BUY_TARGET = ('commerce/books/buy_page_ready.png', (850, 590, 380, 110), .80)
@@ -44,7 +45,7 @@ class TradePageEntry:
     def fail(self, suffix, message, started, **extra):
         self.guard()
         detail = {'target_page': self.kind, 'clicks': list(self.clicks), 'polls': self.polls,
-                  'last': self.last, 'elapsed_sec': round(time.monotonic() - started, 3),
+                  'last': self.last, 'elapsed_sec': round(business_monotonic(time.monotonic) - started, 3),
                   'timeout_sec': TIMEOUT_SEC, 'context': self.context, **extra}
         error = TradePageEntryError(f'{self.kind}_page_{suffix}', message, detail)
         if self.frame is not None:
@@ -123,33 +124,37 @@ class TradePageEntry:
         return 'unknown'
 
     def run(self):
-        started = time.monotonic()
+        started = business_monotonic(time.monotonic)
         deadline = started + TIMEOUT_SEC
         previous, stable, next_click = None, 0, started
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             self.guard()
             self.polls += 1
             observation = self.observe(started)
             self.guard()
-            if time.monotonic() >= deadline:
+            if business_monotonic(time.monotonic) >= deadline:
                 break
             state = self.state(observation, self.kind)
             stable = stable + 1 if state == previous else 1
             previous = state
             logger.debug('[TradePageEntry] target=%s state=%s stable=%s/2 clicks=%s elapsed=%.3f '
                          'observation=%s context=%s', self.kind, state, stable, len(self.clicks),
-                         time.monotonic()-started, observation, self.context)
+                         business_monotonic(time.monotonic)-started, observation, self.context)
             self.guard()
-            if time.monotonic() >= deadline:
+            if business_monotonic(time.monotonic) >= deadline:
                 break
             if state == 'target' and stable >= 2:
                 return {'success': True, 'page_state': f'{self.kind}_page', 'clicks': list(self.clicks),
                         'polls': self.polls, 'observation': observation,
-                        'elapsed_sec': round(time.monotonic()-started, 3)}
-            if state == 'menu' and stable >= 2 and len(self.clicks) < MAX_CLICKS and time.monotonic() >= next_click:
+                        'elapsed_sec': round(business_monotonic(time.monotonic)-started, 3)}
+            if state == 'menu' and stable >= 2 and len(self.clicks) < MAX_CLICKS and business_monotonic(time.monotonic) >= next_click:
                 self.guard()
                 try:
                     result = self.click()
+                except InputNotSent:
+                    self.frame = self.captured_at = None
+                    previous, stable = None, 0
+                    continue
                 except Exception as exc:
                     self.guard()
                     self.fail('input_failed', '交易菜单点击发送失败', started, error=str(exc))
@@ -159,14 +164,14 @@ class TradePageEntry:
                     self.fail('input_failed', '交易菜单点击发送失败', started)
                 self.clicks.append({'attempt': len(self.clicks)+1, 'x': 1160,
                                     'y': 324 if self.kind == 'buy' else 407,
-                                    'elapsed_sec': round(time.monotonic()-started, 3)})
-                next_click = time.monotonic() + RETRY_SECONDS
+                                    'elapsed_sec': round(business_monotonic(time.monotonic)-started, 3)})
+                next_click = business_monotonic(time.monotonic) + RETRY_SECONDS
                 previous, stable = None, 0
                 # No evidence from before an input may describe the resulting page.
                 self.frame = None
                 self.captured_at = None
             self.guard()
-            remaining = deadline - time.monotonic()
+            remaining = deadline - business_monotonic(time.monotonic)
             if remaining > 0:
                 self.sleep(min(POLL_SECONDS, remaining))
         self.fail('open_unconfirmed', '未确认交易目标页面已打开', started)

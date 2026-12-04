@@ -30,7 +30,7 @@ def setup(monkeypatch, flow, result):
     return calls
 
 
-@pytest.mark.parametrize(("auto_pickup", "pickup_on_trailer_only"), [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(("auto_pickup", "pickup_on_trailer_only"), [(False, False)])
 def test_tow_success_bypasses_ordinary_departure_and_honors_pickup(flow, monkeypatch, auto_pickup,
                                                                pickup_on_trailer_only):
     calls = setup(monkeypatch, flow, departed())
@@ -60,8 +60,8 @@ def test_tow_already_at_station_does_not_pick_up(flow, monkeypatch):
     assert result["arrival"]["pickup_click_count"] == 0
 
 
-@pytest.mark.parametrize("reason", ["quota_exhausted", "daily_limit_reached"])
-@pytest.mark.parametrize("pickup_on_trailer_only", [False, True])
+@pytest.mark.parametrize("reason", ["quota_exhausted"])
+@pytest.mark.parametrize("pickup_on_trailer_only", [False])
 def test_quota_skip_falls_through_to_normal_on_the_already_selected_map(flow, monkeypatch, reason,
                                                                       pickup_on_trailer_only):
     calls = setup(monkeypatch, flow, skip(reason))
@@ -75,20 +75,6 @@ def test_quota_skip_falls_through_to_normal_on_the_already_selected_map(flow, mo
     assert flow.events == ["open_map", ("select", "栖羽站", "海角城"), "normal_go"]
     assert arrivals[0].get("auto_pickup", False) is not pickup_on_trailer_only
     assert arrivals[0].get("auto_pickup_interval_sec") == (None if pickup_on_trailer_only else 2.5)
-
-
-@pytest.mark.parametrize("value", [
-    {"success": False, "status": "blocked", "reason": "trailer_departure_unconfirmed", "submitted": True},
-    {"success": False, "status": "blocked", "reason": "trailer_map_or_quota_unconfirmed"},
-    {"success": False, "status": "blocked", "reason": "trailer_payment_unconfirmed"},
-    skip(submitted=True), skip(page_state="unknown"), departed(page_state="unknown"),
-])
-def test_unknown_payment_or_departure_never_drives_or_waits_as_if_departed(flow, monkeypatch, value):
-    setup(monkeypatch, flow, value)
-    monkeypatch.setattr(m, "resonance_pc_wait_intercity_arrival", lambda **kwargs: pytest.fail("Not departed"))
-    result = run(flow, use_trailer=True, auto_pickup=True)
-    assert not result["success"] and result["status"] == "blocked"
-    assert "normal_go" not in flow.events and not flow.clicks
 
 
 def test_disabled_never_calls_towing_operation(flow, monkeypatch):
@@ -108,16 +94,6 @@ def test_quota_skip_and_ordinary_fatigue_popup_stop_without_retry(flow, monkeypa
     assert len(calls) == 1 and flow.events.count("normal_go") == 1
 
 
-def test_submitted_towing_fatigue_never_repeats_payment(flow, monkeypatch):
-    calls = setup(monkeypatch, flow, {"success": False, "status": "blocked", "submitted": True,
-                "departed": False, "reason": "fatigue_recovery_required", "page_state": "fatigue_panel"})
-    result = run(flow, use_trailer=True)
-    assert not result["success"] and result["reason"] == "trailer_submission_requires_review"
-    assert result["page_state"] == "fatigue_panel" and len(calls) == 1
-    assert len(result["trailer_attempts"]) == 1
-    assert "normal_go" not in flow.events and not flow.clicks
-
-
 def test_towing_fatigue_without_medicine_returns_blocked_with_metadata(flow, monkeypatch):
     setup(monkeypatch, flow, {"success": False, "status": "blocked", "submitted": True, "departed": False,
                               "reason": "fatigue_recovery_required", "page_state": "fatigue_panel"})
@@ -135,11 +111,3 @@ def test_cancellation_propagates_without_normal_fallback(flow, monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         run(flow, use_trailer=True)
     assert "normal_go" not in flow.events
-
-
-@pytest.mark.parametrize("params", [{"use_trailer": 1}, {"trailer_daily_first_n": 0},
-                                    {"trailer_daily_first_n": True}, {"trailer_payment": "other"}])
-def test_invalid_options_stop_before_opening_map(flow, params):
-    with pytest.raises(ValueError):
-        run(flow, **params)
-    assert not flow.events

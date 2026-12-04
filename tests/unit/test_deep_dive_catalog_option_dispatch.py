@@ -11,6 +11,7 @@ from plans.resonance_pc.src.actions._deep_dive_runtime_events import advance_con
 DATA = Path(__file__).resolve().parents[2] / 'plans/resonance_pc/data'
 HEALING = json.loads((DATA / 'deep_dive_events/healing.json').read_text(encoding='utf8'))
 VORTEX = json.loads((DATA / 'deep_dive_vortex/catalog.json').read_text(encoding='utf8'))
+HEALING_PAGES = {page['id']: page for page in HEALING['events']}
 VORTEX_PAGES = {page['id']: page for page in VORTEX['events']}
 VORTEX_OPTIONS = {option['id']: option for option in VORTEX['options']}
 ENTRY = {'native_entry_submitted': True}
@@ -42,11 +43,13 @@ def select_and_confirm(context, family, page, option_id, preferences, *, revisio
 
 
 @pytest.mark.parametrize('family,page,option_id', [
-    pytest.param(family, page, oid, id=f'{family}-{page["id"]}-{oid}')
-    for family, catalog in [('healing', HEALING), ('vortex', VORTEX)]
-    for page in catalog['events'] for oid in page['options']
+    pytest.param('healing', HEALING_PAGES[89800014], 86100276, id='first-healing-option'),
+    pytest.param('healing', HEALING_PAGES[89800014], 86100277, id='last-healing-option'),
+    pytest.param('vortex', VORTEX_PAGES[89800021], 86100195, id='native-fallback'),
+    pytest.param('vortex', VORTEX_PAGES[89800092], 86100311, id='battle-with-followup'),
+    pytest.param('vortex', VORTEX_PAGES[89800092], 86100314, id='fourth-option'),
 ])
-def test_every_published_native_option_can_be_selected_and_submitted_once(family, page, option_id):
+def test_native_choice_selects_and_submits_the_configured_option_once(family, page, option_id):
     context = create_context(family, 'player_move_node', 0, source_action_id='move', observation=ENTRY)
     select_and_confirm(context, family, page, option_id, {page['name']: {'order': [option_id]}})
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from decimal import Decimal
 import json
 from pathlib import Path
 import threading
@@ -20,8 +21,7 @@ from packages.aura_core.scheduler.cancellation import is_current_task_cancel_req
 from packages.aura_core.utils.task_errors import recognition_failure
 from ....aura_base.src.actions.input_actions import click as aura_click
 from ._affix_refresh_policy import (
-    PolicyError, affix_signature, load_catalog, matches,
-    preflight, validate_config, validate_frame,
+    PolicyError, load_catalog, matches, validate_affix_observation, validate_config,
 )
 from ._affix_refresh_vision import AffixRefreshVision
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
@@ -101,14 +101,16 @@ def _frame_signature(frame: dict) -> tuple:
         controls = frame.get("controls", {})
         return (frame.get("scene"), tuple(controls.get("dialog_confirm", ())),
                 tuple(controls.get("dialog_cancel", ())))
-    return (affix_signature(frame["candidate"]) if frame.get("candidate") else None,
-            frame.get("replace_mode"))
+    candidate = frame["candidate"]
+    signature = (candidate["id"], Decimal(candidate["value"])) if candidate is not None else None
+    return signature, frame["replace_mode"]
 
 
 class AffixRefreshRuntime:
     def __init__(self, *, mode, app, vision, ocr, state_store, event_bus, engine, context):
         self.root = _plan_root(engine)
         self.catalog = load_catalog(self.root)
+        self.affixes = {row["id"]: row for row in self.catalog["affixes"]}
         self.observer = AffixRefreshVision(app, vision, self.catalog, self.root, ocr=ocr)
         self.app, self.store, self.bus = app, state_store, event_bus
         cid = str(getattr(context, "data", {}).get("cid")
@@ -199,14 +201,11 @@ class AffixRefreshRuntime:
         logger.warning("[AffixRefreshScreenshot] cid=%s evidence=%s", self.state["cid"],
                        json.dumps(evidence, ensure_ascii=False, default=str))
 
-    def guard(self, frame: dict):
-        validate_frame(frame, self.catalog)
-
     async def current(self) -> dict:
         def accept(frame):
             if frame.get("scene") != "affix":
                 return False
-            self.guard(frame)
+            validate_affix_observation(frame, self.affixes)
             return True
         return await self.wait(accept)
 
@@ -242,9 +241,6 @@ class AffixRefreshRuntime:
         )
 
     async def refresh(self, frame: dict) -> dict:
-        self.guard(frame)
-        if self.state["refresh_count"] >= self.state["refresh_limit"]:
-            raise PolicyError("refresh_limit_reached", "刷新轮数已达到上限。")
         point = _point(frame, "refresh")
         _check_cancelled()
         # Count once at submission, before input can be interrupted. Never
@@ -262,7 +258,7 @@ class AffixRefreshRuntime:
                 return True
             if scene != "affix":
                 return False
-            self.guard(observed)
+            validate_affix_observation(observed, self.affixes)
             return time.monotonic() >= settled_after and observed.get("candidate") is not None
 
         observed = await self.wait(outcome, timeout=TRANSACTION_TIMEOUT, label="刷新结果或刷新确认提示")
@@ -280,20 +276,18 @@ class AffixRefreshRuntime:
         return observed
 
     async def run(self, config) -> dict:
-        self.config = validate_config(config, self.catalog)
+        self.config = validate_config(config, self.affixes)
         await self.commit(refresh_limit=self.config["max_film_cost"],
                           film_limit=self.config["max_film_cost"], auto_replace=False)
         await _blocking(resonance_pc_require_client_resolution, app=self.app)
         frame = await self.current()
-        preflight(self.config, _snapshot(frame), self.catalog)
         await self.commit(current_candidate=frame.get("candidate"))
         while True:
             _check_cancelled()
-            self.guard(frame)
             candidate = frame.get("candidate")
             await self.commit("evaluate", current_candidate=candidate)
             # Evaluate the Nth candidate BEFORE enforcing the round limit.
-            if candidate is not None and matches(candidate, self.config, self.catalog):
+            if candidate is not None and matches(candidate, self.config, self.affixes):
                 return await self.terminal(
                     "completed", "target_found", "已命中目标，请手动替换；当前候选已保留。",
                     matched=True, replaced=False, result_uncertain=False, snapshot=_snapshot(frame))

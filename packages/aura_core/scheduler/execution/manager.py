@@ -21,6 +21,7 @@
 import asyncio
 import queue
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime
 from typing import Dict, Any, Optional, List, TYPE_CHECKING
 
@@ -181,7 +182,8 @@ class ExecutionManager:
 
         # ✅ 修复：使用手动信号量管理，更精确的异常控制
         acquired_sems = []
-        completion = {"cid": tasklet.cid, "deadline": None}
+        run_context = ExitStack()
+        completion = {"cid": tasklet.cid, "deadline": None, "run_context": run_context}
         completion_token = task_completion_scope.set(completion)
         activity_id = start_activity("task", "scheduler.submit", cid=tasklet.cid)
         try:
@@ -319,6 +321,7 @@ class ExecutionManager:
                 end_activity(activity_id, status=status)
                 logger.debug("任务 '%s' 调度入口已结束，仍跟踪 %d 个执行活动。",
                              task_name_for_log, len(pending_activities(tasklet.cid)))
+                run_context.close()
                 reset_cid(cid_token)
 
     async def _handle_state_planning(self, tasklet: Tasklet) -> bool:

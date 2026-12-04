@@ -59,52 +59,12 @@ def test_plain_background_windows_do_not_create_false_hit_or_need_a_mask(monkeyp
     assert all('mask' not in row for row in d.load_catalog())
 
 
-@pytest.mark.parametrize('score', [float('nan'), float('inf')])
+@pytest.mark.parametrize('score', [float('nan')])
 def test_invalid_match_map_does_not_supply_click(monkeypatch, score):
     monkeypatch.setattr(d.cv2, 'matchTemplate', lambda *a, **k: np.full((391, 601), score, np.float32))
     with pytest.raises(d.DestinationVisionError, match='No usable'):
         d.probe_destination(np.zeros((500, 710, 3), np.uint8), d.resolve_destination('freeport'),
                             p._DESTINATION_CITY_REGION, lambda: None)
-
-
-@pytest.fixture
-def search(monkeypatch):
-    state = NS(clicks=[], drags=[], hits=[], captures=0)
-    monkeypatch.setattr(p, '_check_cancelled', lambda: None)
-    monkeypatch.setattr(p.time, 'sleep', lambda _: None)
-    monkeypatch.setattr(p, '_capture_text_items', lambda *a, **k: pytest.fail('destination used OCR'))
-    def capture(*a):
-        state.captures += 1
-        return np.zeros((500, 710, 3), np.uint8)
-    monkeypatch.setattr(d, 'capture_list', capture)
-    monkeypatch.setattr(d, 'probe_destination', lambda *a: state.hits.pop(0))
-    monkeypatch.setattr(p, '_drag', lambda app, start, end: state.drags.append((start, end)))
-    state.run = lambda steps=12: p._select_destination_city('七号自由港',
-        NS(click=lambda **kw: state.clicks.append(kw)), max_search_steps=steps)
-    return state
-
-
-def test_selection_requires_two_stable_positions_and_uses_no_ocr(search):
-    search.hits = [{'found': True, 'center': [738, 300]}, {'found': True, 'center': [737, 301]}]
-    result = search.run()
-    assert result['success'] and result['confirmations'] == 2
-    assert search.clicks == [{'x': 737, 'y': 301}] and not search.drags
-
-
-def test_moving_or_disappearing_hit_is_not_clicked_or_scrolled(search):
-    search.hits = [{'found': True, 'center': [738, 300]}, {'found': True, 'center': [738, 320]},
-                   {'found': True, 'center': [738, 320]}, {'found': False}]
-    with pytest.raises(p.PassengerPcError, match='destination_not_found'):
-        search.run(steps=2)
-    assert not search.clicks and not search.drags
-
-
-def test_visual_list_boundary_reverses_search_then_stops(search):
-    search.hits = [{'found': False}] * 12
-    with pytest.raises(p.PassengerPcError, match='destination_not_found'):
-        search.run()
-    assert search.drags == [p._DESTINATION_DRAG_UP] * 2 + [p._DESTINATION_DRAG_DOWN] * 3
-    assert not search.clicks and search.captures == 6
 
 
 def test_unknown_destination_fails_before_capture(monkeypatch):

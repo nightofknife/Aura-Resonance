@@ -36,7 +36,7 @@ def test_fills_each_vacancy_before_starting_battle(monkeypatch):
                           dict(kind='formation_start', status='submitted'), 'battle')
 
     async def run():
-        for observation in (first, first, first, second, second, start, start, busy, busy):
+        for observation in (first, first, first, first, first, second, second, start, start, busy, busy):
             await runtime._advance_state(state, None, None, None, None, observation, {})
 
     asyncio.run(run())
@@ -61,6 +61,8 @@ def test_native_battle_waits_three_minutes_for_unclassified_combat():
     assert context['pending']['tries'] == 1
 
     continuing = deepcopy(context)
+    assert advance_context(continuing, panel('battle_victory'), 179)['status'] == 'waiting'
+    assert continuing['pending']['action'] == 'battle_start'
     victory = panel('battle_victory', revision=2)
     advance_context(continuing, victory, 180)
     assert advance_context(continuing, victory, 181)['action'] == 'battle_next'

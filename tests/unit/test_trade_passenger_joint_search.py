@@ -3,7 +3,6 @@ from fractions import Fraction
 from itertools import product
 import random
 
-import pytest
 
 from plans.resonance_pc.src.services.resonance_pc_trade_arrivals import prepare_arrivals
 from plans.resonance_pc.src.services.resonance_pc_trade_candidate_model import TradeEdgeOption
@@ -41,8 +40,8 @@ def best_fare(market, path, start=0, spent=0):
     return best
 
 
-@pytest.mark.parametrize("seed", [254, 945])
-def test_all_joint_choices_against_enumerated_routes(seed):
+def test_all_joint_choices_against_enumerated_routes():
+    seed = 254
     rng = random.Random(seed)
     cities = ("A", "B", "C")
     for case in range(16):

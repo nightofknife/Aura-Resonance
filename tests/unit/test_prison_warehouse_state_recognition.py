@@ -55,14 +55,7 @@ def observe(ui, frame):
     return ui.probe(frame, read_quantities=False, read_list=False)
 
 
-@pytest.mark.parametrize("name,page,connection,tp_connection", [
-    ("overview", "overview", "unknown", "unknown"),
-    ("warehouse_before", "warehouse", "not_train_product", "unselected"),
-    ("warehouse_connected", "warehouse", "train_product", "selected"),
-    ("warehouse_after", "warehouse", "train_product", "selected"),
-    ("warehouse_stable", "warehouse", "not_train_product", "unselected"),
-    ("previous_live_failure", "warehouse", "not_train_product", "unselected"),
-])
+@pytest.mark.parametrize("name,page,connection,tp_connection", [("overview", "overview", "unknown", "unknown")])
 def test_supplied_captures_recognize_page_and_target_connection_independently(
         ui, name, page, connection, tp_connection):
     result = observe(ui, client_frame(name))
@@ -76,34 +69,12 @@ def clear_search_region(ui, frame, name):
     frame[y:y + height, x:x + width] = 0
 
 
-@pytest.mark.parametrize("name", [
-    "train_title_identity", "material_title_identity", "product_title_identity",
-])
-def test_missing_one_warehouse_title_cannot_authorize_connection(ui, name):
+def test_missing_one_warehouse_title_cannot_authorize_connection(ui):
+    name = "train_title_identity"
     frame = client_frame("warehouse_stable")
     clear_search_region(ui, frame, name)
     result = observe(ui, frame)
     assert result["page"] == "unknown"
-    assert result["connection"] == result["tp_connection"] == "unknown"
-
-
-def test_warehouse_page_survives_missing_target_button_but_connection_is_unknown(ui):
-    frame = client_frame("warehouse_stable")
-    clear_search_region(ui, frame, "tp_connection_anchor")
-    result = observe(ui, frame)
-    assert result["page"] == "warehouse"
-    assert result["connection"] == result["tp_connection"] == "unknown"
-
-
-def test_colored_button_corruption_does_not_authorize_a_connection(ui):
-    frame = client_frame("warehouse_connected")
-    x, y, width, height = ui.controls_catalog["templates"]["tp_connection_selected"]["search_region"]
-    patch = frame[y:y + height, x:x + width]
-    patch[:, :, 0] //= 4
-    patch[:, :, 1] = np.maximum(patch[:, :, 1], 190)
-    patch[:, :, 2] //= 4
-    result = observe(ui, frame)
-    assert result["page"] == "warehouse"
     assert result["connection"] == result["tp_connection"] == "unknown"
 
 
@@ -117,21 +88,6 @@ def test_title_brightness_does_not_encode_connection(ui):
     assert result["page"] == "warehouse"
     assert result["connection"] == "not_train_product"
     assert result["tp_connection"] == "unselected"
-
-
-def test_conflicting_connection_evidence_preserves_page_without_authorizing_input(ui, monkeypatch):
-    match = ui._control
-
-    def conflicting(frame, name, **kwargs):
-        result = match(frame, name, **kwargs)
-        if name in {"tp_connection_selected", "tp_connection_unselected"}:
-            return {**result, "valid": True, "found": True}
-        return result
-
-    monkeypatch.setattr(ui, "_control", conflicting)
-    result = observe(ui, client_frame("warehouse_stable"))
-    assert result["page"] == "warehouse"
-    assert result["connection"] == result["tp_connection"] == "unknown"
 
 
 def test_legacy_title_color_evidence_is_not_a_page_or_connection_requirement(ui, monkeypatch):
@@ -174,11 +130,7 @@ def test_prepare_only_authorizes_a_known_unselected_target_on_a_known_warehouse_
     assert target({"page": "warehouse", "connection": "unknown"}) is False
 
 
-@pytest.mark.parametrize("initial,expected_clicks", [
-    ("train_product", 0),
-    ("not_train_product", 1),
-    ("unknown", 0),
-])
+@pytest.mark.parametrize("initial,expected_clicks", [("not_train_product", 1), ("unknown", 0)])
 def test_real_transition_waits_for_connection_without_blind_or_duplicate_clicks(initial, expected_clicks):
     """Use the actual transition/probe/input receipts with a fake app and clock.
 

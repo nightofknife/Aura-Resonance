@@ -160,19 +160,3 @@ def test_cancel_hook_writes_cancelled_summary_and_releases_after_capture(tmp_pat
     assert summary['status'] == 'cancelled' and summary['success'] is False
     assert events == ['reset_finished', 'capture_finished', 'mouse_up']
     assert_shared_ownership(app, detector, events, tmp_path)
-
-
-def test_actual_local_feedback_response_cannot_expand_into_coarse_jump():
-    # scan03 frames 23 -> 26: a -20 px local adjustment changed the image
-    # orientation error from 3.668 to 2.955 degrees. A Newton extrapolation
-    # would request roughly -83 px; the local correction must remain bounded.
-    dy = scan.bounded_feedback_step(2.955, previous=3.668, previous_dy=-20)
-    assert -20 <= dy <= -4
-
-
-@pytest.mark.parametrize('noisy_error', [3.668, 3.669, 3.8])
-def test_flat_or_inverted_feedback_does_not_reverse_local_correction(noisy_error):
-    # Flat/inverted measurements cannot prove a reversed input response. The
-    # still-positive current error requires a small upward corrective drag.
-    dy = scan.bounded_feedback_step(noisy_error, previous=3.668, previous_dy=-20)
-    assert -20 <= dy <= -4

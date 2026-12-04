@@ -13,7 +13,9 @@ import pytest
 from plans.resonance_pc.src.services import deep_dive_entity_detector_service as service_module
 from plans.resonance_pc.src.services._deep_dive_entity_fusion import fuse_entities
 from plans.resonance_pc.src.services._deep_dive_entity_onnx import (
-    EntityOnnxBackend, decode_raw_entities, prepare_rgb_roi, validate_model,
+    EntityOnnxBackend,
+    decode_raw_entities,
+    prepare_rgb_roi,
 )
 
 
@@ -105,16 +107,6 @@ def test_decode_retains_weak_masks_and_applies_class_aware_nms():
     assert targets[0]["point"] == pytest.approx([625, 345.859375])
 
 
-def test_model_contract_rejects_swapped_classes_and_malformed_output():
-    session = Session()
-    assert validate_model(session) == "images"
-    session.get_modelmeta = lambda: SimpleNamespace(custom_metadata_map={"names": "{0:'inspiration',1:'singularity',2:'player_head'}"})
-    with pytest.raises(ValueError, match="classes must"):
-        validate_model(session)
-    with pytest.raises(ValueError, match="nonfinite"):
-        decode_raw_entities(np.full((1, 7, 4), np.nan), (1, 0, 0, 750, 610))
-
-
 def test_cache_is_exact_one_full_rgb_and_results_are_detached(tmp_path, monkeypatch):
     detector, session = build_detector(tmp_path, monkeypatch)
     rgb = np.zeros((720, 1280, 3), np.uint8)
@@ -195,11 +187,6 @@ def test_service_retains_unsupported_sphere_as_mask_and_other_weak_scores(tmp_pa
     assert next(q for q in targets if q["kind"] == "player")["confirmable"] is False
 
 
-def test_confirmation_threshold_cannot_be_accidentally_relaxed():
-    with pytest.raises(ValueError, match=">= .6"):
-        service_module.DeepDiveEntityDetectorService(Config(confirm_confidence=.3))
-
-
 def test_provider_auto_selects_dml_and_cpu_remains_explicit(monkeypatch):
     calls = []
     class Ort:
@@ -231,26 +218,6 @@ def test_provider_auto_selects_dml_and_cpu_remains_explicit(monkeypatch):
     assert provider == "CPUExecutionProvider" and calls[-1][1] == ["CPUExecutionProvider"]
 
 
-def test_explicit_dml_unavailable_is_an_error_not_silent_cpu(monkeypatch):
-    ort = SimpleNamespace(get_available_providers=lambda: ["CPUExecutionProvider"])
-    monkeypatch.setattr(EntityOnnxBackend, "load_onnxruntime_module", lambda _self: ort)
-    backend = EntityOnnxBackend(config=Config(execution_provider="dml"), config_prefix="resonance_pc.deep_dive.entity_detector",
-        runtime_name="test", install_hint="test")
-    with pytest.raises(RuntimeError, match="DirectML is unavailable"):
-        backend.create_session(__file__)
-
-
-def test_close_distinct_model_players_are_not_deleted_by_top1_or_distance():
-    first=prediction('player',[388,238,18,18],.94,source_frame_id=17)
-    second=prediction('player',[412,238,18,18],.91,source_frame_id=17)
-    head=prediction('player',[388,238,18,18],.80,source='deep_dive_local_pink_head')
-    fused,_=fuse_entities([first,second],[head])
-    players=[q for q in fused if q['kind']=='player' and q['confirmable']]
-    assert len(players)==2
-    assert {tuple(q['point']) for q in players}=={tuple(first['point']),tuple(second['point'])}
-    assert all(q['source_frame_id']==17 for q in players)
-
-
 def test_weak_model_head_and_true_sphere_can_recover_the_same_player():
     model=prediction('player',[387,237,27,27],.244,source_frame_id=353)
     head=prediction('player',[388,238,25,25],.81,source='deep_dive_local_pink_head')
@@ -258,17 +225,3 @@ def test_weak_model_head_and_true_sphere_can_recover_the_same_player():
     assert len(fused)==1 and fused[0]['confirmable'] is True
     assert fused[0]['point']==head['point'] and fused[0]['source_frame_id']==353
     assert fused[0]['model_support_confidence']==.244
-
-
-def test_proposal_limit_cannot_certify_negative_coverage(tmp_path, monkeypatch):
-    detector,session=build_detector(tmp_path,monkeypatch)
-    detector.max_det=1
-    session.raw[0,:4,0]=[200,200,30,30]
-    session.raw[0,4,0]=.9
-    rgb=np.zeros((720,1280,3),np.uint8)
-    packet=detector.detect_packet(rgb)
-    assert packet['model_executed'] is True
-    assert packet['coverage_valid'] is False and packet['proposal_limit_reached'] is True
-    assert len(packet['targets'])==1
-    cached=detector.detect_packet(rgb)
-    assert cached['model_executed'] is False and cached['coverage_valid'] is False

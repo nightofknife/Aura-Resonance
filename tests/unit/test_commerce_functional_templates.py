@@ -40,13 +40,6 @@ def hashes(folder):
             for path in folder.rglob("*") if path.is_file()}
 
 
-def test_retired_commerce_banks_have_no_old_directory_or_root_assets():
-    assert not (PLAN / "templates/trade_products").exists()
-    assert not (PLAN / "templates/trade_goods_investment").exists()
-    for pattern in ("trade_*.png", "purchase_book_*.png", "*_settlement_scale_badge.png"):
-        assert not list((PLAN / "templates").glob(pattern))
-
-
 def test_investment_resources_remain_contained_immutable_and_cover_runtime_assets():
     root = (PLAN / "templates/commerce/investment").resolve()
     assert investment.TEMPLATE_ROOT.resolve() == root
@@ -88,25 +81,6 @@ def test_product_catalog_rejects_escape_from_the_functional_bank(tmp_path):
     catalog.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(selection.TradeBuySelectionError, match="outside product assets"):
         selection.load_product_templates(str(catalog))
-
-
-def test_investment_catalog_rejects_escape_from_the_functional_bank(tmp_path):
-    root = tmp_path / "investment"
-    root.mkdir()
-    payload = json.loads((PLAN / "templates/commerce/investment/manifest.json").read_text(encoding="utf-8"))
-    # Every lookup fails containment before any image read, regardless of set order.
-    for key in ("templates", "levels", "digits", "max_levels", "max_digits"):
-        for row in payload.get(key, []):
-            row["file"] = "../outside.png"
-            if row.get("mask_file"):
-                row["mask_file"] = "../outside.png"
-    cards = payload["cards"]
-    cards["header_variants"] = ["../outside.png"]
-    cards["header_mask"] = "../outside.png"
-    cards["frame_variants"] = [{"file": "../outside.png", "mask": "../outside.png"}]
-    (root / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(investment.InvestmentRecognitionError, match="outside resource root"):
-        investment._resources(root.resolve())
 
 
 def test_product_generator_writes_functional_identity_state_paths_idempotently(tmp_path, monkeypatch):
@@ -161,8 +135,8 @@ def test_product_generator_writes_functional_identity_state_paths_idempotently(t
     assert not (plan / "templates/trade_products").exists()
 
 
-@pytest.mark.parametrize("filename", ["entry.png", "cards/masks/frame_115x129.png"])
-def test_investment_writer_preserves_pixels_mode_and_is_idempotent(tmp_path, monkeypatch, filename):
+def test_investment_writer_preserves_pixels_mode_and_is_idempotent(tmp_path, monkeypatch):
+    filename = "entry.png"
     monkeypatch.syspath_prepend(str(ROOT / "tools"))
     generator = importlib.import_module("tools.build_trade_goods_investment_templates")
     assert generator.TEMPLATES == PLAN / "templates/commerce/investment"

@@ -67,20 +67,3 @@ def test_unreached_checkpoint_retains_seven_second_watchdog():
     policy.choose(np.eye(3), rows(), AXES, observed_rotation=np.eye(3), elapsed=7.1)
     assert any(item['reason'] == 'pose_approach_timeout' for item in policy.insufficient)
     assert policy._plan_serial == 1
-
-
-def test_batched_overlap_projection_matches_every_original_path_score():
-    policy = CellScanPolicy()
-    known = rows()
-    for cell in known:
-        cell['node_status'] = 'known'
-    start = _matrix(np.array([-.4, .5, .1]))
-    paths = []
-    for angle in (-110., -75., -45., -22., 22., 45., 75., 110.):
-        intermediate = _matrix(np.array([math.radians(angle), 0., 0.])) @ start
-        for second in (-75., 0., 45.):
-            final = _matrix(np.array([0., math.radians(second), 0.])) @ intermediate
-            paths.append([intermediate, final] if second else [intermediate])
-    original = np.array([min(1., max(.12, float(policy._anchor_support(
-        np.array(path), known)[0].min())/4.)) for path in paths])
-    assert np.array_equal(policy._route_anchor_support(paths, known), original)

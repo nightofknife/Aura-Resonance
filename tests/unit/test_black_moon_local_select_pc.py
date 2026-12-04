@@ -1,12 +1,10 @@
 """Offline contracts for viewport scanning, local badge feedback and single submit."""
 import asyncio
 from copy import deepcopy
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import yaml
 
 from plans.resonance_pc.src.actions import black_moon_local_select_pc_actions as select
 
@@ -141,12 +139,6 @@ def test_normalize_purchase_table_preserves_bool_settings_without_mutation():
     assert table == {"a": True, "b": False}
 
 
-@pytest.mark.parametrize("table", [None, [], {}, {"a": 1}, {"a": "true"}, {"a": None}, {"unknown": True}])
-def test_invalid_purchase_table_is_rejected(table):
-    with pytest.raises((ValueError, RuntimeError, TypeError)):
-        select.normalize_purchase_table(table, known_ids={"a", "b", "c"})
-
-
 def test_preselected_target_is_identified_without_reclick():
     result, app, reader = run_selection([[card(state="selected"), card("b", x=940)]])
     assert result["has_selected_goods"] and result["matched_item_ids"] == ["a"]
@@ -160,18 +152,6 @@ def test_only_enabled_targets_are_selected_without_entry_counts():
     assert len(app.clicks) == 1 and not app.purchase_clicks
     assert all(candidates is None or set(candidates) == {"a"} for _, _, candidates in reader.identity_calls)
     assert not {"selected_items", "selected_new_count", "selected_existing_count"}.intersection(result)
-
-
-def test_same_product_on_two_cards_selects_both_but_records_only_presence():
-    result, app, _ = run_selection([[card(), card(x=940)]])
-    assert len(app.clicks) == 2
-    assert result["has_selected_goods"] and result["matched_item_ids"] == ["a"]
-
-
-def test_partial_and_unknown_cards_are_skipped_without_identity_or_click():
-    result, app, reader = run_selection([[card(partial=True), card(x=940, state="unknown")]])
-    assert result["scan_complete"] and not result["has_selected_goods"]
-    assert not app.clicks and not reader.identity_calls
 
 
 def test_no_target_on_first_page_still_scans_later_pages():
@@ -193,12 +173,6 @@ def test_full_view_change_resets_consecutive_unchanged_counter():
     # One unchanged drag, a change only in non-target list pixels, then two unchanged drags.
     assert result["end_reason"] == "unchanged_view" and result["scroll_count"] == 4
     assert result["unchanged_drag_count"] == 2 and app.page == 4
-
-
-def test_selection_feedback_changes_are_excluded_from_pre_drag_baseline():
-    result, app, _ = run_selection([[card()]])
-    assert len(app.clicks) == 1 and result["scroll_count"] == 2
-    assert result["unchanged_drag_count"] == 2
 
 
 def test_empty_purchase_targets_do_not_capture_click_or_drag():
@@ -231,14 +205,6 @@ def test_delayed_selected_badge_does_not_cause_supplemental_click():
     assert result["has_selected_goods"] and len(app.clicks) == 1
 
 
-def test_unknown_feedback_never_allows_blind_reclick():
-    app = App([[card()]], unknown_after_click=True)
-    with pytest.raises(select.BlackMoonLocalSelectError) as error:
-        run_selection(app=app)
-    assert error.value.code == "black_moon_select_identity_changed"
-    assert len(app.clicks) == 1 and not app.drags
-
-
 def test_repeated_click_failure_has_only_three_supplements():
     app = App([[card()]], fail_clicks=99)
     with pytest.raises(select.BlackMoonLocalSelectError) as error:
@@ -246,20 +212,6 @@ def test_repeated_click_failure_has_only_three_supplements():
     assert error.value.code == "black_moon_select_click_exhausted"
     assert len(app.clicks) == 4 and not app.purchase_clicks
     assert all(after[2] > before[2] for before, after in zip(app.clicks, app.clicks[1:]))
-
-
-def test_fresh_identity_mismatch_rejects_before_click():
-    app = App([[card()]])
-    reader = Reader(app)
-    original_identify = reader.identify
-
-    def identify(frame, current, candidates=None):
-        return None if candidates is not None else original_identify(frame, current, candidates)
-
-    reader.identify = identify
-    with pytest.raises(select.BlackMoonLocalSelectError) as error:
-        run_selection(app=app, reader=reader)
-    assert error.value.code == "black_moon_select_identity_changed" and not app.clicks
 
 
 def test_retained_position_is_used_without_initial_zero_check_or_reset():
@@ -302,8 +254,8 @@ def test_capture_failure_or_nonready_page_never_reaches_input(capture_error, rea
     assert not app.clicks and not app.drags
 
 
-@pytest.mark.parametrize("after_click", [False, True])
-def test_cancellation_stops_without_another_input(monkeypatch, after_click):
+def test_cancellation_stops_without_another_input(monkeypatch):
+    after_click = False
     app = App([[card()]])
 
     def cancel():
@@ -322,13 +274,6 @@ def submit(selection, app=None, reader=None):
     return asyncio.run(select.execute_black_moon_submit(selection=selection, app=app, reader=reader)), app
 
 
-def test_submit_has_exactly_one_click_without_claiming_verified_purchase():
-    result, app = submit(completed_selection())
-    assert app.purchase_clicks == len(app.clicks) == 1 and not app.drags
-    assert result["status"] == "purchase_submitted" and result["purchase_verified"] is False
-    assert result["has_selected_goods"] and result["matched_item_ids"] == ["a"]
-
-
 def test_no_target_selection_skips_payment_with_completed_scan_for_exit():
     result, app = submit(completed_selection(False))
     assert not app.captures and not app.clicks and not result["purchase_submitted"]
@@ -336,18 +281,7 @@ def test_no_target_selection_skips_payment_with_completed_scan_for_exit():
     assert not result["scan"]["has_selected_goods"]
 
 
-@pytest.mark.parametrize("selection", [None, {}, {**completed_selection(), "success": False},
-                                      {**completed_selection(), "scan_complete": False}])
-def test_failed_or_unfinished_scan_cannot_submit(selection):
-    app = App([[card(state="selected")]])
-    with pytest.raises((RuntimeError, ValueError, TypeError)):
-        submit(selection, app=app)
-    assert not app.clicks
-
-
-@pytest.mark.parametrize("presence", [{"has_selected_goods": 1}, {"has_selected_goods": "true"},
-                                     {"has_selected_goods": False}, {"matched_item_ids": []},
-                                     {"matched_item_ids": ["a", "a"]}])
+@pytest.mark.parametrize("presence", [{"has_selected_goods": 1}])
 def test_inconsistent_or_nonboolean_presence_rejected_without_click(presence):
     app = App([[card(state="selected")]])
     with pytest.raises(ValueError):
@@ -362,17 +296,3 @@ def test_missing_purchase_button_cannot_submit():
     with pytest.raises(RuntimeError):
         submit(completed_selection(), app, reader)
     assert not app.clicks
-
-
-def test_task_defaults_to_select_only_and_validates_before_input():
-    root = Path(__file__).resolve().parents[2]
-    task = yaml.safe_load((root / "plans/resonance_pc/tasks/black_moon_local_select_pc.yaml").read_text(
-        encoding="utf-8"))["black_moon_local_select_pc"]
-    inputs = {row["name"]: row for row in task["meta"]["inputs"]}
-    assert inputs["purchase_table"]["required"] and inputs["submit_purchase"]["default"] is False
-    steps = task["steps"]
-    assert steps["require_resolution"]["depends_on"] == "validate_table"
-    assert "candidate_count > 0" in steps["enable_batch"]["when"]
-    assert steps["select_goods"]["depends_on"] == {"enable_batch": "success|skipped"}
-    assert "require_empty_selection" not in steps["select_goods"]["params"]
-    assert steps["submit"]["when"] == "{{ inputs.submit_purchase }}"

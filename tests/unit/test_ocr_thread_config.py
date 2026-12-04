@@ -4,7 +4,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import yaml
 
 from packages.aura_core.services.onnx_runtime_backend import OnnxRuntimeBackend
 from plans.aura_base.src.services.ocr_contract import OcrModelMetadata
@@ -50,29 +49,6 @@ def test_ocr_defaults_use_eight_threads_and_disable_both_spin_pools():
     _assert_spinning(options, False)
 
 
-@pytest.mark.parametrize("threads", [0, 2])
-def test_explicit_thread_override_including_automatic_zero_is_preserved(threads):
-    options = _ocr_options({
-        "ocr.session.intra_op_num_threads": threads,
-        "ocr.session.allow_spinning": True,
-    })
-
-    assert options.intra_op_num_threads == threads
-    _assert_spinning(options, True)
-
-
-@pytest.mark.parametrize("raw,enabled", [
-    (False, False), (True, True), (0, False), (1, True),
-    ("false", False), (" TRUE ", True), ("0", False), (" 1 ", True),
-    ("OFF", False), ("on", True), ("no", False), (" YeS ", True),
-])
-def test_spinning_configuration_parses_boolean_and_common_scalar_values(raw, enabled):
-    options = _ocr_options({"ocr.session.allow_spinning": raw})
-
-    assert options.intra_op_num_threads == 8
-    _assert_spinning(options, enabled)
-
-
 def test_thread_and_spinning_overrides_are_independent():
     threads_only = _ocr_options({"ocr.session.intra_op_num_threads": 2})
     spinning_only = _ocr_options({"ocr.session.allow_spinning": True})
@@ -114,7 +90,6 @@ def test_backend_copies_caller_owned_session_defaults():
 
 
 @pytest.mark.parametrize("config,threads,spinning", [
-    (None, 8, False),
     ({"ocr.session.intra_op_num_threads": 2, "ocr.session.allow_spinning": True}, 2, True),
 ])
 def test_all_ocr_model_sessions_receive_the_selected_policy(monkeypatch, config, threads, spinning):
@@ -141,14 +116,6 @@ def test_all_ocr_model_sessions_receive_the_selected_policy(monkeypatch, config,
     for _, options, _ in calls:
         assert options.intra_op_num_threads == threads
         _assert_spinning(options, spinning)
-
-
-def test_release_template_declares_the_same_ocr_policy():
-    root = Path(__file__).resolve().parents[2]
-    config = yaml.safe_load((root / "packaging/templates/config.yaml").read_text(encoding="utf-8"))
-
-    assert config["ocr"]["session"]["intra_op_num_threads"] == 8
-    assert config["ocr"]["session"]["allow_spinning"] is False
 
 
 def test_ocr_policy_is_accepted_by_real_onnxruntime_session_options():

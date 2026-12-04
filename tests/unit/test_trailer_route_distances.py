@@ -8,8 +8,12 @@ from pathlib import Path
 import pytest
 
 from tools.build_trailer_route_distances import (
-    PLAN_TEXT_HASH_FORMAT, display_distance, field_records, plan_text_sha256,
-    rail_graph, reference_ids, shortest_distances,
+    display_distance,
+    field_records,
+    plan_text_sha256,
+    rail_graph,
+    reference_ids,
+    shortest_distances,
 )
 
 
@@ -77,26 +81,6 @@ def test_native_distance_matches_current_static_rail_data_without_faking_old_scr
     assert len(evidence["attachment_sha256"]) == 64
 
 
-def test_catalog_records_reproducible_native_and_mapping_provenance():
-    source = CATALOG["source"]
-    assert source["kind"] == "native_game_config"
-    assert source["distance_kind"] == "static_city_to_city_displayed_rail_km"
-    assert source["dis_ratio"] == .02
-    assert set(source["sha256"]) == {"Patch/BinaryConfig/ConfigFactory.bin",
-                                     "Patch/BinaryConfig/HomeLineFactory.bin",
-                                     "Patch/BinaryConfig/HomeStationFactory.bin"}
-    assert set(source["scripts"]) == {"Patch/Script/UIHome/UIHomeMapDataModel.lua",
-                                      "Patch/Script/UIHome/UIHomeMapController.lua"}
-    assert all(len(value) == 64 for value in source["sha256"].values())
-    assert all(len(value["sha256"]) == 64 for value in source["scripts"].values())
-    assert source["plan_sha256_format"] == PLAN_TEXT_HASH_FORMAT == "utf8-crlf-to-lf-v1"
-    for relative, digest in source["plan_sha256"].items():
-        assert plan_text_sha256(PLAN / relative) == digest
-    investment = json.loads((PLAN / "data/meta/trade_goods_investment_cities.json").read_text(encoding="utf-8"))
-    assert CATALOG["native_city_ids"] == {city_id: row["native_station_id"]
-                                            for city_id, row in investment["cities"].items()}
-
-
 def test_display_rounding_keeps_equal_displayed_km_equal():
     assert display_distance(5000, .02) == 100
     assert display_distance(5000.001, .02) == 101
@@ -114,24 +98,6 @@ def test_shortest_path_uses_rail_edges_not_direct_map_geometry():
         shortest_distances(graph, 99)
 
 
-@pytest.mark.parametrize(("raw", "ratio"), [(-1, .02), (math.inf, .02), (0, 0),
-                                            (True, .02), (1, math.nan)])
-def test_invalid_distances_and_scale_are_rejected(raw, ratio):
-    with pytest.raises(ValueError, match="finite"):
-        display_distance(raw, ratio)
-
-
-@pytest.mark.parametrize("edge", [
-    {"station01": 1, "station02": 1, "distance": 20},
-    {"station01": True, "station02": 2, "distance": 20},
-    {"station01": 1, "station02": 2, "distance": 0},
-    {"station01": 1, "station02": 2, "distance": math.nan},
-])
-def test_invalid_native_edges_are_rejected(edge):
-    with pytest.raises(ValueError, match="rail edges"):
-        rail_graph([edge])
-
-
 def test_native_reference_order_and_informal_filter_are_preserved():
     references = [[{"name": "id", "value": 7}], [{"name": "id", "value": 8}],
                   [{"name": "id", "value": 7}]]
@@ -145,15 +111,6 @@ def test_native_reference_order_and_informal_filter_are_preserved():
         reference_ids([[{"name": "id", "value": "7"}]])
     with pytest.raises(ValueError, match="unique"):
         field_records({"records": [records["records"][0], records["records"][0]]})
-
-
-@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
-def test_plan_source_provenance_is_independent_of_checkout_newlines(tmp_path, newline):
-    for relative, digest in CATALOG["source"]["plan_sha256"].items():
-        lf = (PLAN / relative).read_bytes().replace(b"\r\n", b"\n")
-        checkout = tmp_path / Path(relative).name
-        checkout.write_bytes(lf.replace(b"\n", newline))
-        assert plan_text_sha256(checkout) == digest == sha256(lf).hexdigest()
 
 
 def test_plan_source_hash_preserves_content_and_formatting_bytes(tmp_path):

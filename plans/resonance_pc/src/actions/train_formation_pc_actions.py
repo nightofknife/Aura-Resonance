@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 import time
 
+from packages.aura_core.scheduler.run_control import business_monotonic
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.scheduler.operation_scope import OperationScope, current_operation_scope
@@ -21,6 +22,8 @@ EDIT = "formation_edit"
 _FORMATION_DRAG_HOLD_SECONDS = 0.4
 _GARAGE_DRAG = 88
 _GARAGE_MAX_SHIFT = 125
+_CARRIAGE_EDIT_RETRIES = 3
+_CARRIAGE_EDIT_RETRY_DELAY = 2.0
 
 
 def _garage_alignment(before, after, direction):
@@ -84,7 +87,7 @@ class TrainFormationBrowser:
 
     def wait(self, message, key, *, contents=False):
         """Accept the same positive observation on two successive captures."""
-        deadline = time.monotonic() + (18 if contents else 8)
+        deadline = business_monotonic(time.monotonic) + (18 if contents else 8)
         previous = None
         previous_frame = None
         while True:
@@ -93,9 +96,9 @@ class TrainFormationBrowser:
             value = key(self.frame)
             frame_id = self.frame.get("frame_id")
             if value is not None and value == previous and frame_id != previous_frame:
-                return
+                return value
             previous, previous_frame = value, frame_id
-            if time.monotonic() >= deadline:
+            if business_monotonic(time.monotonic) >= deadline:
                 self.fail(message)
             self.scope.sleep(self.observation_interval)
 
@@ -113,7 +116,7 @@ class TrainFormationBrowser:
         left_source = False
         for attempt in range(3):
             self.click(self.frame["buttons"][button])
-            retry_after = time.monotonic() + .65
+            retry_after = business_monotonic(time.monotonic) + .65
 
             def outcome(f):
                 nonlocal left_source
@@ -123,7 +126,7 @@ class TrainFormationBrowser:
                 if page == dest:
                     value = ready(f)
                     return (dest, value) if value is not None else None
-                if page == source and not left_source and attempt < 2 and time.monotonic() >= retry_after:
+                if page == source and not left_source and attempt < 2 and business_monotonic(time.monotonic) >= retry_after:
                     point = f["buttons"].get(button)
                     return (source, point) if point else None
                 return None
@@ -349,24 +352,30 @@ class _CarriageChange(TrainFormationBrowser):
                 return car
         self.fail(f"列车上未找到可卸下的「{self.unload_type}」。")
 
-    def garage(self, page, used=None, expected_cards=None):
-        def inventory(f):
-            if f["page"] != page or f["garage_used"] is None or f["garage_capacity"] is None:
+    @staticmethod
+    def _garage_inventory(frame, page, used=None, expected_cards=None):
+        observed_used, capacity = frame["garage_used"], frame["garage_capacity"]
+        if frame["page"] != page or observed_used is None or capacity is None:
+            return None
+        all_selected = frame["all_selected"]
+        cards = tuple((card["name"], card["point"]) for card in frame["garage"])
+        if used is not None:
+            # The draft can change while the counter still shows the saved inventory.
+            names = Counter(name for name, _ in cards)
+            if len(cards) > used:
                 return None
-            if used is not None:
-                # Some views may keep the saved capacity counter while the draft
-                # changes. A complete, visible inventory is equivalent evidence.
-                names = Counter(card["name"] for card in f["garage"])
-                if len(f["garage"]) > used:
-                    return None
-                complete = expected_cards is not None and f["all_selected"] and len(f["garage"]) == used
-                if complete and names != expected_cards:
-                    return None
-                if f["garage_used"] != used and not (complete and names == expected_cards):
-                    return None
-            return (f["garage_used"], f["garage_capacity"], f["all_selected"],
-                    [(c["name"], c["point"]) for c in f["garage"]])
-        self.wait("未确认车库数量或车厢装卸结果。", inventory, contents=True)
+            complete = expected_cards is not None and all_selected and len(cards) == used
+            if expected_cards is not None and all_selected and not names <= expected_cards:
+                return None
+            if complete and names != expected_cards:
+                return None
+            if observed_used != used and not complete:
+                return None
+        return observed_used, capacity, all_selected, cards
+
+    def garage(self, page, used=None, expected_cards=None):
+        self.wait("未确认车库数量或车厢装卸结果。",
+                  lambda f: self._garage_inventory(f, page, used, expected_cards), contents=True)
 
     def find_card(self, page, used, expected_cards):
         self.show_all_cards(page)
@@ -386,6 +395,60 @@ class _CarriageChange(TrainFormationBrowser):
                 self.pan(601, delta, hold=.14)
                 self.garage(page, used, expected_cards)
         self.fail(f"未能在车库定位「{self.install_type}」。")
+
+    def _edit_carriage(self, unloading, used, garage_cards):
+        kind, delta = (self.unload_type, 1) if unloading else (self.install_type, -1)
+        expected_used = used + delta
+        expected_cards = garage_cards.copy() if garage_cards is not None else None
+        if expected_cards is not None:
+            expected_cards[kind] += delta
+
+        if unloading:
+            car = self.find_unload()
+            number, point = car["number"], car["unload"]
+        else:
+            number, point = None, self.find_card(EDIT, used, garage_cards)
+
+        def draft_state(frame):
+            inventory = self._garage_inventory(frame, EDIT, used, garage_cards)
+            if inventory is None:
+                return None
+            observed_used, capacity, all_selected, cards = inventory
+            if not all_selected or (used and not cards) or not frame["cars"]:
+                return None
+            return (observed_used, capacity, tuple(name for name, _ in cards),
+                    tuple((car["number"], car["name"]) for car in frame["cars"]))
+
+        before = draft_state(self.frame)
+        result_seen = False
+        for attempt in range(_CARRIAGE_EDIT_RETRIES + 1):
+            self.draft_touched = True
+            self.click(point)
+            retry_after = business_monotonic(time.monotonic) + _CARRIAGE_EDIT_RETRY_DELAY
+
+            def outcome(frame):
+                nonlocal result_seen
+                inventory = self._garage_inventory(frame, EDIT, expected_used, expected_cards)
+                if inventory is not None:
+                    result_seen = True
+                    return "confirmed", inventory
+                # A transient view of the expected result can precede the settled draft.
+                if (result_seen or attempt == _CARRIAGE_EDIT_RETRIES or before is None
+                        or business_monotonic(time.monotonic) < retry_after or draft_state(frame) != before):
+                    return None
+                if unloading:
+                    target = next((car["unload"] for car in frame["cars"]
+                                   if car["number"] == number and car["name"] == kind and car["unload"]), None)
+                else:
+                    target = next((card["point"] for card in frame["garage"] if card["name"] == kind), None)
+                return ("retry", target) if target is not None else None
+
+            status, observation = self.wait("未确认车库数量或车厢装卸结果。", outcome, contents=True)
+            if status == "confirmed":
+                return expected_used, expected_cards
+            point = observation
+            logger.info("[TrainFormation] %s「%s」后车库和可见编组仍为原状态，补点 %s/%s，坐标 %s。",
+                        "卸下" if unloading else "装上", kind, attempt + 1, _CARRIAGE_EDIT_RETRIES, point)
 
     def plan_edits(self, original, train_capacity, garage_used, garage_capacity, garage_cards):
         available = original[1:].count(self.unload_type)  # The first carriage is the locomotive.
@@ -446,22 +509,12 @@ class _CarriageChange(TrainFormationBrowser):
         self.show_all_cards(EDIT)
         for edit in order:
             unloading = edit == "unload"
+            used, garage_cards = self._edit_carriage(unloading, used, garage_cards)
             if unloading:
-                car = self.find_unload()
-                kind, delta, point = self.unload_type, 1, car["unload"]
-            else:
-                point = self.find_card(EDIT, used, garage_cards)
-                kind, delta = self.install_type, -1
-            self.draft_touched = True
-            self.click(point)
-            used += delta
-            if garage_cards is not None:
-                garage_cards[kind] += delta
-            self.garage(EDIT, used, garage_cards)
-            self.length -= delta
-            if unloading:
+                self.length -= 1
                 self.unloaded += 1
             else:
+                self.length += 1
                 self.installed += 1
 
         expected = Counter(original)

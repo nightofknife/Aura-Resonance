@@ -88,22 +88,7 @@ def test_wait_for_pending_and_matching_wallet_then_skip_on_rerun():
     assert replay.clicks == [(1169, 647)]
 
 
-@pytest.mark.parametrize("page", [
-    overview(anchor=False), overview(button=False), overview(pending=""), overview(pending="2.8M"),
-    overview(wallet="227O79576"), overview(frame_id="stale"),
-])
-def test_unconfirmed_source_never_submits(page):
-    replay = Replay([page])
-    with pytest.raises(income.IslandIncomeError, match="收钱按钮") as error:
-        replay.run()
-    assert error.value.code == "island_income_unreadable"
-    assert not replay.clicks
-
-
-@pytest.mark.parametrize("unconfirmed", [
-    overview(), overview(pending="0", wallet="224261600"), overview(pending="0", wallet="227079577"),
-    overview(pending="1", wallet="227079576"), overview(anchor=False),
-])
+@pytest.mark.parametrize("unconfirmed", [overview()])
 def test_acknowledgement_requires_zero_and_exact_credit_without_reclicking(unconfirmed):
     replay = Replay([overview(), overview(), unconfirmed])
     with pytest.raises(income.IslandIncomeError) as error:

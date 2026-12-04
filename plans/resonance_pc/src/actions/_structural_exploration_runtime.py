@@ -14,6 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from packages.aura_core.scheduler.run_control import business_monotonic
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.resonance_shared.battle_control import stop_requested
 from ._battle_ui import BattleUi, find_text
@@ -178,8 +179,8 @@ class StructuralRuntime:
         return frame, items
 
     async def _wait_page(self, accepted, *, timeout=20.):
-        deadline, previous, stable = time.monotonic()+timeout, None, 0
-        while time.monotonic() < deadline:
+        deadline, previous, stable = business_monotonic(time.monotonic)+timeout, None, 0
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             page = callback_page(items)
             if page in accepted:
@@ -227,8 +228,8 @@ class StructuralRuntime:
             raise StructuralExplorationError("structural_event_list_state_ambiguous")
         if closed > opened:
             await self.ui.click(frame, (180, 120))
-        deadline, stable = time.monotonic()+4., 0
-        while time.monotonic() < deadline:
+        deadline, stable = business_monotonic(time.monotonic)+4., 0
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             opened = self._control_score(frame, "event_list_open", roi)
             closed = self._control_score(frame, "event_list_closed", roi)
@@ -354,9 +355,9 @@ class StructuralRuntime:
         await self.ui.click(frame, self.native['controls'][name]['point'])
 
     async def _panel(self, opened):
-        deadline = time.monotonic()+8.
+        deadline = business_monotonic(time.monotonic)+8.
         clicked, stable = False, 0
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             if callback_page(items) != 'world_scan' or find_text(items, '关闭自动讨伐', region=MAP_AUTO_ROI):
                 raise StructuralExplorationError('structural_type_setup_source_unknown')
@@ -374,8 +375,8 @@ class StructuralRuntime:
         raise StructuralExplorationError('structural_type_panel_transition_failed')
 
     async def _wait_selection(self, expected):
-        deadline, stable, previous = time.monotonic()+5., 0, None
-        while time.monotonic() < deadline:
+        deadline, stable, previous = business_monotonic(time.monotonic)+5., 0, None
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             try:
                 observed = await self._selection(frame, items)
@@ -462,9 +463,9 @@ class StructuralRuntime:
     async def _stop_native(self, reason, *, timeout_sec=25.):
         """Stop using original native handlers, within the live parent scope."""
         self.stop_attempted = True
-        deadline = time.monotonic()+timeout_sec
+        deadline = business_monotonic(time.monotonic)+timeout_sec
         stable, waiting_page, last_input = 0, None, 0.
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             page = self._page(items)
             self.result['last_page'] = page
@@ -472,14 +473,14 @@ class StructuralRuntime:
                 stable = 0
             if page == 'structural_detail':
                 # This handler clears BOTH IsAutoDungeon and WorldScan.isAuto.
-                if page != waiting_page or time.monotonic()-last_input > .7:
+                if page != waiting_page or business_monotonic(time.monotonic)-last_input > .7:
                     await self._control_click(frame, 'detail_return')
-                    stable, waiting_page, last_input = 0, page, time.monotonic()
+                    stable, waiting_page, last_input = 0, page, business_monotonic(time.monotonic)
             elif page == 'world_scan':
                 if find_text(items, '关闭自动讨伐', region=MAP_AUTO_ROI):
-                    if page != waiting_page or time.monotonic()-last_input > .7:
+                    if page != waiting_page or business_monotonic(time.monotonic)-last_input > .7:
                         await self._control_click(frame, 'end')
-                        stable, waiting_page, last_input = 0, page, time.monotonic()
+                        stable, waiting_page, last_input = 0, page, business_monotonic(time.monotonic)
                 elif find_text(items, '开启自动讨伐', region=MAP_AUTO_ROI):
                     visible = self._panel_visibility(frame)
                     if visible is True:
@@ -494,15 +495,15 @@ class StructuralRuntime:
                     else:
                         stable = 0
             elif page.startswith('energy:'):
-                if page != waiting_page or time.monotonic()-last_input > .7:
+                if page != waiting_page or business_monotonic(time.monotonic)-last_input > .7:
                     target = self.native['energy_pages'][page.split(':', 1)[1]]['close']
                     await self.ui.click(frame, target['point'])
-                    waiting_page, last_input = page, time.monotonic()
+                    waiting_page, last_input = page, business_monotonic(time.monotonic)
             elif page in {'defeat', 'victory'}:
                 next_button = find_text(items, '下一步', exact=True)
-                if next_button and (page != waiting_page or time.monotonic()-last_input > .7):
+                if next_button and (page != waiting_page or business_monotonic(time.monotonic)-last_input > .7):
                     await self.ui.click(frame, next_button['center'])
-                    waiting_page, last_input = page, time.monotonic()
+                    waiting_page, last_input = page, business_monotonic(time.monotonic)
             elif page == 'preparation':
                 if reason == 'defeat':
                     raise StructuralExplorationError('structural_stop_failed', {'reason': reason, 'page': page, 'detail': 'native restart may already have begun'})
@@ -533,7 +534,7 @@ class StructuralRuntime:
         return any(row['type'] in self.types for row in rows)
 
     async def _monitor(self):
-        previous, page_since, idle_since = None, time.monotonic(), None
+        previous, page_since, idle_since = None, business_monotonic(time.monotonic), None
         last_known_page = None
         settlement_latched, clear_scans = False, 0
         while True:
@@ -549,7 +550,7 @@ class StructuralRuntime:
                 elif previous in {'structural_detail', 'battle'}:
                     page = 'battle'
             self.result['last_page'] = page
-            now = time.monotonic()
+            now = business_monotonic(time.monotonic)
             if page != previous:
                 logger.info('[StructuralNative] page=%s', page)
                 self.trace.append({'page': page, 'at': now})

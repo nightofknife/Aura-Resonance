@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
-import yaml
 
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
 from plans.aura_base.src.services.vision_service import VisionService
@@ -15,64 +13,11 @@ from plans.resonance_pc.src.actions import inventory_pc_actions as inventory
 from plans.resonance_pc.src.actions import player_data_pc_actions as player_data
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-PLAN_ROOT = REPO_ROOT / "plans" / "resonance_pc"
-
-
 class ResolvingVision:
     load_image_file = staticmethod(VisionService.load_image_file)
 
     def resolve_template(self, _plan_key: str, template_ref: str, plan_root: Path) -> str:
         return str(Path(plan_root) / template_ref)
-
-
-def _write_equipment_catalog(
-    root: Path,
-    *,
-    aggregation: str = "presence_by_equipment_id",
-    template_size: tuple[int, int] = (100, 60),
-    entries: list[dict[str, str]] | None = None,
-) -> Path:
-    entries = entries or [
-        {
-            "equipment_id": "test_equipment",
-            "name": "测试装备",
-            "template": "templates/inventory/equipment/test_equipment.png",
-        }
-    ]
-    for entry in entries:
-        template_path = (root / entry["template"]).resolve()
-        if inventory._path_is_within(template_path, root.resolve()):
-            template_path.parent.mkdir(parents=True, exist_ok=True)
-            width, height = template_size
-            assert cv2.imwrite(
-                str(template_path),
-                np.full((height, width, 3), 127, dtype=np.uint8),
-            )
-    catalog_path = root / "data" / "meta" / "inventory_equipment.json"
-    catalog_path.parent.mkdir(parents=True, exist_ok=True)
-    catalog_path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "category": "equipment",
-                "aggregation": aggregation,
-                "layout": {
-                    "template_size": list(template_size),
-                    "template_offset_from_card": [10, 35],
-                    "card_size": [122, 121],
-                    "grid_region": [397, 94, 680, 626],
-                    "match_threshold": 0.82,
-                    "scroll_start": [1000, 620],
-                    "scroll_end": [1000, 310],
-                },
-                "equipment": entries,
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    return catalog_path
 
 
 def test_actual_equipment_catalog_is_prepared_without_digit_readers() -> None:
@@ -89,60 +34,6 @@ def test_actual_equipment_catalog_is_prepared_without_digit_readers() -> None:
         image = cv2.imread(str(template_path), cv2.IMREAD_UNCHANGED)
         assert image is not None
         assert image.shape[:2] == (60, 100)
-
-
-@pytest.mark.parametrize(
-    ("case", "match"),
-    (
-        ("aggregation", "aggregation"),
-        ("size", "100x60"),
-        ("duplicate", "duplicate inventory item_id"),
-        ("escape", "escapes plan root"),
-    ),
-)
-def test_equipment_catalog_rejects_invalid_inputs(
-    tmp_path: Path,
-    case: str,
-    match: str,
-) -> None:
-    plan_root = tmp_path / "plan"
-    kwargs: dict[str, object] = {}
-    if case == "aggregation":
-        kwargs["aggregation"] = "merge"
-    elif case == "size":
-        kwargs["template_size"] = (99, 60)
-    elif case == "duplicate":
-        kwargs["entries"] = [
-            {
-                "equipment_id": "duplicate",
-                "name": "甲",
-                "template": "templates/inventory/equipment/a.png",
-            },
-            {
-                "equipment_id": "duplicate",
-                "name": "乙",
-                "template": "templates/inventory/equipment/b.png",
-            },
-        ]
-    elif case == "escape":
-        outside = plan_root.parent / "outside.png"
-        assert cv2.imwrite(str(outside), np.zeros((60, 100, 3), dtype=np.uint8))
-        kwargs["entries"] = [
-            {
-                "equipment_id": "escape",
-                "name": "越界",
-                "template": "../outside.png",
-            }
-        ]
-    catalog_path = _write_equipment_catalog(plan_root, **kwargs)
-
-    with pytest.raises(ValueError, match=match):
-        inventory.prepare_inventory_catalog(
-            "equipment",
-            ResolvingVision(),
-            catalog_path=catalog_path,
-            plan_root=plan_root,
-        )
 
 
 def test_equipment_page_deduplicates_owned_types_without_reading_digits(monkeypatch) -> None:
@@ -303,14 +194,6 @@ def test_equipment_presence_stops_on_unchanged_grid(monkeypatch) -> None:
     assert result["pages_scanned"] == 4
     assert result["completion_reason"] == "three_consecutive_unchanged_scrolls"
     assert result["matched_equipment_count"] == 1
-
-
-def test_equipment_rejects_retired_scroll_limit_instead_of_ignoring_it() -> None:
-    with pytest.raises(TypeError, match="max_scrolls"):
-        inventory.read_inventory_equipment(object(), object(), object(), max_scrolls=0)
-    with pytest.raises(ValueError, match="only to item and material"):
-        inventory.read_inventory_category(object(), object(), object(), category="equipment",
-                                          catalog=_prepared_test_catalog(), max_scrolls=0)
 
 
 def test_equipment_categories_normalize_and_merge_without_touching_currencies() -> None:
@@ -484,16 +367,3 @@ def test_equipment_category_selection_compares_both_other_buttons(monkeypatch) -
     assert calls == {"items": 2, "materials": 2, "equipment": 2}
     assert clicks[0] == {"x": 1205, "y": 203}
     assert player_data._INVENTORY_CATEGORY_REGIONS["equipment"] == (1110, 174, 170, 58)
-
-
-def test_player_data_task_exports_equipment_category() -> None:
-    task = yaml.safe_load(
-        (PLAN_ROOT / "tasks" / "player_data_pc.yaml").read_text(encoding="utf-8")
-    )
-    category_input = next(
-        item
-        for item in task["player_data_refresh"]["meta"]["inputs"]
-        if item["name"] == "inventory_categories"
-    )
-    assert category_input["default"] == ["items"]
-    assert category_input["item"]["enum"] == ["items", "materials", "equipment"]

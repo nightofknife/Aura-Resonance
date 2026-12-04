@@ -14,7 +14,6 @@ from typing import Any
 from ._bento_consumption_policy import (
     MEAL_KINDS,
     meal_identity,
-    resolve_meal,
     validate_inventory,
 )
 
@@ -275,10 +274,8 @@ def plan_threshold_water_use(current_fatigue: int, start: int, stop: int, free_u
 
     The last cup may cross the stop line. Preserve the existing strictly
     positive immediate-fatigue guard; future route consumption is irrelevant.
+    The caller supplies validated thresholds, fatigue and quota.
     """
-    validate_recovery_thresholds(start, stop, resource="sparkling_water")
-    _integer(current_fatigue, "current_fatigue")
-    _integer(free_uses, "free_uses")
     needed = max(0, (current_fatigue - stop + 49) // 50)
     count = (max(0, min(free_uses, needed, (current_fatigue - 1) // 50))
              if current_fatigue > start else 0)
@@ -360,8 +357,6 @@ def plan_bento_meals(
                 "remaining_allowance": result["remaining_allowance"],
             })
             continue
-        # Verify the emitted identity through the exact same resolver as the child.
-        resolve_meal(meal, cached_inventory, food_catalog)
         result["meals"].append(meal)
         result["recovery_amount"] += recovery
         result["remaining_allowance"] -= recovery

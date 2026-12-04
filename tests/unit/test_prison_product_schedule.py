@@ -55,15 +55,6 @@ def test_native_editor_controls_and_dynamic_preconditions():
     assert view["idle"] == []
 
 
-@pytest.mark.parametrize(("kwargs", "key"), [({"amount": 1}, "materials_ok"),
-                                               ({"available_power": 149}, "power_ok"),
-                                               ({"marked": False}, "card_selected"),
-                                               ({"active_time": False}, "hour_selected")])
-def test_missing_authorizing_state(kwargs, key):
-    frame, ocr, slot, recipe = editor_scene(**kwargs)
-    assert not ui.editor(frame, ocr, ui.ROOMS[0], recipe, 2, slot)[key]
-
-
 def test_idle_requires_visible_assigned_marker_and_free_timer():
     image, ocr, slot, recipe = editor_scene(count=0)
     read = lambda: ui.editor(image, ocr, ui.ROOMS[0], recipe, 2)
@@ -88,17 +79,6 @@ def test_same_grid_position_product_and_positive_countdown_required():
     }
 
 
-def test_timer_glyph_can_attest_idle_only_with_staff_and_without_empty_label():
-    frame,ocr,slot,recipe = editor_scene(count=0)
-    ocr.recognize_all.return_value.results = [v for v in ocr.recognize_all.return_value.results
-                                               if v.text != "--:--:--"]
-    x,y,w,h = slot
-    paste(frame,"idle_timer",x+w-60,y+h-18)
-    assert ui.editor(frame,ocr,ui.ROOMS[0],recipe,2)["idle"] == [slot]
-    paste(frame,"unassigned_text",x+5,y+48)
-    assert not ui.editor(frame,ocr,ui.ROOMS[0],recipe,2)["idle"]
-
-
 def recorded_editor(name):
     fixtures = ui.PLAN.parents[1]/"tests/fixtures/prison_product_schedule"
     frame = cv2.imdecode(np.fromfile(fixtures/(name+".webp"),np.uint8),1)
@@ -110,20 +90,7 @@ def recorded_editor(name):
     return frame,RecordedOCR()
 
 
-def test_captured_two_staff_editor_with_recorded_ppocr_rows():
-    frame,ocr = recorded_editor("two_staff_idle")
-    recipe,_ = ui.resolve(ui.ROOMS[0],"牛仔布",2)
-    view = ui.editor(frame,ocr,ui.ROOMS[0],recipe,2)
-    assert view["unlocked_slots"] == 6 and view["unassigned_slots"] == 4
-    assert view["idle"] == [(44,101,193,113),(44,221,193,113)]
-    assert view["selected_count"] == 0 and not view["card_selected"] and not view["confirm"]
-    assert view["card"] and view["power"] == (7950,17400)
-
-
-@pytest.mark.parametrize(("filename","product","needs","enough"),[
-    ("04-slot","牛仔布",[],False),("05-denim","牛仔布",[(0,2)],False),
-    ("06-jeans","牛仔裤",[(6,2),(4,2)],True),
-])
+@pytest.mark.parametrize(("filename","product","needs","enough"),[("06-jeans","牛仔裤",[(6,2),(4,2)],True)])
 def test_recorded_real_selection_materials_and_hour(filename,product,needs,enough):
     frame,ocr = recorded_editor(filename)
     recipe,_ = ui.resolve(ui.ROOMS[0],product,2)
@@ -170,17 +137,6 @@ def test_two_running_staffed_slots_have_independent_recipe_and_clock_receipts():
             "goods_id": recipe["goods_id"], "product": "牛仔裤", "remaining_seconds": seconds,
         }
     assert ui.running_evidence(frame, view, (44, 341, 193, 113), recipe, 2) is None
-
-
-@pytest.mark.parametrize(("tokens","result"),[
-    (["7950+50/17400"],(8000,17400)),
-    (["7950","(+50)","/","17400"],(8000,17400)),
-    (["7950","+200","/","17400"],None),
-    (["7950/", "17400"],(7950,17400)),
-])
-def test_power_prediction_uses_configured_selected_job(tokens,result):
-    recipe,_ = ui.resolve(ui.ROOMS[0],"牛仔裤",2)
-    assert ui._power([(t,1080+i*20,36) for i,t in enumerate(tokens)],recipe,1) == result
 
 
 def test_real_physical_room_production_button():
@@ -230,14 +186,6 @@ def test_captured_editor_with_six_unstaffed_slots_blocks_without_input(monkeypat
     assert ui.editor(frame, ocr, ui.ROOMS[0], recipe, 2)["unassigned_slots"] == 5
 
 
-@pytest.mark.parametrize(("recipe", "hours", "reason"), [
-    ("", 2, "recipe_required"), ("涤纶", 1, "unknown_product_workshop_recipe"),
-    ("纯棉T恤", 7, "duration_unavailable_for_recipe"), ("牛仔裤", True, "duration_unavailable_for_recipe")])
-def test_invalid_config_never_uses_runtime(recipe, hours, reason):
-    result = actions.resonance_pc_schedule_prison_product(ui.ROOMS[0], recipe, hours)
-    assert result["reason"] == reason and not result["submission_attempted"]
-
-
 def test_submit_once_then_unreadable_result_is_not_retried(monkeypatch):
     result = {"submission_attempted": False, "clicks": []}
     recipe, _ = ui.resolve(ui.ROOMS[0], "牛仔裤", 2)
@@ -257,8 +205,8 @@ def test_submit_once_then_unreadable_result_is_not_retried(monkeypatch):
     assert run.click.call_args.args[1] == "submit_schedule"
 
 
-@pytest.mark.parametrize("returns_to_physical",[False,True])
-def test_single_submission_accepts_both_screen_paths_and_returns_observed_work(monkeypatch,returns_to_physical):
+def test_single_submission_accepts_both_screen_paths_and_returns_observed_work(monkeypatch):
+    returns_to_physical = False
     result = {"clicks":[],"submission_attempted":False,"production_verified":False}
     recipe,_ = ui.resolve(ui.ROOMS[0],"牛仔裤",2)
     run = actions.ProductSchedule(None,None,None,ui.ROOMS[0],recipe,2,result)

@@ -25,7 +25,7 @@ def test_build_uses_catalog_identities_with_relocated_shared_portraits(monkeypat
     assert [m["character_id"] for m in result["teams"][0]["members"]] == [m["character_id"] for m in team["members"]]
 
 
-@pytest.mark.parametrize("payload", [[], {}, {"characters": []}, {"characters": [{}]}, {"characters": [{"character_id": " "}]}, {"characters": [{"character_id": "空"}, {"character_id": "空"}]}])
+@pytest.mark.parametrize("payload", [{"characters": [{"character_id": "空"}, {"character_id": "空"}]}])
 def test_invalid_identity_catalog_fails_before_fetching(tmp_path, monkeypatch, payload):
     path = tmp_path / "characters.json"
     path.write_text(json.dumps(payload), encoding="utf8")

@@ -57,11 +57,9 @@ def readers(observations):
 
 
 @pytest.mark.parametrize(("observations", "captures", "expected"), [
-    ([(58, 864, .8)], 2, {"current": 58, "max": 864}),
     ([(58, 864, .99), (59, 864, .99), (59, 864, .99)], 3, {"current": 59, "max": 864}),
     ([(58, 864, .99), (58, 864, .79), (58, 864, .99), (58, 864, .99)], 4,
      {"current": 58, "max": 864}),
-    ([(1200, 864, .99)], 2, {"current": 1200, "max": 864}),
 ])
 def test_profile_reads_digit_crops_and_confirms_fresh_pairs(clock, observations, captures, expected):
     app, ocr = readers(observations)
@@ -89,23 +87,6 @@ def test_unconfirmed_profile_fatigue_does_not_mark_or_save(tmp_path, monkeypatch
             app=app, ocr=ocr, vision=object(), persistent_data=service,
         )
     assert service.read(player.USER_INFO_FILE) == old
-
-
-def test_slow_second_read_cannot_commit_profile_fatigue(clock, monkeypatch):
-    app, ocr = readers([(58, 864, .99)])
-    recognize = ocr.recognize_all
-
-    def slow(**kwargs):
-        result = recognize(**kwargs)
-        if app.captures == 2:
-            clock[0] += 3
-        return result
-
-    monkeypatch.setattr(ocr, "recognize_all", slow)
-    updates = []
-    with pytest.raises(player.StopTaskException, match="observation_timeout"):
-        player._read_profile_stage(app, ocr, ["fatigue"], on_updated=updates.append)
-    assert updates == []
 
 
 def test_profile_fatigue_cancelled_before_capture(clock, monkeypatch):

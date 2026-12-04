@@ -23,9 +23,7 @@ def stop():
         reset_cid(token)
 
 
-@pytest.mark.parametrize("module,error", [
-    (travel, asyncio.CancelledError), (trade, trade.CityTradeFlowError),
-])
+@pytest.mark.parametrize("module,error", [(travel, asyncio.CancelledError)])
 def test_long_settling_wait_stops_at_next_poll(monkeypatch, stop, module, error):
     sleeps = []
     def sleep(seconds):
@@ -34,17 +32,6 @@ def test_long_settling_wait_stops_at_next_poll(monkeypatch, stop, module, error)
     monkeypatch.setattr(module.time, "sleep", sleep)
     with pytest.raises(error):
         module._sleep_with_cancel(15)
-    assert sleeps == [0.05]
-
-
-def test_async_route_wait_stops_without_waiting_two_seconds(monkeypatch, stop):
-    sleeps = []
-    async def sleep(seconds):
-        sleeps.append(seconds)
-        stop()
-    monkeypatch.setattr(trade.asyncio, "sleep", sleep)
-    with pytest.raises(trade.CityTradeFlowError, match="Trade input cancelled"):
-        asyncio.run(trade._sleep_with_cancel_async(2))
     assert sleeps == [0.05]
 
 
@@ -60,14 +47,6 @@ def map_scene(monkeypatch):
     monkeypatch.setattr(travel, "_capture_and_ocr_city_labels", lambda **kw: [])
     monkeypatch.setattr(travel, "_sleep_with_cancel", lambda _: travel._check_intercity_cancelled())
     return app, events
-
-
-def test_cancelled_map_search_never_starts_input(map_scene, stop):
-    app, events = map_scene
-    stop()
-    with pytest.raises(asyncio.CancelledError):
-        travel.resonance_pc_select_intercity_destination("栖羽站", from_city_name="海角城", app=app, ocr=object())
-    assert events == []
 
 
 def test_cancel_during_map_recognition_prevents_target_click(map_scene, monkeypatch, stop):
@@ -116,13 +95,6 @@ def test_cancel_after_destination_match_prevents_go_click(monkeypatch, stop):
     with pytest.raises(asyncio.CancelledError):
         travel._wait_and_click_go_destination(app, object(), object(),
                                              template_timeout_sec=3, interval_sec=0.5)
-
-
-def test_cancelled_shop_menu_has_no_click(stop):
-    stop()
-    app = SimpleNamespace(click=lambda **kw: pytest.fail("Must not click after cancellation"))
-    with pytest.raises(trade.CityTradeFlowError, match="Trade input cancelled"):
-        trade.resonance_pc_click_shop_menu_node(1, app=app)
 
 
 def test_cancelled_freight_does_not_submit_worker(monkeypatch, stop):

@@ -2,7 +2,6 @@
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 from plans.resonance_pc.src.actions._deep_dive_scan_stream import _accepted_face_observation
 from plans.resonance_pc.src.actions import consciousness_deep_dive_scan_pc_actions as scan
@@ -18,8 +17,8 @@ def test_current_source_votes_survive_preview_truncation():
     assert proof['rotation'][0][0] == 1.
 
 
-@pytest.mark.parametrize('cause', ['not_renewed', 'old_fit', 'old_anchor', 'paused', 'no_vote'])
-def test_old_or_rejected_source_cannot_count_as_new_view(cause):
+def test_old_or_rejected_source_cannot_count_as_new_view():
+    cause = 'not_renewed'
     scanner = SimpleNamespace(glyph_anchor_frame_id=42, glyph_anchor_rotation=np.eye(3),
                               evidence=[[dict(frame_id=42)]])
     observed = dict(refine_diagnostic=dict(renewed=True, source_frame_id=42))

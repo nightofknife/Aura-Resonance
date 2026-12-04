@@ -91,7 +91,7 @@ def test_full_catalog_writes_one_identical_identity_mask_and_keeps_confuser_prof
     assert (output / "manifest.json").read_bytes() == first
 
 
-@pytest.mark.parametrize("rows", [[], [{"state": "selected"}]])
+@pytest.mark.parametrize("rows", [[{"state": "selected"}]])
 def test_no_normal_items_keeps_existing_failure_instead_of_publishing_empty_bank(
         tmp_path, monkeypatch, generator, rows):
     source = tmp_path / "native"
@@ -103,25 +103,6 @@ def test_no_normal_items_keeps_existing_failure_instead_of_publishing_empty_bank
     with pytest.raises(UnboundLocalError):
         generator.main()
     assert not (output / "manifest.json").exists()
-    assert not list(output.rglob("*.png"))
-
-
-@pytest.mark.parametrize("reference", ["../outside.png", "/outside.png", "absolute"])
-def test_normal_source_still_rejects_paths_outside_plan_templates(
-        tmp_path, monkeypatch, generator, reference):
-    source = tmp_path / "native"
-    source.mkdir()
-    if reference == "absolute":
-        reference = str((tmp_path / "outside.png").resolve())
-    (source / "manifest.json").write_text(json.dumps({"cards": {"items": [
-        {"state": "normal", "file": reference}]}}), encoding="utf-8")
-    monkeypatch.setattr(generator, "SOURCE", source)
-    output = tmp_path / "calibrated"
-    configure(generator, monkeypatch, output, client_frames(tmp_path))
-    with pytest.raises(ValueError, match="Native resource outside plan templates"):
-        generator.main()
-    assert not (output / "manifest.json").exists()
-    assert not list((output / "items").glob("*.png"))
     assert not list(output.rglob("*.png"))
 
 

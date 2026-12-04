@@ -10,6 +10,11 @@ def native_key(choice):
             if choice is not None else None)
 
 
+def native_control(snapshot, row):
+    return dict(kind=snapshot['kind'], revision=snapshot['revision'], subject_id=snapshot['subject_id'],
+                index=row['index'], id=row['id'])
+
+
 def choice_signature(observation):
     return [observation['scene'], observation.get('card_count_required', 1),
             [[r['group'], r['state'], native_key(r.get('native'))]

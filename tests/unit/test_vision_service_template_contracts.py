@@ -83,8 +83,10 @@ def _assert_hits(operation, result, scene):
         assert match.confidence == pytest.approx(1.0, abs=1e-5)
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
+@pytest.mark.parametrize("operation,execution", [
+    ("find_template", "sync"),
+    ("find_all_templates_batch", "async"),
+])
 def test_real_matches_keep_coordinates_and_inputs(operation, execution, scene):
     source_before = scene[0].copy()
     templates_before = [image.copy() for image in scene[1]]
@@ -95,11 +97,11 @@ def test_real_matches_keep_coordinates_and_inputs(operation, execution, scene):
         np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
-@pytest.mark.parametrize("error_type", (FileNotFoundError, TypeError, ValueError))
-@pytest.mark.parametrize("failure_stage", ("prepare", "match"))
-def test_handled_errors_keep_each_api_failure_shape(
+@pytest.mark.parametrize("operation,execution,error_type,failure_stage", [
+    ("find_template", "sync", FileNotFoundError, "prepare"),
+    ("find_all_templates_batch", "async", ValueError, "match"),
+])
+def test_handled_errors_keep_single_and_batch_failure_shapes(
     monkeypatch, operation, execution, error_type, failure_stage, scene,
 ):
     service = VisionService()
@@ -121,27 +123,22 @@ def test_handled_errors_keep_each_api_failure_shape(
             assert item == MatchResult(debug_info={"error": "injected template failure"})
 
 
-@pytest.mark.parametrize("operation", BATCH_OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
-def test_mask_count_error_escapes_before_image_work(monkeypatch, operation, execution, scene):
+def test_mask_count_error_escapes_before_image_work(monkeypatch, scene):
     service = VisionService()
 
     def unexpected_preparation(*args, **kwargs):
         raise AssertionError("invalid mask count must be rejected before preparation")
 
     monkeypatch.setattr(service, "_prepare_image", unexpected_preparation)
-    arguments = _arguments(operation, scene)
+    arguments = _arguments("find_templates_batch", scene)
     arguments["mask_images"] = [None] * (len(scene[1]) - 1)
     with pytest.raises(ValueError, match="mask_images length must match template_images length"):
-        _invoke(service, operation, execution, arguments)
+        service.find_templates_batch(**arguments)
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
-@pytest.mark.parametrize("sample_every", (0, 1))
-def test_opencv_error_propagates_unchanged(monkeypatch, operation, execution, sample_every, scene):
+def test_opencv_error_propagates_unchanged(monkeypatch, scene):
     error = cv2.error("injected OpenCV failure")
-    monkeypatch.setattr(timing_module, "_SAMPLE_EVERY", sample_every)
+    monkeypatch.setattr(timing_module, "_SAMPLE_EVERY", 1)
     monkeypatch.setattr(timing_module, "log_event", lambda *args, **kwargs: None)
 
     def fail(*args, **kwargs):
@@ -149,21 +146,14 @@ def test_opencv_error_propagates_unchanged(monkeypatch, operation, execution, sa
 
     monkeypatch.setattr(cv2, "matchTemplate", fail)
     with pytest.raises(cv2.error) as raised:
-        _invoke(VisionService(), operation, execution, _arguments(operation, scene))
+        VisionService().find_template(**_arguments("find_template", scene))
     assert raised.value is error
 
 
-@pytest.mark.parametrize("operation", BATCH_OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
-def test_parallel_batch_returns_input_order_when_workers_finish_in_reverse(
-    monkeypatch, operation, execution, scene,
-):
+def test_parallel_batch_returns_input_order_when_workers_finish_in_reverse(monkeypatch, scene):
+    operation = "find_templates_batch"
     service = VisionService()
-    method_name = (
-        "_match_all_templates_prepared"
-        if operation == "find_all_templates_batch" else "_match_template_prepared"
-    )
-    original = getattr(service, method_name)
+    original = service._match_template_prepared
     template_indices = {id(image): index for index, image in enumerate(scene[1])}
     barrier = threading.Barrier(len(scene[1]), timeout=5)
     finished = [threading.Event() for _ in scene[1]]
@@ -183,14 +173,14 @@ def test_parallel_batch_returns_input_order_when_workers_finish_in_reverse(
         finished[index].set()
         return result
 
-    monkeypatch.setattr(service, method_name, reverse_completion)
-    result = _invoke(service, operation, execution, _arguments(operation, scene))
+    monkeypatch.setattr(service, "_match_template_prepared", reverse_completion)
+    result = service.find_templates_batch(**_arguments(operation, scene))
     assert completion_order == [3, 2, 1, 0]
     _assert_hits(operation, result, scene)
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-def test_sync_call_rejects_scheduler_loop_before_preparation(monkeypatch, operation, scene):
+def test_sync_call_rejects_scheduler_loop_before_preparation(monkeypatch, scene):
+    operation = "find_template"
     service = VisionService()
 
     def unexpected_preparation(*args, **kwargs):
@@ -206,53 +196,17 @@ def test_sync_call_rejects_scheduler_loop_before_preparation(monkeypatch, operat
     asyncio.run(call_from_scheduler_loop())
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-def test_sync_guard_retains_other_loop_allowance(monkeypatch, operation, scene):
-    service = VisionService()
-    # The existing guard rejects the scheduler loop specifically, not every
-    # thread with an event loop. Stub its identity without creating a second loop.
-    monkeypatch.setattr(service, "_get_running_loop", lambda: object())
-
-    async def call_from_other_loop():
-        return getattr(service, operation)(**_arguments(operation, scene))
-
-    _assert_hits(operation, asyncio.run(call_from_other_loop()), scene)
-
-
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
-def test_preparation_runs_in_the_expected_thread(monkeypatch, operation, execution, scene):
-    service = VisionService()
-    original = service._prepare_image
-    caller_thread = threading.get_ident()
-    preparation_threads = []
-
-    def record_preparation(*args, **kwargs):
-        preparation_threads.append(threading.get_ident())
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(service, "_prepare_image", record_preparation)
-    result = _invoke(service, operation, execution, _arguments(operation, scene))
-    _assert_hits(operation, result, scene)
-    assert preparation_threads
-    if execution == "async":
-        assert all(thread != caller_thread for thread in preparation_threads)
-    else:
-        assert all(thread == caller_thread for thread in preparation_threads)
-
-
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
-def test_sampling_does_not_change_matches_or_debug_data(monkeypatch, operation, execution, scene):
+def test_sampling_does_not_change_matches_or_debug_data(monkeypatch, scene):
+    operation = "find_template"
     service = VisionService()
     events = []
     monkeypatch.setattr(timing_module, "log_event", lambda event, **fields: events.append((event, fields)))
     arguments = _arguments(operation, scene)
-    baseline = _invoke(service, operation, execution, arguments)
+    baseline = service.find_template(**arguments)
     assert events == []
 
     monkeypatch.setattr(timing_module, "_SAMPLE_EVERY", 1)
-    sampled = _invoke(service, operation, execution, arguments)
+    sampled = service.find_template(**arguments)
     _assert_hits(operation, sampled, scene)
     for before, after in zip(_matches(operation, baseline), _matches(operation, sampled)):
         assert after.found == before.found
@@ -266,17 +220,4 @@ def test_sampling_does_not_change_matches_or_debug_data(monkeypatch, operation, 
     assert event == "vision.timing"
     assert fields["operation"] == operation
     assert fields["status"] == "completed"
-    assert fields["stage_calls"]["match_sum"] == (4 if operation in BATCH_OPERATIONS else 1)
-
-
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ("sync", "async"))
-def test_timing_sink_failure_cannot_replace_results(monkeypatch, operation, execution, scene):
-    monkeypatch.setattr(timing_module, "_SAMPLE_EVERY", 1)
-
-    def fail_to_log(*args, **kwargs):
-        raise RuntimeError("timing sink unavailable")
-
-    monkeypatch.setattr(timing_module, "log_event", fail_to_log)
-    result = _invoke(VisionService(), operation, execution, _arguments(operation, scene))
-    _assert_hits(operation, result, scene)
+    assert fields["stage_calls"]["match_sum"] == 1

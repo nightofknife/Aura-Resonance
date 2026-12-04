@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import math
 import os
 import subprocess
@@ -21,7 +21,8 @@ from packages.aura_core.observability.logging.core_logger import current_cid
 from packages.aura_core.observability.runtime_trace import (
     activity, current_root_cid, log_event, update_runtime, register_diagnostic_provider, tracked_to_thread,
 )
-from packages.aura_core.scheduler.operation_scope import target_operation_guard
+from packages.aura_core.scheduler.operation_scope import current_operation_scope, target_operation_guard
+from packages.aura_core.scheduler.run_control import current_run_control
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ....aura_base.src.platform.runtime_config import resolve_runtime_config
 from ....aura_base.src.platform.windows.dpi import native_client_rect
@@ -474,7 +475,16 @@ class ResonancePcInputBridgeService:
                 epoch = self._cancel_epoch
                 self._active = True
             try:
-                reply = self._client.request(op, args, self._viewport, timeout, cancel_token=token)
+                control = current_run_control()
+                scope = current_operation_scope()
+                admission = (control.admission(scope.input_epoch if scope is not None else None)
+                             if control is not None else nullcontext())
+                with admission:
+                    if control is not None and control.recovery:
+                        identity = (*self._identity[:2], self._viewport["width"], self._viewport["height"])
+                        if control.observer is None or not control.observer.target_matches(identity):
+                            raise TargetRuntimeError("session_invalid", "Recovery target changed.")
+                    reply = self._client.request(op, args, self._viewport, timeout, cancel_token=token)
                 if epoch != self._cancel_epoch:
                     raise TargetRuntimeError("input_cancelled", "Input was cancelled.")
                 self._accept(reply)
@@ -566,10 +576,24 @@ class ResonancePcInputBridgeService:
     def read_deep_dive_screen(self, formation_policy: dict | None = None, *, observe_event: bool = False) -> dict:
         return self._read_deep_dive_choice(formation_policy, include_screen=True, observe_event=observe_event)
 
+    @contextmanager
+    def _business_read(self):
+        control = current_run_control()
+        scope = current_operation_scope()
+        if control is None:
+            yield
+            return
+        control.wait_sync(scope.check_cancelled if scope is not None else None)
+        epoch = control.epoch
+        yield
+        if scope is not None and control.epoch == epoch:
+            scope.input_epoch = epoch
+
     def _read_deep_dive_choice(self, formation_policy, *, include_screen, observe_event=False):
         if not self.enabled:
             raise TargetRuntimeError("input_bridge_required", "识海深潜选项需要桥接输入器。")
-        with target_operation_guard(self.target_runtime), activity("data", "bridge.deep_dive_choice", log_lifecycle=False), self._lock:
+        with self._business_read(), target_operation_guard(self.target_runtime), activity(
+                "data", "bridge.deep_dive_choice", log_lifecycle=False), self._lock:
             self._ready()
             if not self._capabilities.get("deep_dive_choices"):
                 raise TargetRuntimeError("deep_dive_choice_unsupported", "当前桥接宿主未提供识海深潜选项。")
@@ -639,7 +663,8 @@ class ResonancePcInputBridgeService:
         if not self.enabled:
             raise TargetRuntimeError("input_bridge_required", "请启用桥接输入器后读取识海深潜棋盘。")
         capability = f"deep_dive_{kind}"
-        with target_operation_guard(self.target_runtime), activity("data", f"bridge.{capability}", log_lifecycle=False), self._lock:
+        with self._business_read(), target_operation_guard(self.target_runtime), activity(
+                "data", f"bridge.{capability}", log_lifecycle=False), self._lock:
             self._ready()
             if not self._capabilities.get(capability):
                 raise TargetRuntimeError("deep_dive_board_unsupported", "当前桥接宿主未提供识海深潜棋盘读取。")

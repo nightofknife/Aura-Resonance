@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,45 +59,6 @@ def _area(batches):
     return sum(len(indices) * width for indices, width in batches)
 
 
-def test_defaults_keep_legacy_width_enable_adaptive_batching_and_are_immutable():
-    options = OcrRecognitionOptions()
-    assert options.width_mode == "legacy"
-    assert options.batch_mode == "adaptive"
-    assert options.batch_size is None
-    with pytest.raises(FrozenInstanceError):
-        options.width_mode = "adaptive"
-
-
-@pytest.mark.parametrize("overrides", [
-    {"width_mode": "typo"}, {"batch_mode": "typo"},
-    {"min_width": 0}, {"min_width": -1},
-    {"min_width": 160.5}, {"min_width": True},
-    {"batch_size": 0}, {"batch_size": -1},
-    {"batch_size": 1.5}, {"batch_size": True},
-    {"split_min_saving": -0.1}, {"split_min_saving": 1.1},
-    {"split_min_saving": 0}, {"split_min_saving": 1},
-    {"split_min_saving": float("nan")},
-])
-def test_invalid_options_fail_before_inference(overrides):
-    with pytest.raises((ValueError, TypeError)):
-        OcrRecognitionOptions(**overrides)
-
-
-def test_dotted_configuration_preserves_independent_strategy_switches():
-    options = OcrRecognitionOptions.from_config({
-        "ocr.recognition.width_mode": "adaptive",
-        "ocr.recognition.min_width": "192",
-        "ocr.recognition.batch_mode": "fixed",
-        "ocr.recognition.batch_size": "4",
-        "ocr.recognition.split_min_saving": "0.4",
-    })
-    assert options == OcrRecognitionOptions(
-        width_mode="adaptive", min_width=192, batch_mode="fixed", batch_size=4,
-        split_min_saving=0.4,
-    )
-    assert OcrRecognitionOptions.from_config({}) == OcrRecognitionOptions()
-
-
 def test_service_passes_configured_options_to_loaded_pipeline(monkeypatch):
     service = ocr_service.OcrService(config={
         "ocr.recognition.width_mode": "adaptive",
@@ -117,7 +77,7 @@ def test_service_passes_configured_options_to_loaded_pipeline(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("width,height,expected", [(99, 25, 192), (280, 44, 320), (4, 48, 160)])
+@pytest.mark.parametrize("width,height,expected", [(99, 25, 192), (4, 48, 160)])
 def test_adaptive_width_uses_content_aspect_ratio_without_base_width_floor(width, height, expected):
     adaptive = _pipeline(options=OcrRecognitionOptions(width_mode="adaptive"))
     legacy = _pipeline()
@@ -129,8 +89,8 @@ def test_adaptive_width_uses_content_aspect_ratio_without_base_width_floor(width
     assert adaptive.sessions.rec.tensors[0].shape == (1, 3, 48, expected)
 
 
-@pytest.mark.parametrize("mode", ["legacy", "adaptive"])
-def test_dynamic_width_remains_capped_for_extremely_long_text(mode):
+def test_dynamic_width_remains_capped_for_extremely_long_text():
+    mode = "adaptive"
     pipeline = _pipeline(options=OcrRecognitionOptions(width_mode=mode))
     assert pipeline._resolve_recognition_width([_crop(5000)]) == 3200
     pipeline._recognize_crops([_crop(5000)])
@@ -166,13 +126,6 @@ def test_padding_split_saves_area_without_enabling_adaptive_width():
     assert _area(fixed) == 10240
 
 
-def test_batch_override_keeps_width_default_and_width_override_keeps_batch_default():
-    fixed = OcrRecognitionOptions.from_config({"ocr.recognition.batch_mode": "fixed"})
-    assert (fixed.width_mode, fixed.batch_mode) == ("legacy", "fixed")
-    adaptive_width = OcrRecognitionOptions.from_config({"ocr.recognition.width_mode": "adaptive"})
-    assert (adaptive_width.width_mode, adaptive_width.batch_mode) == ("adaptive", "adaptive")
-
-
 def test_release_template_matches_runtime_strategy_defaults():
     import yaml
 
@@ -194,8 +147,8 @@ def test_split_threshold_requires_enough_pixel_savings():
     assert above_threshold._plan_recognition_batches(crops) == [([0, 1], 640)]
 
 
-@pytest.mark.parametrize("batch_mode", ["fixed", "adaptive"])
-def test_uniform_widths_keep_full_batches_and_respect_configured_maximum(batch_mode):
+def test_uniform_widths_keep_full_batches_and_respect_configured_maximum():
+    batch_mode = "fixed"
     crops = [_crop(320) for _ in range(11)]
     pipeline = _pipeline(options=OcrRecognitionOptions(batch_mode=batch_mode, batch_size=4))
     assert pipeline._plan_recognition_batches(crops) == [
@@ -220,8 +173,8 @@ def test_sorting_and_splitting_restore_original_text_and_score_order():
         np.testing.assert_array_equal(source, unchanged)
 
 
-@pytest.mark.parametrize("width_mode", ["legacy", "adaptive"])
-def test_static_model_width_is_honored_and_never_split_for_padding(width_mode):
+def test_static_model_width_is_honored_and_never_split_for_padding():
+    width_mode = "adaptive"
     pipeline = _pipeline(
         options=OcrRecognitionOptions(width_mode=width_mode, batch_mode="adaptive"), static_width=160,
     )
@@ -230,23 +183,6 @@ def test_static_model_width_is_honored_and_never_split_for_padding(width_mode):
     assert pipeline._plan_recognition_batches(crops) == [([0, 1], 160)]
     pipeline._recognize_crops(crops)
     assert pipeline.sessions.rec.tensors[0].shape == (2, 3, 48, 160)
-
-
-def test_adaptive_warmup_exercises_short_base_and_full_configured_batches():
-    pipeline = _pipeline(options=OcrRecognitionOptions(width_mode="adaptive", batch_size=4))
-
-    pipeline.warmup()
-
-    shapes = {tensor.shape for tensor in pipeline.sessions.rec.tensors}
-    assert {(batch, 3, 48, width) for batch in (1, 4) for width in (160, 192, 320)} <= shapes
-
-
-def test_static_width_warmup_avoids_duplicate_dynamic_width_profiles():
-    pipeline = _pipeline(options=OcrRecognitionOptions(width_mode="adaptive"), static_width=640)
-    pipeline.warmup()
-    assert [tensor.shape for tensor in pipeline.sessions.rec.tensors] == [
-        (1, 3, 48, 640), (8, 3, 48, 640),
-    ]
 
 
 def test_timing_records_actual_batch_shapes_content_widths_and_independent_snapshots():

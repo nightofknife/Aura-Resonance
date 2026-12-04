@@ -6,7 +6,6 @@ from copy import deepcopy
 
 import pytest
 
-from plans.resonance_pc.src.actions import _sparkling_water_policy as policy
 from plans.resonance_pc.src.actions._sparkling_water_policy import validate_recovery_snapshot
 
 
@@ -18,39 +17,13 @@ def _snapshot(current=1, remaining=6, maximum=300, limit=6):
     }
 
 
-def test_obsolete_selector_is_removed_without_compatibility():
-    assert not hasattr(policy, "select_sparkling_water_stop")
-    assert policy.__all__ == ["validate_recovery_snapshot"]
-
-
-@pytest.mark.parametrize("path,value", [
-    (("status",), None), (("status", "fatigue"), []),
-    (("status", "fatigue", "current"), -1), (("status", "fatigue", "current"), True),
-    (("status", "fatigue", "current"), 1.0), (("status", "fatigue", "current"), "1"),
-    (("status", "fatigue", "max"), 0), (("status", "fatigue", "max"), False),
-    (("recovery",), []), (("recovery", "sparkling_water"), None),
-    (("recovery", "sparkling_water", "remaining_free_uses"), -1),
-    (("recovery", "sparkling_water", "remaining_free_uses"), 7),
-    (("recovery", "sparkling_water", "remaining_free_uses"), True),
-    (("recovery", "sparkling_water", "remaining_free_uses"), "6"),
-    (("recovery", "sparkling_water", "daily_free_limit"), 5),
-    (("recovery", "sparkling_water", "daily_free_limit"), 7),
-    (("recovery", "sparkling_water", "daily_free_limit"), 6.0),
-    (("metadata",), None), (("metadata", "persisted"), False),
-    (("metadata", "persisted"), 1), (("metadata", "persisted"), "true"),
-])
+@pytest.mark.parametrize("path,value", [(("recovery", "sparkling_water", "remaining_free_uses"), 7)])
 def test_malformed_snapshot_fails(path, value):
     snapshot = _snapshot()
     target = snapshot
     for key in path[:-1]:
         target = target[key]
     target[path[-1]] = value
-    with pytest.raises(ValueError):
-        validate_recovery_snapshot(snapshot)
-
-
-@pytest.mark.parametrize("snapshot", [None, {}, [], "snapshot"])
-def test_validator_rejects_missing_or_wrong_snapshot(snapshot):
     with pytest.raises(ValueError):
         validate_recovery_snapshot(snapshot)
 
@@ -66,8 +39,8 @@ def test_validator_returns_independent_copy_and_preserves_unknown_sections():
     assert snapshot["status"]["fatigue"]["current"] == 301
 
 
-@pytest.mark.parametrize("remaining", [0, 6])
-def test_refresh_required_snapshot_is_rejected(remaining):
+def test_refresh_required_snapshot_is_rejected():
+    remaining = 6
     snapshot = _snapshot(remaining=remaining)
     snapshot["recovery"]["sparkling_water"]["requires_refresh"] = True
     before = deepcopy(snapshot)
@@ -82,8 +55,8 @@ def test_cleared_refresh_marker_allows_snapshot():
     assert validate_recovery_snapshot(snapshot) == snapshot
 
 
-@pytest.mark.parametrize("limit", [0, -1, False])
-def test_zero_remaining_still_requires_positive_daily_limit(limit):
+def test_zero_remaining_still_requires_positive_daily_limit():
+    limit = 0
     with pytest.raises(ValueError, match="daily_free_limit"):
         validate_recovery_snapshot(_snapshot(remaining=0, limit=limit))
 

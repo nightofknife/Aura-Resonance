@@ -28,10 +28,14 @@ def test_retry_limit_is_per_battle_and_only_counts_confirmed_retries(limit):
         assert opened['native']['index'] == 2
         assert context.get('battle_retries', 0) == count
         assert advance_context(context, loss, now + 2)['status'] == 'waiting'
+        stale_popup = observation('battle_retry_confirm', revision)
+        assert stable_step(context, stale_popup, now + 2)['status'] == 'waiting'
+        assert context.get('battle_retries', 0) == count
 
         popup = observation('battle_retry_confirm', revision + 1)
         submitted = stable_step(context, popup, now + 3)
         assert submitted['action'] == 'battle_retry_confirm'
+        assert context['phase'] == 'battle_wait'
         assert context['battle_retries'] == count + 1
         assert advance_context(context, popup, now + 5)['status'] == 'waiting'
         assert advance_context(context, loss, now + 6)['status'] == 'waiting'
@@ -44,12 +48,15 @@ def test_retry_limit_is_per_battle_and_only_counts_confirmed_retries(limit):
     assert fresh.get('battle_retries', 0) == 0
 
 
-def test_retry_victory_resumes_same_owner_and_stale_or_unavailable_buttons_are_ignored():
+@pytest.mark.parametrize('resume_old_phase', [False, True])
+def test_retry_victory_resumes_same_owner_and_stale_or_unavailable_buttons_are_ignored(resume_old_phase):
     context = create_context('battle', 'vortex_sub_battle', 0)
     context.update(phase='battle_wait', battle_retry_limit=1)
     assert stable_step(context, observation('battle_defeat', 1), 1)['action'] == 'battle_retry_open'
     popup = observation('battle_retry_confirm', 2)
     assert stable_step(context, popup, 3)['action'] == 'battle_retry_confirm'
+    if resume_old_phase:
+        context['phase'] = 'battle_retry_wait'
     assert advance_context(context, observation('battle_victory', 2), 5)['status'] == 'waiting'
     victory = observation('battle_victory', 3)
     step = stable_step(context, victory, 6)

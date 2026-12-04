@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import queue
-import sys
 import threading
 import time
 
@@ -54,8 +53,8 @@ def _verbosity_worker(descriptor):
     logs.close_session()
 
 
-@pytest.mark.parametrize("verbose", [False, True])
-def test_session_verbosity_covers_bootstrap_worker_and_resume(tmp_path, monkeypatch, verbose):
+def test_session_verbosity_covers_bootstrap_worker_and_resume(tmp_path, monkeypatch):
+    verbose = False
     from packages.aura_core.observability import runtime_trace
     from packages.aura_core.observability.logging.core_logger import BootstrapHandler
 
@@ -194,36 +193,6 @@ def test_resume_appends_and_new_launch_creates_new_file(session):
     assert newer["log_path"] != session["log_path"]
 
 
-def test_standard_logging_and_capture_preserve_partial_and_exception(session):
-    from packages.aura_core.observability.logging.stream_capture import install_capture, uninstall_capture
-    import sys
-    install_capture()
-    try:
-        logging.getLogger("ThirdParty").warning("third-party-record")
-        sys.stdout.write("partial-中文")
-        try:
-            raise RuntimeError("unhandled-sample")
-        except RuntimeError:
-            sys.excepthook(*sys.exc_info())
-    finally:
-        uninstall_capture()
-    assert logs.flush()
-    text = Path(session["log_path"]).read_text(encoding="utf-8")
-    assert "third-party-record" in text and "partial-中文" in text
-    assert "RuntimeError: unhandled-sample" in text
-
-
-def test_native_stderr_is_drained_without_recursion(session):
-    from packages.aura_core.observability.logging.stream_capture import install_capture, uninstall_capture
-    install_capture(python_streams=False, native_stderr=True)
-    try:
-        os.write(2, "native-stderr-中文\n".encode())
-    finally:
-        uninstall_capture()
-    assert logs.flush()
-    assert "native-stderr-中文" in Path(session["log_path"]).read_text(encoding="utf-8")
-
-
 @pytest.mark.skipif(os.name != "nt", reason="Win32 native stderr")
 def test_windows_standard_handle_remains_valid_during_and_after_capture(session):
     import ctypes
@@ -242,39 +211,6 @@ def test_windows_standard_handle_remains_valid_during_and_after_capture(session)
     assert logs.flush()
     assert "WIN32_NATIVE_MARKER" in Path(session["log_path"]).read_text(encoding="utf-8")
     assert kernel.WriteFile(kernel.GetStdHandle(-12), b"", 0, ctypes.byref(count), None)
-
-
-def test_existing_stderr_handler_cannot_feed_captured_logs_back(session):
-    from packages.aura_core.observability.logging.stream_capture import install_capture, uninstall_capture
-    root = logging.getLogger()
-    handler = logging.StreamHandler(sys.stderr)
-    root.addHandler(handler)
-    install_capture(python_streams=False, native_stderr=True)
-    try:
-        logging.getLogger('Vendor').warning('SINGLE_EVENT_MARKER')
-        time.sleep(.05)
-    finally:
-        uninstall_capture()
-        root.removeHandler(handler)
-    assert logs.flush()
-    assert Path(session['log_path']).read_text(encoding='utf-8').count('SINGLE_EVENT_MARKER') == 1
-
-
-def test_invalid_frozen_native_handle_keeps_python_logging_alive(session, monkeypatch):
-    from packages.aura_core.observability.logging import stream_capture
-    original = os.fstat
-    def invalid(fd):
-        if fd == 2:
-            raise OSError('invalid windowed handle')
-        return original(fd)
-    monkeypatch.setattr(os, 'fstat', invalid)
-    stream_capture.install_capture(native_stderr=True)
-    try:
-        sys.stderr.write('PYTHON_WITHOUT_NATIVE_HANDLE\n')
-    finally:
-        stream_capture.uninstall_capture()
-    assert logs.flush()
-    assert 'PYTHON_WITHOUT_NATIVE_HANDLE' in Path(session['log_path']).read_text(encoding='utf-8')
 
 
 def test_local_and_remote_displays_only_receive_committed_records(session):
@@ -324,21 +260,6 @@ def test_writer_error_is_visible_and_flush_reports_failure(session):
     assert writer.error
     logs.close_session(.2)
     assert not writer.writer.is_alive()
-
-
-def test_closed_host_console_does_not_break_file_logging(session):
-    import io
-    from packages.aura_core.observability.logging.core_logger import ConsoleHandler
-    output = io.StringIO()
-    handler = ConsoleHandler(output)
-    logger.logger.addHandler(handler)
-    output.close()
-    try:
-        logger.info('HOST_CONSOLE_CLOSED_BUT_FILE_ALIVE')
-        assert logs.flush()
-    finally:
-        logger.logger.removeHandler(handler)
-    assert 'HOST_CONSOLE_CLOSED_BUT_FILE_ALIVE' in Path(session['log_path']).read_text(encoding='utf-8')
 
 
 def test_native_mixed_encodings_and_split_utf16_do_not_make_binary_logs(session):

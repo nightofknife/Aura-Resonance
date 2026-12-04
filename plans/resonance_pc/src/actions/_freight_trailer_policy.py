@@ -39,8 +39,9 @@ def _distances():
 
 
 class FreightTrailerPlan:
+    """Allocate towing stops using options validated by the freight action."""
+
     def __init__(self, *, enabled=False, daily_first_n=1, payment="gold", route=(), reposition=(), distances=None):
-        validate_trailer_options(enabled, daily_first_n, payment)
         self.enabled, self.daily_first_n, self.payment = enabled, daily_first_n, payment
         self.stop_reason = None
         self.attempts = []

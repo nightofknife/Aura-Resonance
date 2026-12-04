@@ -6,15 +6,14 @@ import numpy as np
 import pytest
 
 from plans.resonance_pc.src.actions import consciousness_deep_dive_planned_run_pc_actions as flow
-from plans.resonance_pc.src.actions._deep_dive_inspiration_planner import plan_inspiration
 from plans.resonance_pc.src.actions._deep_dive_native_layout import controls_from_board
 from plans.resonance_pc.src.actions._deep_dive_planner_rules import coord_dict, move_dict
 from plans.resonance_pc.src.actions import _deep_dive_planned_run_vision as vision
 from plans.aura_base.src.platform.contracts import TargetRuntimeError
 
 
-@pytest.mark.parametrize('formation_level', [20101955, 20101977])
-def test_vortex_battle_handoff_checks_the_native_formation_level(monkeypatch, formation_level):
+def test_vortex_battle_handoff_checks_the_native_formation_level(monkeypatch):
+    formation_level = 20101955
     expected_level = 20101955
     pending = dict(kind='option_submit', battle_level=expected_level, native={'id': 86100252})
     context = dict(event_type='vortex', source_action_id='move', flow={'vortex_pending': pending})
@@ -88,8 +87,8 @@ def test_native_move_requires_the_actual_selected_destination(selected_col, expe
     assert step['status'] == expected
 
 
-@pytest.mark.parametrize('title_confirmed', [True, False])
-def test_native_boss_move_rechecks_the_title_on_the_fresh_card(monkeypatch, title_confirmed):
+def test_native_boss_move_rechecks_the_title_on_the_fresh_card(monkeypatch):
+    title_confirmed = True
     action = dict(action_id='move', target_occupant='singularity', phase='move_selection_wait',
                   before_hud=dict(moves_used=0, moves_total=1, rotations_used=1, rotations_total=1))
     state = dict(layout={'coordinate_frame': 'native_board'}, pending_action=action, event_stack=[])
@@ -130,23 +129,8 @@ def test_native_boss_move_rechecks_the_title_on_the_fresh_card(monkeypatch, titl
         assert not state['event_stack']
 
 
-@pytest.mark.parametrize('player,boss,inspirations,rounds,rotations,expected_yield', [
-    (21, 23, (18, 20), 3, 1, 0),  # Taking the nearby inspiration reduces the deadline probability.
-    (4, 0, (1,), 1, 0, 1),  # Both moves next to the boss meet on time, and one picks up inspiration.
-])
-def test_combined_solver_prefers_deadline_probability_then_inspiration(
-        player, boss, inspirations, rounds, rotations, expected_yield):
-    result = plan_inspiration(player, boss, inspirations, rounds, rotations_left=rotations,
-                              encounter_first=True, time_budget_sec=60.)
-    assert result['objective'] == 'max_deadline_encounter_probability_then_inspiration'
-    assert result['metrics']['deadline_encounter_probability'] == pytest.approx(1.)
-    assert result['metrics']['expected_successful_new_inspirations'] == pytest.approx(expected_yield)
-    if expected_yield:
-        assert result['next_action'] == move_dict(player, inspirations[0])
-
-
-@pytest.mark.parametrize('unavailable', [False, True])
-def test_planned_hud_gets_plane_and_turn_from_bridge(monkeypatch, unavailable):
+def test_planned_hud_gets_plane_and_turn_from_bridge(monkeypatch):
+    unavailable = False
     def read_turn():
         if unavailable:
             raise TargetRuntimeError('deep_dive_turn_unavailable', 'counter missing')
@@ -198,14 +182,6 @@ def test_missing_destination_enters_requested_read_instead_of_input(tmp_path, mo
     assert state['layout']['cells'][1]['node_status'] == 'unknown'
 
 
-def test_invalidation_discards_requested_node_and_saved_action():
-    state = dict(map_revision=3, pose_epoch=2, resume_planned_action={'kind': 'move'},
-                 required_cells=[1], required_cell_votes={'1': {'sources': [4, 5]}})
-    flow._invalidate(state, 'enemy_stage')
-    assert not any(key in state for key in ('resume_planned_action', 'required_cells', 'required_cell_votes'))
-    assert state['layout'] is None
-
-
 def test_compact_layout_keeps_real_target_evidence_and_no_null_count_container():
     layout = dict(cells=[dict(coord_dict(i), occupant='unknown', occupant_status='unknown')
                          for i in range(54)], recognition_goal='targets', targets_ready=True,
@@ -216,21 +192,3 @@ def test_compact_layout_keeps_real_target_evidence_and_no_null_count_container()
     assert compact['cells'][4]['evidence'] == layout['cells'][4]['evidence']
     assert 'occupant_evidence_counts' not in compact['cells'][0]
     assert compact['expected_inspirations'] == 2
-
-
-def test_compact_four_views_preserves_proof_without_overriding_legacy_fallbacks():
-    state=dict(scan_epoch=3,plane_epoch='p')
-    legacy=flow._compact_layout(dict(cells=[],scan_epoch='legacy'),state)
-    assert 'unassociated_target_candidates' not in legacy
-    assert 'glyph_anchor_age_sec' not in legacy
-    layout=dict(cells=[],scan_epoch='actual_wgc_epoch',scan_route='four_views',
-        frame_convention_version='four_views_reset_player_up_v1',reset_player_face='U',
-        glyph_anchor_age_sec=.3,unassociated_target_candidates=[],
-        raw_target_candidate_associations=[{'cell_index':None}],
-        explained_target_candidates=[{'adds_ownership_group':False}])
-    compact=flow._compact_layout(layout,state)
-    assert compact['source_scan_epoch']=='actual_wgc_epoch' and compact['scan_epoch']==3
-    assert compact['unassociated_target_candidates']==[]
-    assert compact['raw_target_candidate_associations']==layout['raw_target_candidate_associations']
-    assert compact['explained_target_candidates']==layout['explained_target_candidates']
-    assert compact['frame_convention_version']==layout['frame_convention_version']

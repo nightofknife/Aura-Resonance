@@ -6,6 +6,7 @@ from pathlib import Path
 from packages.resonance_shared.deep_dive_event_options import supports_native_event_option
 from packages.resonance_shared.deep_dive_interval import INTERVAL_PANELS
 
+from ._deep_dive_choice_target import native_control
 from ._deep_dive_node_rewards import ITEM_REPLACEMENT
 
 
@@ -67,10 +68,8 @@ def observe_choice(observation, snapshot, event_type):
     if status != 'ready':
         return current
 
-    revision = snapshot['revision']
     rows = snapshot['rows']
-    controls = [dict(kind=kind, revision=revision, subject_id=subject_id,
-                     index=row['index'], id=row['id']) for row in rows]
+    controls = [native_control(snapshot, row) for row in rows]
     if kind == 'replacement':
         return dict(current, scene=ITEM_REPLACEMENT, native=controls[0])
     if kind == 'battle_defeat':

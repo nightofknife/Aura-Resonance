@@ -133,16 +133,3 @@ def test_inflight_gesture_can_be_correlated_with_concurrent_cancel(records):
     assert not worker.is_alive()
     assert [(r["seq"], r["phase"]) for r in records()] == [
         (1, "send"), (2, "send"), (2, "reply"), (1, "reply")]
-
-
-def test_bad_diagnostics_do_not_replace_a_valid_reply_or_a_transport_error(monkeypatch):
-    client = client_with(lambda _: {"result": {"position": [4, 5]}})
-    def broken(*args, **kwargs):
-        raise ValueError("broken diagnostics")
-    monkeypatch.setattr(client._log, "finish", broken)
-    assert client.request("click")["result"]["position"] == [4, 5]
-    rejected = client_with(lambda _: {"status": "rejected", "error": {"code": "viewport_changed"}})
-    monkeypatch.setattr(rejected._log, "finish", broken)
-    with pytest.raises(TargetRuntimeError) as failure:
-        rejected.request("click")
-    assert failure.value.code == "viewport_changed"

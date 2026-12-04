@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Mapping, Tuple
 
+from packages.aura_core.scheduler.run_control import business_monotonic
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from packages.resonance_shared.freight_parameters import DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS
@@ -56,7 +57,7 @@ def _check_cancelled() -> None:
 
 
 def _cancelable_sleep(seconds: float) -> None:
-    sleep_until_deadline(seconds, sleep=time.sleep, monotonic=time.monotonic,
+    sleep_until_deadline(seconds, sleep=time.sleep, monotonic=lambda: business_monotonic(time.monotonic),
                          check_cancelled=_check_cancelled)
 
 
@@ -274,7 +275,7 @@ def _result(
         "actual_fatigue_used": int(attempts_used) * NEGOTIATION_ATTEMPT_FATIGUE,
         "detection_method": "template",
         "cap_confidence": float(confidence),
-        "elapsed_ms": max(int((time.monotonic() - started_at) * 1000), 0),
+        "elapsed_ms": max(int((business_monotonic(time.monotonic) - started_at) * 1000), 0),
         "failure_reason": None,
     }
     if exhausted_match is not None:
@@ -296,7 +297,7 @@ def _execute_negotiation_to_cap(
     cap_confirmation_interval_sec: float = _CAP_CONFIRMATION_INTERVAL_SEC,
     max_attempts: int = DEFAULT_NEGOTIATION_MAX_ATTEMPTS,
 ) -> Dict[str, Any]:
-    started_at = time.monotonic()
+    started_at = business_monotonic(time.monotonic)
     normalized_max_attempts = _normalize_max_attempts(max_attempts)
     if not requested_to_cap:
         return _result(
@@ -316,7 +317,7 @@ def _execute_negotiation_to_cap(
 
     deadline = started_at + max(float(total_timeout_sec), 0.0)
     total_budget = ObservationBudget(
-        max(deadline - time.monotonic(), 0.0),
+        max(deadline - business_monotonic(time.monotonic), 0.0),
         monotonic=time.monotonic, check_cancelled=_check_cancelled,
     )
     # Keep the original entry deadline, including validation/initialization work.
@@ -347,7 +348,7 @@ def _execute_negotiation_to_cap(
 
     def phase_budget(seconds: float) -> ObservationBudget:
         result = ObservationBudget(
-            min(max(float(seconds), 0.0), max(deadline - time.monotonic(), 0.0)),
+            min(max(float(seconds), 0.0), max(deadline - business_monotonic(time.monotonic), 0.0)),
             monotonic=time.monotonic, check_cancelled=_check_cancelled,
             immediate_first_probe=float(seconds) <= 0 and total_budget.active(),
             deadline_limit=deadline,
@@ -426,7 +427,7 @@ def _execute_negotiation_to_cap(
                 stop_reason="attempt_limit_reached",
             )
 
-        remaining = max(deadline - time.monotonic(), 0.0)
+        remaining = max(deadline - business_monotonic(time.monotonic), 0.0)
         button_budget = phase_budget(float(button_wait_timeout_sec))
         last_button = observe_phase(_wait_for_template_state,
             app=app,
@@ -445,7 +446,7 @@ def _execute_negotiation_to_cap(
         if last_button.get("attempts_exhausted"):
             return exhausted_result(last_button)
         if not last_button.get("found"):
-            if time.monotonic() >= deadline:
+            if business_monotonic(time.monotonic) >= deadline:
                 break
             raise NegotiationExecutionError(
                 "negotiation_button_not_found",
@@ -478,7 +479,7 @@ def _execute_negotiation_to_cap(
             normalized_max_attempts,
             float(last_button.get("confidence") or 0.0),
         )
-        remaining = max(deadline - time.monotonic(), 0.0)
+        remaining = max(deadline - business_monotonic(time.monotonic), 0.0)
         if not total_budget.active():
             break
         animation_start = observe_phase(_wait_for_template_state,
@@ -517,7 +518,7 @@ def _execute_negotiation_to_cap(
                     max_attempts=normalized_max_attempts,
                     stop_reason="cap_reached",
                 )
-            now = time.monotonic()
+            now = business_monotonic(time.monotonic)
             if no_animation_since is None:
                 no_animation_since = now
             elif now - no_animation_since >= max(float(animation_start_timeout_sec) * 2.0, 0.1):
@@ -543,7 +544,7 @@ def _execute_negotiation_to_cap(
             continue
 
         no_animation_since = None
-        remaining = max(deadline - time.monotonic(), 0.0)
+        remaining = max(deadline - business_monotonic(time.monotonic), 0.0)
         animation_finish = observe_phase(_wait_for_template_state,
             app=app,
             vision=vision,
