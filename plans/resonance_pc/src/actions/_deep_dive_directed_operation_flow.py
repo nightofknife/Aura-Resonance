@@ -13,6 +13,7 @@ from ._deep_dive_operation_frame import (
     build_operation_frame, build_wide_reference_frame, bind_move, bind_rotation, verify_rotation_preview,
 )
 from ._deep_dive_target_readiness import check_required_cells, is_targets_layout, targets_readiness
+from packages.aura_core.scheduler.run_control import business_monotonic
 
 MODE_POINTS = {'move': [1100, 406], 'rotate': [1100, 480]}
 
@@ -39,7 +40,7 @@ def prepare_operation(mode, snapshot):
                 phase='open_mode' if reference or layout.get('coordinate_frame') == 'native_board' else 'wide_reference',
                 snapshot_version=snapshot_version(snapshot),
                 expected_actor_slot=cell_to_slot(layout['player_cell'], cube_size=layout.get('size', 3)),
-                started=time.monotonic(), progress_at=time.monotonic(),
+                started=business_monotonic(time.monotonic), progress_at=business_monotonic(time.monotonic),
                 mode_attempts=0, select_attempts=0, confirm_attempts=0,
                 pending_input=None, frame=None, binding=None, stable_signature=None,
                 stable=0, probes=[], submitted=False, confirmed=False, evidence=[],
@@ -176,7 +177,7 @@ def _probe_choice(action, frame, desired):
 
 def advance_operation(action, image, observation, snapshot, now=None, *, target_detector=None, native_controls=None):
     """Mutate a working copy; the caller commits it only after fresh input guards."""
-    now = time.monotonic() if now is None else now
+    now = business_monotonic(time.monotonic) if now is None else now
     detector_kwargs = {} if target_detector is None else {'target_detector': target_detector}
     if action['snapshot_version'] != snapshot_version(snapshot):
         return _blocked('stale_layout')

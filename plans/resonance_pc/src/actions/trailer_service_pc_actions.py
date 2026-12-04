@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+from packages.aura_core.scheduler.run_control import business_monotonic
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
@@ -31,10 +32,10 @@ def _cancel_check():
 
 
 def _pause(seconds):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
+    deadline = business_monotonic(time.monotonic) + seconds
+    while business_monotonic(time.monotonic) < deadline:
         _cancel_check()
-        time.sleep(min(.1, max(0., deadline - time.monotonic())))
+        time.sleep(min(.1, max(0., deadline - business_monotonic(time.monotonic))))
     _cancel_check()
 
 
@@ -48,7 +49,7 @@ def _capture(app):
 
 
 def _wait(app, observe, *, timeout=_STATE_TIMEOUT):
-    deadline = time.monotonic() + timeout
+    deadline = business_monotonic(time.monotonic) + timeout
     previous, consecutive = None, 0
     while True:
         frame = _capture(app)
@@ -61,9 +62,9 @@ def _wait(app, observe, *, timeout=_STATE_TIMEOUT):
                 return value
         else:
             previous, consecutive = None, 0
-        if time.monotonic() >= deadline:
+        if business_monotonic(time.monotonic) >= deadline:
             raise TrailerServiceError("trailer_state_timeout", "Towing page state did not stabilize")
-        _pause(min(_POLL_SECONDS, max(0., deadline - time.monotonic())))
+        _pause(min(_POLL_SECONDS, max(0., deadline - business_monotonic(time.monotonic))))
 
 
 def _click(app, point):
@@ -176,7 +177,7 @@ def resonance_pc_use_trailer_service_from_map(daily_first_n: int = 1, payment: s
         raise ValueError("daily_first_n must be a positive integer")
     if payment not in ("gold", "mileage"):
         raise ValueError("payment must be gold or mileage")
-    started = time.monotonic()
+    started = business_monotonic(time.monotonic)
     result = {"success": False, "status": "blocked", "reason": None, "page_state": "unknown",
               "submitted": False, "departed": False, "daily_first_n": daily_first_n,
               "payment": payment, "quota": None, "open_clicks": 0, "payment_clicks": 0}
@@ -233,6 +234,6 @@ def resonance_pc_use_trailer_service_from_map(daily_first_n: int = 1, payment: s
                       error={"code": exc.code, "message": str(exc)})
         return result
     finally:
-        result["elapsed_ms"] = round((time.monotonic() - started) * 1000, 1)
+        result["elapsed_ms"] = round((business_monotonic(time.monotonic) - started) * 1000, 1)
         logger.info("[TrailerService] phase=finished status=%s reason=%s submitted=%s page=%s elapsed_ms=%s",
                     result["status"], result["reason"], result["submitted"], result["page_state"], result["elapsed_ms"])

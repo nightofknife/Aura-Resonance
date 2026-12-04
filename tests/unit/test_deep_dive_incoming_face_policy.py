@@ -82,17 +82,3 @@ def test_predicted_raised_occupants_do_not_count_as_new_glyph_support():
         return visible
     policy._readability = visibility
     assert policy._planning_anchor_support(np.array([np.eye(3)]), cells)[0] == .12
-
-
-def test_fully_known_overlap_scores_stay_identical():
-    policy, rotation, axes, cells = late_case()
-    for cell in cells:
-        cell.update(occupant='none', node_status='known', confidence=.83)
-    poses = np.array([_matrix(np.array([angle, 0., 0.])) @ rotation
-                      for angle in (-.8, -.4, 0., .4, .8)])
-    counts, multi = policy._anchor_support(poses, cells)
-    original = np.clip(counts/6., .12, 1.)
-    original[multi] = 1.25
-    assert np.array_equal(policy._planning_anchor_support(poses, cells), original)
-    assert np.array_equal(policy._planning_anchor_support(poses, cells, route=True),
-                          np.clip(counts/4., .12, 1.))

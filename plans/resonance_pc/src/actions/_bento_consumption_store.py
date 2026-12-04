@@ -13,16 +13,17 @@ def timestamp():
 
 
 def load_cached_inventory(store, kinds, catalog):
+    """Return the detached cache sections and the candidates validated from them."""
     document = load_pc_user_info(store)
     inventory = document.get("recovery")
-    validate_inventory(kinds, inventory, catalog)
+    candidates = validate_inventory(kinds, inventory, catalog)
     selected = {}
     for kind in kinds:
         value = inventory[kind]
-        if type(value.get("requires_refresh", False)) is not bool or value.get("requires_refresh", False):
+        if value.get("requires_refresh", False) is not False:
             raise ValueError(f"Cached {kind} requires an explicit inventory refresh before consumption")
-        selected[kind] = copy.deepcopy(value)
-    return selected
+        selected[kind] = value
+    return selected, candidates
 
 
 def record_portion(store, session_id, number, meal, phase):

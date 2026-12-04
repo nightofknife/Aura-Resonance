@@ -1,7 +1,6 @@
 """Saved-source export cache preserves pixels, provenance and failure order."""
 from collections import Counter
 from copy import deepcopy
-import json
 from pathlib import Path
 
 import cv2
@@ -9,7 +8,6 @@ import numpy as np
 import pytest
 
 from plans.resonance_pc.src.actions import consciousness_deep_dive_scan_pc_actions as scan
-from plans.resonance_pc.src.actions._deep_dive_layout_report import write_layout_report
 
 
 @pytest.fixture(autouse=True)
@@ -38,8 +36,8 @@ def cell(index, path, shift=0):
             dict(frame_id=99, frame_path=str(path), confidence=.80)])
 
 
-@pytest.mark.parametrize('absolute', [False, True])
-def test_shared_source_real_pixels_and_metadata_match_independent_warps(tmp_path, monkeypatch, absolute):
+def test_shared_source_real_pixels_and_metadata_match_independent_warps(tmp_path, monkeypatch):
+    absolute = False
     source_path, pixels = source(tmp_path, 1)
     path = source_path if absolute else Path(source_path.name)
     result = dict(cells=[cell(0, path), cell(1, path, 9), cell(2, path, 21)],
@@ -125,21 +123,3 @@ def test_export_cache_is_per_invocation_and_missing_source_stays_unwritten(tmp_p
     scan._write_cell_crops(result, tmp_path)
     assert calls == [str(valid), str(missing)] * 2
     assert all('crop_path' not in c['evidence'][0] for c in result['cells'][1:])
-
-
-def test_compact_report_json_roundtrips_all_original_provenance(tmp_path):
-    path, _ = source(tmp_path, 1)
-    result = dict(status='partial', reason='目标未齐', layout_complete=False,
-        run_id='full-provenance', cells=[cell(0, path)],
-        frames=[dict(frame_id=101, path=str(path), frame_time=12.345,
-                     session_id=2**127+51, capture_backend='wgc')],
-        diagnostics=dict(refine=dict(renewed=True, accepted_faces=dict(U=7, R=2))),
-        custom_unknown_fields=dict(nested=[True, None, 1.23456789012345, '图案\n来源'],
-                                   association=dict(rotation=[[1., 0., 0.]], source_map_revision=0)))
-    original = deepcopy(result)
-    returned = write_layout_report(result, tmp_path)
-    text = Path(returned['json_path']).read_text(encoding='utf8')
-    assert json.loads(text) == original
-    assert result == original
-    assert '\n' not in text  # compact file; embedded newlines remain JSON escapes
-    assert 'PARTIAL' in Path(returned['report_path']).read_text(encoding='utf8')

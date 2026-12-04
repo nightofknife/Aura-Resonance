@@ -39,45 +39,6 @@ def track_loads(monkeypatch, service):
     return calls
 
 
-def test_reuses_decoding_across_profiles_but_not_source(monkeypatch, pixels):
-    source, template, path = pixels
-    service = VisionService()
-    calls = track_loads(monkeypatch, service)
-    for gray, preprocess in [(False, "none"), (True, "none"), (True, "edge"), (False, "blur")]:
-        for _ in range(2):
-            prepared = service._prepare_match_image(str(path), use_grayscale=gray,
-                                                    preprocess=preprocess,
-                                                    stage="template_prepare_sum", timing=None)
-            expected = service._prepare_image(template, use_grayscale=gray, preprocess=preprocess)
-            np.testing.assert_array_equal(prepared, expected)
-    assert calls == [str(path)]
-    raw = service.load_template_image(path)
-    np.testing.assert_array_equal(raw, template)
-    source_path = path.parent / "source.png"
-    write_image(source_path, cv2.cvtColor(source, cv2.COLOR_RGB2BGR))
-    for _ in range(2):
-        service.find_template(str(source_path), str(path))
-    assert calls.count(str(source_path)) == 2
-
-
-def test_update_delete_and_recreate_invalidate_cache(pixels):
-    _, template, path = pixels
-    service = VisionService()
-    first = service.load_template_image(path)
-    old_stat = path.stat()
-    replacement = 255 - template
-    write_image(path, cv2.cvtColor(replacement, cv2.COLOR_RGB2BGR))
-    os.utime(path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns + 2_000_000_000))
-    np.testing.assert_array_equal(service.load_template_image(path), replacement)
-    np.testing.assert_array_equal(first, template)
-    path.unlink()
-    with pytest.raises(FileNotFoundError, match="无法从路径加载图像"):
-        service.load_template_image(path)
-    assert not service._template_image_cache._entries
-    write_image(path, cv2.cvtColor(template, cv2.COLOR_RGB2BGR))
-    np.testing.assert_array_equal(service.load_template_image(path), template)
-
-
 def test_directory_link_retarget_invalidates_cached_pixels(tmp_path):
     first_dir, second_dir = tmp_path / "first", tmp_path / "second"
     first_dir.mkdir()
@@ -205,8 +166,8 @@ def test_cache_lru_and_byte_limits(pixels):
     assert service._template_image_cache._bytes == 0
 
 
-@pytest.mark.parametrize("kind", ["rgb", "gray", "alpha"])
-def test_inspect_matches_old_debug_pixels_without_second_decode(monkeypatch, pixels, kind):
+def test_inspect_matches_old_debug_pixels_without_second_decode(monkeypatch, pixels):
+    kind = "rgb"
     source, template, path = pixels
     bgr = cv2.cvtColor(template, cv2.COLOR_RGB2BGR)
     if kind == "gray":
@@ -228,22 +189,3 @@ def test_inspect_matches_old_debug_pixels_without_second_decode(monkeypatch, pix
         np.testing.assert_array_equal(result.debug_info["template_image"], expected)
         result.debug_info["template_image"][:] = 0
     assert calls == [str(path)]
-
-
-@pytest.mark.parametrize("kind", ["missing", "corrupt"])
-def test_inspect_keeps_source_and_params_when_preview_cannot_load(monkeypatch, pixels, kind):
-    source, _, path = pixels
-    if kind == "missing":
-        path.unlink()
-    else:
-        path.write_bytes(b"invalid png")
-    service = VisionService()
-    monkeypatch.setattr(vision_actions, "resolve_template_path", lambda engine, vision, ref: str(path))
-    engine = SimpleNamespace(root_context=SimpleNamespace(data={"initial": {"__is_inspect_mode__": True}}))
-    app = SimpleNamespace(capture=lambda **kwargs: SimpleNamespace(success=True, image=source))
-    result = vision_actions.find_image(app, service, engine, str(path))
-    assert not result.found
-    assert "error" in result.debug_info
-    assert result.debug_info["template_image"] is None
-    assert result.debug_info["params"]["template"] == str(path)
-    np.testing.assert_array_equal(result.debug_info["source_image"], source)

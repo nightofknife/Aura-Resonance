@@ -8,6 +8,7 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 from uuid import uuid4
 
+from packages.aura_core.scheduler.run_control import business_monotonic
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.engine import ExecutionEngine
 from packages.aura_core.observability.events import Event
@@ -203,13 +204,13 @@ async def _click_until_original_absent(
         stable_scans=2,
         error_code="deep_dive_control_not_found",
     )
-    started_at = time.monotonic()
+    started_at = business_monotonic(time.monotonic)
     attempts = 0
     clicks: list[Dict[str, Any]] = []
 
     while True:
         _check_cancelled()
-        elapsed_sec = time.monotonic() - started_at
+        elapsed_sec = business_monotonic(time.monotonic) - started_at
         if elapsed_sec >= _CLICK_EFFECT_TIMEOUT_SEC:
             raise ConsciousnessDeepDiveError(
                 "deep_dive_click_not_effective",
@@ -262,7 +263,7 @@ async def _click_until_original_absent(
                 "control": target.key,
                 "click_attempts": attempts,
                 "clicks": clicks,
-                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+                "elapsed_ms": int((business_monotonic(time.monotonic) - started_at) * 1000),
                 "last_recheck": _match_payload(recheck, target),
             }
         current = recheck
@@ -289,10 +290,10 @@ async def _open_depth_page(app: Any, vision: Any, engine: ExecutionEngine) -> di
                                    error_code="deep_dive_start_dive_not_found")
     _check_cancelled()
     aura_click(app=app, x=match.center_point[0], y=match.center_point[1])
-    deadline = time.monotonic() + _NEXT_STATE_TIMEOUT_SEC
+    deadline = business_monotonic(time.monotonic) + _NEXT_STATE_TIMEOUT_SEC
     previous = None
     returned_from = []
-    while time.monotonic() < deadline:
+    while business_monotonic(time.monotonic) < deadline:
         _check_cancelled()
         frame = await _opening_frame(app)
         scene = None
@@ -320,11 +321,11 @@ async def _open_depth_page(app: Any, vision: Any, engine: ExecutionEngine) -> di
 
 async def _start_at_depth(app: Any, depth: int) -> dict[str, Any]:
     label = DIVE_DEPTHS[depth - 1]
-    deadline = time.monotonic() + _DIFFICULTY_SEARCH_TIMEOUT_SEC
+    deadline = business_monotonic(time.monotonic) + _DIFFICULTY_SEARCH_TIMEOUT_SEC
     previous = None
     drags = 0
     clicked = False
-    while time.monotonic() < deadline:
+    while business_monotonic(time.monotonic) < deadline:
         _check_cancelled()
         frame = await _opening_frame(app)
         if frame is None or not frame.depth_page():
@@ -356,7 +357,7 @@ async def _start_at_depth(app: Any, depth: int) -> dict[str, Any]:
             if target.state == "available" and not clicked:
                 aura_click(app=app, x=target.center[0], y=target.center[1])
                 clicked = True
-                deadline = time.monotonic() + _DIFFICULTY_SELECTION_TIMEOUT_SEC
+                deadline = business_monotonic(time.monotonic) + _DIFFICULTY_SELECTION_TIMEOUT_SEC
         previous = target
         await aura_sleep(_POLL_INTERVAL_SEC)
     raise ConsciousnessDeepDiveError(
@@ -367,10 +368,10 @@ async def _start_at_depth(app: Any, depth: int) -> dict[str, Any]:
 
 async def _confirm_opening_strategy(app: Any, strategy: str) -> dict[str, Any]:
     label = OPENING_STRATEGIES[strategy]
-    deadline = time.monotonic() + _NEXT_STATE_TIMEOUT_SEC
+    deadline = business_monotonic(time.monotonic) + _NEXT_STATE_TIMEOUT_SEC
     previous = None
     clicked = False
-    while time.monotonic() < deadline:
+    while business_monotonic(time.monotonic) < deadline:
         _check_cancelled()
         frame = await _opening_frame(app)
         target = frame.strategy(strategy) if frame is not None and frame.strategy_page() else None
@@ -385,7 +386,7 @@ async def _confirm_opening_strategy(app: Any, strategy: str) -> dict[str, Any]:
             if target.state == "available" and not clicked:
                 aura_click(app=app, x=target.center[0], y=target.center[1])
                 clicked = True
-                deadline = time.monotonic() + _DIFFICULTY_SELECTION_TIMEOUT_SEC
+                deadline = business_monotonic(time.monotonic) + _DIFFICULTY_SELECTION_TIMEOUT_SEC
         previous = target
         await aura_sleep(_POLL_INTERVAL_SEC)
     reason = f"未能确认已选中{label}。" if clicked else f"未找到可选的{label}。"
@@ -413,7 +414,7 @@ async def _dismiss_visual_opening_reward(
     engine: ExecutionEngine,
     transitions: list[Dict[str, Any]],
 ) -> None:
-    started_at = time.monotonic()
+    started_at = business_monotonic(time.monotonic)
     click_result = await _click_until_original_absent(
         _REWARD_MARKER,
         app=app,
@@ -431,7 +432,7 @@ async def _dismiss_visual_opening_reward(
         check_reward_marker=False,
     )
     result["next_state"] = _match_payload(next_match, next_state)
-    result["elapsed_ms"] = int((time.monotonic() - started_at) * 1000)
+    result["elapsed_ms"] = int((business_monotonic(time.monotonic) - started_at) * 1000)
     logger.info(
         "[DeepDiveEntry] transition=%s control=%s next_state=%s attempts=%s elapsed_ms=%s",
         result["step"],
@@ -466,12 +467,12 @@ class _OpeningProgress:
 
 
 async def _submit_opening_boon(bridge, transitions=None, progress=None) -> dict[str, Any]:
-    deadline = time.monotonic() + _NEXT_STATE_TIMEOUT_SEC
+    deadline = business_monotonic(time.monotonic) + _NEXT_STATE_TIMEOUT_SEC
     previous = None
     selection = None
     pending_pick = None
     decision = {}
-    while time.monotonic() < deadline:
+    while business_monotonic(time.monotonic) < deadline:
         _check_cancelled()
         snapshot = await tracked_to_thread(bridge.read_deep_dive_choice)
         _check_cancelled()
@@ -532,13 +533,13 @@ async def _wait_for_boon_destination(
 ):
     """After confirming the boon, accept either its announcement or a ready board."""
     bridge = app.controller.bridge
-    deadline = time.monotonic() + _BOARD_READY_TIMEOUT_SEC
+    deadline = business_monotonic(time.monotonic) + _BOARD_READY_TIMEOUT_SEC
     targets = ((_REWARD_MARKER, 2), (_BOARD_READY, 3)) if check_reward_marker else ((_BOARD_READY, 3),)
     previous_feedback = None
     previous_target = None
     previous_center = None
     consecutive = 0
-    while time.monotonic() < deadline:
+    while business_monotonic(time.monotonic) < deadline:
         _check_cancelled()
         snapshot = await tracked_to_thread(bridge.read_deep_dive_choice)
         _check_cancelled()
@@ -636,9 +637,9 @@ def _native_opening_target(snapshot, row):
 async def _native_opening_control(
     bridge, *, page, actions, timeout, error_code, message, row_id=None, returned_from=None,
 ):
-    deadline = time.monotonic() + timeout
+    deadline = business_monotonic(time.monotonic) + timeout
     previous = last_submission = None
-    while time.monotonic() < deadline:
+    while business_monotonic(time.monotonic) < deadline:
         _check_cancelled()
         snapshot = await tracked_to_thread(bridge.read_deep_dive_screen)
         _check_cancelled()
@@ -685,9 +686,9 @@ async def _native_opening_control(
 
 
 async def _wait_for_native_opening_board(bridge, transitions):
-    deadline = time.monotonic() + _BOARD_READY_TIMEOUT_SEC
+    deadline = business_monotonic(time.monotonic) + _BOARD_READY_TIMEOUT_SEC
     previous = None
-    while time.monotonic() < deadline:
+    while business_monotonic(time.monotonic) < deadline:
         _check_cancelled()
         snapshot = await tracked_to_thread(bridge.read_deep_dive_screen)
         _check_cancelled()
@@ -725,7 +726,7 @@ async def _dismiss_opening_reward(bridge, snapshot, previous, transitions):
 
 
 async def _enter_stage_native(bridge, dive_depth: int, opening_strategy: str, progress=None) -> Dict[str, Any]:
-    started_at = time.monotonic()
+    started_at = business_monotonic(time.monotonic)
     transitions: list[Dict[str, Any]] = []
     returned_from = []
     await _native_opening_control(
@@ -767,13 +768,13 @@ async def _enter_stage_native(bridge, dive_depth: int, opening_strategy: str, pr
         "strategy": opening_strategy,
         "boon_slot": boon["boon_slot"],
         "transitions": transitions,
-        "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+        "elapsed_ms": int((business_monotonic(time.monotonic) - started_at) * 1000),
     }
 
 
 async def _enter_stage(app: Any, vision: Any, engine: ExecutionEngine, dive_depth: int,
                        opening_strategy: str, progress=None) -> Dict[str, Any]:
-    started_at = time.monotonic()
+    started_at = business_monotonic(time.monotonic)
     transitions: list[Dict[str, Any]] = []
     transitions.append(await _open_depth_page(app, vision, engine))
     transitions.append(await _start_at_depth(app, dive_depth))
@@ -799,7 +800,7 @@ async def _enter_stage(app: Any, vision: Any, engine: ExecutionEngine, dive_dept
         "strategy": opening_strategy,
         "boon_slot": boon["boon_slot"],
         "transitions": transitions,
-        "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+        "elapsed_ms": int((business_monotonic(time.monotonic) - started_at) * 1000),
     }
 
 

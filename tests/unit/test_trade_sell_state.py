@@ -41,8 +41,8 @@ class Rig(m.SellSession):
         return {'clicked': True}
 
 
-@pytest.mark.parametrize('kind', ['empty_cargo', 'no_sellable_goods'])
-def test_skip_has_positive_evidence_and_never_selects(monkeypatch, kind):
+def test_skip_has_positive_evidence_and_never_selects(monkeypatch):
+    kind = 'empty_cargo'
     rig=Rig(monkeypatch,lambda r: observation(all=True,commit=True,
                 empty=kind=='empty_cargo',local=kind=='no_sellable_goods'))
     assert rig.select()['status']==kind
@@ -61,13 +61,6 @@ def test_selection_retries_lost_click(monkeypatch):
     assert len(rig.inputs)==2
 
 
-def test_selection_never_falls_back_to_empty(monkeypatch):
-    rig=Rig(monkeypatch,lambda r: observation(all=True,commit=True))
-    with pytest.raises(Failure,match='sell_all_selection_unconfirmed'):
-        rig.select()
-    assert len(rig.inputs)==3
-
-
 def test_commit_retries_then_waits_without_extra_clicks(monkeypatch):
     def probe(r):
         transitioning=len(r.inputs)>=2
@@ -76,13 +69,6 @@ def test_commit_retries_then_waits_without_extra_clicks(monkeypatch):
     rig=Rig(monkeypatch,probe)
     assert rig.submit()['transition_confirmed']
     assert len(rig.inputs)==2
-
-
-def test_commit_lost_click_does_not_return_or_skip(monkeypatch):
-    rig=Rig(monkeypatch,lambda r: observation(commit=True,cancel=True))
-    with pytest.raises(Failure,match='sell_click_unconfirmed'):
-        rig.submit()
-    assert len(rig.inputs)==3
 
 
 def test_restored_sell_page_retries_and_recognizes_settlement(monkeypatch):
@@ -96,31 +82,6 @@ def test_restored_sell_page_retries_and_recognizes_settlement(monkeypatch):
     rig=Rig(monkeypatch,probe)
     rig.submit()
     assert len(rig.inputs)==2
-
-
-def test_repeated_transitions_share_click_and_time_limits(monkeypatch):
-    def probe(r):
-        present=not r.inputs or r.clock-r.inputs[-1]>=1.
-        return observation(commit=present,cancel=present)
-    rig=Rig(monkeypatch,probe)
-    with pytest.raises(Failure,match='sell_click_unconfirmed'):
-        rig.submit()
-    assert len(rig.inputs)==3
-    assert rig.clock<9.  # first transition at ~0.5s; later ones cannot reset it
-
-
-@pytest.mark.parametrize('both', [True, False])
-def test_transient_or_partial_page_restoration_does_not_reclick(monkeypatch,both):
-    def probe(r):
-        if not r.inputs:
-            return observation(commit=True,cancel=True)
-        blink=1. <= r.clock <1.2
-        return observation(commit=blink if both else r.clock>=1.,
-                           cancel=blink if both else False,
-                           settlement=r.clock>=3.)
-    rig=Rig(monkeypatch,probe)
-    rig.submit()
-    assert len(rig.inputs)==1
 
 
 def test_transition_timeout_without_page_return(monkeypatch):

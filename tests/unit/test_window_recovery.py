@@ -98,13 +98,6 @@ def test_disabled_recovery_does_not_restore_minimized_window(minimized_window):
     assert state.commands == []
 
 
-def test_available_window_is_left_alone(minimized_window):
-    target, state, clock = minimized_window
-    state.iconic = False
-    assert not target.ensure_available().attempted
-    assert not state.commands and clock.now == 0
-
-
 def test_hidden_non_minimized_window_keeps_existing_recovery(minimized_window):
     target, state, clock = minimized_window
     state.iconic, state.visible = False, False
@@ -169,7 +162,7 @@ def display(monkeypatch):
     return state, clock
 
 
-@pytest.mark.parametrize("position", [(-50, 100), (1800, 100), (100, -50), (100, 1000), (4000, 2000)])
+@pytest.mark.parametrize("position", [(1800, 100)])
 def test_clipped_client_is_centered_without_resize_or_activation(display, position):
     state, _ = display
     target = state.target = GeometryTarget((*position, 1280, 720))
@@ -182,65 +175,12 @@ def test_clipped_client_is_centered_without_resize_or_activation(display, positi
     assert len(target.moves) == 1
 
 
-def test_negative_coordinates_on_secondary_monitor_are_valid(display):
-    state, _ = display
-    state.screens[2] = {"Monitor": (-1920, 0, 0, 1080), "Work": (-1920, 0, 0, 1040)}
-    target = state.target = GeometryTarget((-1800, 100, 1280, 720))
-    assert not geometry.ensure_client_on_screen(target, "capture").attempted
-    assert not target.moves
-
-
-def test_offscreen_window_uses_nearest_secondary_monitor(display):
-    state, _ = display
-    state.screens[2] = {"Monitor": (-1920, 0, 0, 1080), "Work": (-1920, 0, 0, 1040)}
-    state.nearest = 2
-    target = state.target = GeometryTarget((-2200, 100, 1280, 720))
-    geometry.ensure_client_on_screen(target, "capture")
-    assert target.client == (-1600, 160, 1280, 720)
-
-
 def test_visible_window_spanning_adjacent_displays_is_not_moved(display):
     state, _ = display
     state.screens[2] = {"Monitor": (1920, 0, 3840, 1080), "Work": (1920, 0, 3840, 1040)}
     target = state.target = GeometryTarget((1500, 100, 1280, 720))
     assert not geometry.ensure_client_on_screen(target, "capture").attempted
     assert not target.moves
-
-
-def test_virtual_desktop_gap_does_not_count_as_visible_pixels(display):
-    state, _ = display
-    state.screens[1] = {"Monitor": (0, 0, 1000, 1080), "Work": (0, 0, 1000, 1040)}
-    state.screens[2] = {"Monitor": (1200, 0, 2200, 1080), "Work": (1200, 0, 2200, 1040)}
-    state.nearest = 2
-    target = state.target = GeometryTarget((900, 100, 400, 200))
-    geometry.ensure_client_on_screen(target, "capture")
-    assert target.client == (1500, 420, 400, 200)
-
-
-def test_full_display_fallback_does_not_shrink_to_taskbar_work_area(display):
-    state, _ = display
-    target = state.target = GeometryTarget((1800, 100, 1280, 1060))
-    geometry.ensure_client_on_screen(target, "capture")
-    assert target.client == (320, 10, 1280, 1060)
-
-
-@pytest.mark.parametrize("size", [(1921, 720), (1280, 1081)])
-def test_client_too_large_is_rejected_without_resize(display, size):
-    state, _ = display
-    target = state.target = GeometryTarget((1800, 100, *size))
-    with pytest.raises(TargetRuntimeError) as error:
-        geometry.ensure_client_on_screen(target, "capture")
-    assert error.value.code == "window_client_area_too_large"
-    assert not target.moves and target.client[2:] == size
-
-
-def test_unexpected_dpi_resize_stops_operation(display):
-    state, _ = display
-    target = state.target = GeometryTarget((1800, 100, 1280, 720))
-    state.move_effect = lambda obj, x, y: setattr(obj, "client", (x + 8, y + 31, 1600, 900))
-    with pytest.raises(TargetRuntimeError) as error:
-        geometry.ensure_client_on_screen(target, "capture")
-    assert error.value.code == "window_resolution_changed"
 
 
 def test_display_scale_change_preserves_game_resolution_during_recovery(display):

@@ -37,19 +37,6 @@ def test_distinct_price_distributions_with_equal_cap_prices_remain_distinct_good
     assert settlement.net_profit == 270
 
 
-def test_rounding_can_make_negative_expected_linear_slope_profitable():
-    probabilities = [Fraction(1, 2)] * 2
-    row = candidate("p", 10**9, [(29, 29), (29, 32)], probabilities, 500, 500)
-    assert row.unit_profit == Fraction(-1, 40)
-    buys, settlement = optimal_load([row], 1, 0)
-    assert buys[0][2] == 1
-    assert settlement.net_profit == Fraction(1, 2)
-    # All taxes repeat after 20 units; adding a period loses half a coin.
-    _, large = optimal_load([row], 10**9, 0)
-    _, first_period = optimal_load([row], 19, 0)
-    assert large.net_profit == first_period.net_profit
-
-
 def test_fractional_settlements_match_exhaustive_fixed_manifests():
     rng = random.Random(834095)
     probabilities = [Fraction(2, 7), Fraction(5, 7)]

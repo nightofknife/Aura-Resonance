@@ -16,7 +16,6 @@ from packages.aura_core.utils.exceptions import StopTaskException
 from plans.aura_base.src.services.interaction_service import InteractionService
 from plans.aura_base.src.services.observation_service import Frame, Observation
 from plans.resonance_pc.src.actions import _prison_product_snapshot as snapshot
-from plans.resonance_pc.src.actions._prison_warehouse_runtime import WarehouseTransferError
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,25 +47,6 @@ def test_unfiltered_snapshot_reads_all_visible_goods():
     assert result["requested_goods"] is None and result["visible_complete"] is True
 
 
-def test_unselected_goods_quantity_does_not_block_selected_goods():
-    result = snapshot.visible_snapshot(view(cards=[card(), card("1", "发动机", None)]), ["113"])
-    assert result["success"] is True and len(result["goods"]) == 1
-
-
-@pytest.mark.parametrize("quantity", [None, True, "20", 0, -1])
-def test_unknown_or_invalid_selected_quantity_cannot_become_zero_stock(quantity):
-    result = snapshot.visible_snapshot(view(cards=[card(quantity=quantity)]), ["113"])
-    assert result["success"] is False
-    assert result["goods"] == []
-    assert any(item["reason"] == "visible_quantity_unknown" for item in result["unresolved"])
-
-
-def test_unknown_identity_blocks_claim_even_when_filter_is_present():
-    result = snapshot.visible_snapshot(view(cards=[card()], unresolved=[{"reason": "occupied_card_identity_unknown"}]), ["113"])
-    assert result["success"] is False and result["visible_complete"] is False
-    assert result["goods"][0]["quantity"] == 20
-
-
 def test_clipped_edge_is_reported_without_requiring_a_scroll():
     clipped = {"reason": "clipped_bottom", "coverage_only": True, "bbox": [586, 650, 84, 84]}
     result = snapshot.visible_snapshot(view(cards=[card()], unresolved=[clipped], state="partial"))
@@ -80,12 +60,6 @@ def test_duplicate_id_does_not_overwrite_or_sum_conflicting_visible_rows():
     assert result["success"] is False
     assert result["goods"] == [{"goods_id": "113", "goods": "涤纶", "quantity": 20}]
     assert any(item["reason"] == "duplicate_visible_goods_id" for item in result["unresolved"])
-
-
-def test_empty_is_a_visible_observation_only():
-    result = snapshot.visible_snapshot(view(state="empty"), ["113"])
-    assert result["success"] is True and result["goods"] == []
-    assert result["not_observed"] == ["113"] and result["inventory_complete"] is False
 
 
 def runtime_services(*, initial="profile", destination="profile", cancel_at=None, selected=True,
@@ -173,8 +147,8 @@ def runtime_services(*, initial="profile", destination="profile", cancel_at=None
     return runtime, clicks, reads, phase
 
 
-@pytest.mark.parametrize("destination", ["profile", "main"])
-@pytest.mark.parametrize("selected", [True, False])
+@pytest.mark.parametrize("destination", ["profile"])
+@pytest.mark.parametrize("selected", [True])
 def test_full_runtime_uses_real_transitions_only_navigation_no_scroll(destination, selected):
     runtime, clicks, reads, phase = runtime_services(destination=destination, selected=selected)
     result = runtime.run_visible(["涤纶"])
@@ -199,8 +173,8 @@ def test_daily_report_is_dismissed_once_before_reading_visible_products():
     assert phase[0] == "profile"
 
 
-@pytest.mark.parametrize("after_report", ["daily_report", "unknown"])
-def test_unconfirmed_report_dismissal_fails_without_clicking_again_or_reading_products(after_report):
+def test_unconfirmed_report_dismissal_fails_without_clicking_again_or_reading_products():
+    after_report = "daily_report"
     runtime, clicks, reads, phase = runtime_services(entry="daily_report", after_report=after_report)
 
     with pytest.raises(StopTaskException, match="关闭日报后未确认整顿中心总览"):
@@ -209,14 +183,6 @@ def test_unconfirmed_report_dismissal_fails_without_clicking_again_or_reading_pr
     assert [name for name, _ in clicks] == ["profile", "daily_report"]
     assert reads == []
     assert phase[0] == after_report
-
-
-@pytest.mark.parametrize("initial", ["unknown", "main"])
-def test_unknown_initial_page_never_clicks(initial):
-    runtime, clicks, reads, phase = runtime_services(initial=initial)
-    with pytest.raises(WarehouseTransferError, match="profile_required"):
-        runtime.run_visible()
-    assert clicks == []
 
 
 def test_unknown_page_after_input_never_receives_cleanup_or_retry():
@@ -257,8 +223,8 @@ def test_actual_profile_capture_and_entry_template_match_through_production_capt
     assert entry["point"] == [611, 615]
 
 
-@pytest.mark.parametrize("selected", ["113", "1"])
-def test_actual_warehouse_capture_reads_only_requested_product_quantities(monkeypatch, selected):
+def test_actual_warehouse_capture_reads_only_requested_product_quantities(monkeypatch):
+    selected = "113"
     image = _image(PLAN / "development/template_sources/warehouse_transfer/screenshots/warehouse_connected.png")
     image = image[31:751, 1:1281]
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)

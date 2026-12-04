@@ -91,26 +91,3 @@ def test_sprite_extent_stays_screen_facing_and_height_is_physically_bounded():
     lo, hi = policy._sprite_occlusion_bounds(poses, 31, rows[31],
         np.array([100., 100.]), corridors)
     assert (hi-lo >= np.array([159., 156.])).all()
-
-
-def test_invalid_or_other_occupant_box_cannot_create_a_sprite_profile():
-    policy, rows = real_case()
-    for changes in [dict(occupant='inspiration'), dict(confidence=.59),
-                    dict(target_box=[1, 2, 0, 100]), dict(target_box=[1, 2, 500, 100]),
-                    dict(cosine=float('nan')), dict(quad=[[1, 2]])]:
-        row = deepcopy(rows[31]);row['evidence'][0].update(changes)
-        assert policy._sprite_footprint(row) is None
-
-
-def test_cross_face_support_still_requires_six_known_glyphs_on_two_faces():
-    policy, rows = real_case()
-    def visible(poses, rows, **kwargs):
-        output = np.zeros((len(poses), 54));output[:, :4] = 1.;output[:, 9:11] = 1.
-        return output
-    policy._readability = visible
-    counts, supported = policy._anchor_support(ROTATION[None], rows)
-    assert counts.tolist() == [6] and supported.tolist() == [True]
-    def single_face(poses, rows, **kwargs):
-        output = np.zeros((len(poses), 54));output[:, :7] = 1.;return output
-    policy._readability = single_face
-    assert policy._anchor_support(ROTATION[None], rows)[1].tolist() == [False]

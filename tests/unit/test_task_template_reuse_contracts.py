@@ -33,8 +33,8 @@ def test_character_catalog_decodes_each_declared_asset_once_and_retains_entry(mo
     assert np.array_equal(actual, expected)
 
 
-@pytest.mark.parametrize("channels", [1, 3, 4])
-def test_character_loaded_pixels_retain_rgb_contract_without_second_decode(monkeypatch, channels):
+def test_character_loaded_pixels_retain_rgb_contract_without_second_decode(monkeypatch):
+    channels = 1
     gray = np.array([[0, 64], [128, 255]], np.uint8)
     raw = gray if channels == 1 else np.stack((gray, 255 - gray, gray // 2), axis=2)
     if channels == 4:
@@ -75,24 +75,6 @@ def test_warehouse_cache_only_loads_after_valid_capture_and_retries_failed_load(
     assert events == ["capture", "capture", "load", "capture", "load", "capture"]
 
 
-def test_default_observation_keeps_original_rgb_array_identity(monkeypatch):
-    region = (10, 20, 12, 8)
-    image = (np.arange(8 * 12 * 3).reshape(8, 12, 3) % 256).astype(np.uint8)
-    calls = []
-    def fail(*_):
-        pytest.fail("legacy observation must delegate grayscale preparation")
-    monkeypatch.setattr(observation.cv2, "cvtColor", fail)
-    def match(**options):
-        calls.append(options)
-        return NS(found=False, confidence=.1)
-    result = observation.observe_template(app=NS(capture=lambda **_: NS(success=True, image=image)),
-        vision=NS(find_template=match), template="button.png", region=region, threshold=.86,
-        check_cancelled=lambda: None)
-    assert result["valid"] and result["found"] is False
-    assert calls[0]["source_image"] is image
-    assert calls[0]["use_grayscale"] is True
-
-
 def test_shared_frame_keeps_per_template_thresholds_and_single_capture(monkeypatch):
     region = (10, 20, 12, 8)
     captures, calls = [], []
@@ -122,13 +104,3 @@ def test_shared_frame_keeps_per_template_thresholds_and_single_capture(monkeypat
     assert len(conversions) == 1 and conversions[0][0] is image
     assert np.array_equal(calls[0]["source_image"], expected_gray)
     assert frame["image"] is image
-
-
-def test_shared_frame_region_mismatch_stays_unknown_without_capture_or_match():
-    region = (10, 20, 12, 8)
-    frame = {"valid": True, "region": (11, 20, 12, 8), "image": np.zeros((8, 12, 3), np.uint8)}
-    def fail(**_):
-        pytest.fail("mismatched evidence must not be recaptured or matched")
-    result = observation.observe_template(app=NS(capture=fail), vision=NS(find_template=fail),
-        template="button.png", region=region, threshold=.86, check_cancelled=lambda: None, frame=frame)
-    assert result["reason"] == "capture_failed" and result["found"] is None

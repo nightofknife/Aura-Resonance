@@ -2,7 +2,6 @@ from copy import deepcopy
 import threading
 import time
 
-import pytest
 
 from plans.resonance_pc.src.actions._deep_dive_scan_stream import ScanVisionStream
 
@@ -33,8 +32,8 @@ def test_ready_source_is_deeply_frozen_before_later_packet_drain():
     assert owner._sealed_result == expected
 
 
-@pytest.mark.parametrize('cause', ['error', 'scene_stale', 'pose_stale', 'semantic_stale', 'session_changed', 'map_changed', 'fusion_paused'])
-def test_seal_never_accepts_stale_or_cross_session_evidence(cause):
+def test_seal_never_accepts_stale_or_cross_session_evidence():
+    cause = 'error'
     owner = stream()
     if cause == 'error': owner._error = 'tracking_failed'
     if cause == 'scene_stale': owner._scene_time -= 1

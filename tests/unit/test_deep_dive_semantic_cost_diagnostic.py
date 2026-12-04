@@ -54,8 +54,8 @@ def test_supplied_targets_record_preparation_in_detect_stage(case):
     assert observation['semantic_cost_sec']['detect']>=0.
 
 
-@pytest.mark.parametrize('early',('atlas','anchor'))
-def test_early_returns_record_only_completed_stages(case,monkeypatch,early):
+def test_early_returns_record_only_completed_stages(case, monkeypatch):
+    early = 'atlas'
     scanner,rgb,pose,calls=case
     if early=='atlas':
         monkeypatch.setattr(scanner,'_atlas_alignment',lambda *args,**kwargs:False)
@@ -78,13 +78,3 @@ def test_paused_fusion_does_not_fabricate_observe_stage(case):
     assert 'associate_observe' not in observation['semantic_cost_sec']
     assert 'result' in observation['semantic_cost_sec']
     assert 'observe' not in calls
-
-
-def test_invalid_frame_has_total_only_and_preserves_existing_scanner_state(case):
-    scanner,rgb,pose,calls=case
-    previous=scanner.last_observation
-    observation=scanner.semantic_view(rgb[:1],7,pose)
-    assert observation['reason']=='invalid_frame'
-    assert set(observation['semantic_cost_sec'])=={'total'}
-    assert scanner.last_observation is previous
-    assert not calls

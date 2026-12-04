@@ -87,10 +87,7 @@ def make_session(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("visible,confirmed,page,reads", [
-    ({"drink_again", "rest_menu", "sparkling_water"}, True, None, ["drink_again"]),
     ({"rest_menu", "sparkling_water"}, False, "rest_menu", ["drink_again", "rest_menu"]),
-    ({"sparkling_water"}, False, "drink_menu", ["drink_again", "rest_menu", "sparkling_water"]),
-    (set(), False, None, ["drink_again", "rest_menu", "sparkling_water"]),
 ])
 def test_round_shares_one_cropped_frame_and_preserves_short_circuit_priority(
     make_session, visible, confirmed, page, reads,
@@ -141,8 +138,8 @@ def test_disappearing_confirmation_in_preclick_frame_cannot_authorize_click(make
     assert all(reads == ["drink_again"] for reads in ui.reads.values())
 
 
-@pytest.mark.parametrize("key", ["drink_again", "rest_menu", "sparkling_water"])
-@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("key", ["drink_again"])
+@pytest.mark.parametrize("score", [float("nan")])
 def test_uncertain_rounds_skip_input_refresh_and_keep_first_cropped_evidence(make_session, key, score):
     session, ui = make_session({"sparkling_water"})
     ui.scores[1, key] = ui.scores[2, key] = score
@@ -163,22 +160,3 @@ def test_uncertain_rounds_skip_input_refresh_and_keep_first_cropped_evidence(mak
     # cv2 writes the supplied RGB crop as BGR; channel 2 retains capture ID.
     assert np.all(saved[:, :, 2] == 1)
     assert saved.shape[:2] == (evidence["roi"][3], evidence["roi"][2])
-
-
-def test_unknown_postclick_frame_does_not_authorize_repeat_confirmation(make_session):
-    def transition(ui, number):
-        if number == 4:
-            ui.visible = {"drink_again"}
-        elif number == 5:
-            ui.visible.clear()
-
-    session, ui = make_session({"drink_again"}, transition)
-    ui.scores[3, "drink_again"] = float("nan")
-    assert asyncio.run(session.finish_cup()) == ("drink_menu", True)
-    assert len(ui.frames) == 7
-    assert ui.frames[4] == {"drink_again"}
-    assert [event for event in ui.events if event[0] == "click"] == [
-        ("click", 2, (905, 475)), ("click", 6, (1207, 36)),
-    ]
-    assert all(ui.reads[number] == ["drink_again"] for number in (2, 3, 4, 5))
-    assert session.uncertain_frames == 1

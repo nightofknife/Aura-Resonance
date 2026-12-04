@@ -385,10 +385,15 @@ class RunnerBridge:
                 return
 
         timeout_sec = float(self._current_item.get("timeout_sec") or 0.0)
+        pause = run.get("pause") if run else None
+        if not isinstance(pause, dict) or pause.get("cid") != self._current_cid:
+            pause = {}
+        elapsed = time.monotonic() - self._started_monotonic - float(pause.get("paused_seconds", 0.0))
         if (
             timeout_sec > 0
             and not self._cancel_sent
-            and time.monotonic() - self._started_monotonic >= timeout_sec
+            and pause.get("state", "running") == "running"
+            and elapsed >= timeout_sec
         ):
             self._timeout_cancel = True
             self._request_cancel(reason="timeout")
@@ -675,9 +680,11 @@ class RunnerBridge:
                     raise RuntimeError("执行端不支持作战软停止；原生自动停止尚未确认。")
                 result = stop(self._current_cid)
                 if (not isinstance(result, dict) or result.get("status") != "success"
-                        or not (result.get("soft_stop_requested") is True or result.get("already_finished") is True)):
+                        or not (result.get("soft_stop_requested") is True or result.get("already_finished") is True
+                                or result.get("paused_cancel_requested") is True)):
                     raise RuntimeError("执行端未接受作战软停止；原生自动停止尚未确认。")
-                self._battle_soft_stop_requested = True
+                battle = result.get("paused_cancel_requested") is not True
+                self._battle_soft_stop_requested = battle
             else:
                 result = runner.cancel_task(self._current_cid)
         except Exception as exc:  # noqa: BLE001

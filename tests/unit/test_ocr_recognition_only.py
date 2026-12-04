@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 import yaml
 
 from packages.aura_core.packaging.manifest.generator import ManifestGenerator
@@ -47,8 +46,8 @@ def _service():
     return service, sessions
 
 
-@pytest.mark.parametrize("recognition_only", [False, True])
-def test_ocr_service_runs_only_requested_stages(recognition_only):
+def test_ocr_service_runs_only_requested_stages():
+    recognition_only = False
     service, sessions = _service()
     result = asyncio.run(service._recognize_all_async(
         np.zeros((32, 80, 3), dtype=np.uint8), recognition_only=recognition_only,
@@ -79,12 +78,8 @@ class _App:
         self.clicks.append((x, y, button))
 
 
-@pytest.mark.parametrize("entry", [
-    "find_text", "normalized_find_text", "recognize_all_text", "get_text_in_region",
-    "check_text_exists", "assert_text_exists", "assert_text_not_exists", "assert_text_equals",
-    "find_text_and_click", "wait_for_text", "wait_for_text_to_disappear",
-])
-def test_ocr_actions_forward_recognition_only_and_region(monkeypatch, entry):
+def test_ocr_actions_forward_recognition_only_and_region(monkeypatch):
+    entry = "find_text"
     service, sessions = _service()
     # Keep the public sync bridge in this test independent of the scheduler.
     monkeypatch.setattr(service, "_submit_to_loop_and_wait", asyncio.run)

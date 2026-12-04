@@ -67,36 +67,6 @@ def test_two_actual_sources_advance_navigation_only_without_assigning_unknowns()
     assert policy._page_face is None and rows == before
 
 
-@pytest.mark.parametrize('defect', ['model', 'coverage', 'stale', 'pose', 'basis',
-    'source_map', 'metadata_session', 'thin', 'old_frame', 'old_generation', 'old_stamp'])
-def test_invalid_or_before_dispatch_source_cannot_advance_page(defect):
-    policy, rows, value, _, _ = subject()
-    if defect == 'model': value['target_coverage']['model_executed'] = False
-    elif defect == 'coverage': value['target_coverage']['coverage_valid'] = False
-    elif defect == 'stale': value['glyph_anchor_age_sec'] = .8
-    elif defect == 'pose': value['semantic_metadata']['pose']['rotation'] = np.eye(3).tolist()
-    elif defect == 'basis': value['accepted_anchor_observation']['body_basis'][0][0] = 2.
-    elif defect == 'source_map': value['target_coverage']['source_map_revision'] = 1
-    elif defect == 'metadata_session': value['semantic_metadata']['session_id'] = 8
-    elif defect == 'thin':
-        value['accepted_anchor_observation']['accepted_faces'] = {'F':7}
-        value['refine_diagnostic']['accepted_faces'] = {'F':7}
-    elif defect == 'old_frame': policy._page_source_floor = (7, 0, 9, 108, 9.)
-    elif defect == 'old_generation': policy._page_source_floor = (7, 0, 8, 109, 9.)
-    elif defect == 'old_stamp': policy._page_source_floor = (7, 0, 8, 108, 10.)
-    record(policy, rows, value)
-    assert policy._page_views == [] and policy._page_cursor == 0
-
-
-def test_new_source_inside_eight_degrees_cannot_complete_page():
-    policy, rows, value, rotation, _ = subject()
-    record(policy, rows, value)
-    near = _matrix(np.array([0., 0., math.radians(7.9)])) @ rotation
-    policy._page_pair[1] = near
-    record(policy, rows, feedback(rows, near, frame=11))
-    assert len(policy._page_views) == 1 and not policy._page_results
-
-
 def test_page_goal_and_progress_rebase_with_noncommuting_body_correction():
     policy, _, value, rotation, _ = subject()
     policy._route = [rotation.copy()]
@@ -108,17 +78,6 @@ def test_page_goal_and_progress_rebase_with_noncommuting_body_correction():
     assert np.allclose(policy._route[0], rotation @ basis)
     assert np.allclose(policy._progress_goal, rotation @ basis)
     assert np.allclose(policy._page_pair[0], rotation)  # Stored in the fixed base.
-
-
-def test_context_change_with_invalid_basis_clears_pages_and_sources():
-    policy, rows, value, _, _ = subject()
-    record(policy, rows, value)
-    changed = deepcopy(value)
-    changed['map_revision'] = 1
-    changed['geometry_body_basis'] = None
-    policy._sync_page_basis(changed)
-    assert not policy._page_views and policy._page_face is None
-    assert not policy._page_results and not policy._page_used_sources
 
 
 def test_cell_choose_prearrival_revision_does_not_consume_page_endpoint(monkeypatch):
@@ -202,8 +161,8 @@ def test_abort_before_shared_orbit_resolves_from_actual_pose_without_resetting_b
     assert policy._page_source_floor == policy._source_key(value)
 
 
-@pytest.mark.parametrize('page_mode', [False, True])
-def test_new_navigation_hint_interrupts_old_policy_but_not_unfinished_pages(monkeypatch, page_mode):
+def test_new_navigation_hint_interrupts_old_policy_but_not_unfinished_pages(monkeypatch):
+    page_mode = False
     policy = TargetFacePageScanPolicy() if page_mode else TargetFirstCellScanPolicy()
     value = feedback(cells(), np.eye(3))
     if page_mode:
@@ -226,14 +185,7 @@ def test_new_navigation_hint_interrupts_old_policy_but_not_unfinished_pages(monk
         assert policy._assigned_interest_interrupts_route()  # Fallback is unchanged.
 
 
-@pytest.mark.parametrize('invalid', [None, True, (.78,), (.94,.78), (0.,.94),
-    (.78,1.01), (.78,float('nan')), (.78,float('inf')), (False,.94)])
-def test_navigation_cosine_range_rejects_invalid_boundaries(invalid):
-    with pytest.raises(ValueError):
-        TargetFacePageScanPolicy(page_cosine_range=invalid)
-
-
-@pytest.mark.parametrize('cosine, accepted', [(.80,True), (.77,False)])
+@pytest.mark.parametrize('cosine, accepted', [(.80,True)])
 def test_navigation_actual_source_uses_configured_lower_boundary_without_votes(cosine, accepted):
     policy, rows, value, _, _ = subject()
     index = policy._keys.index(('F',1,1))

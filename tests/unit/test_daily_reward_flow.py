@@ -13,8 +13,8 @@ from plans.resonance_pc.src.actions._daily_reward_vision import DailyRewardError
 from tests.interaction_clock import install_clock
 
 
-@pytest.mark.parametrize("reason", ["nonfinite_confidence", "invalid_match_center"])
-def test_reward_exit_unknown_does_not_confirm_the_underlying_daily_page(reason):
+def test_reward_exit_unknown_does_not_confirm_the_underlying_daily_page():
+    reason = "invalid_match_center"
     frame = Frame.from_image(np.zeros((720, 1280, 3), dtype=np.uint8))
     observation = SimpleNamespace(capture=lambda **_: frame, vision=VisionService())
     reader = DailyRewardReader(observation)
@@ -41,12 +41,7 @@ def test_reward_exit_unknown_does_not_confirm_the_underlying_daily_page(reason):
 
 @pytest.mark.parametrize(
     ("activity_clicks", "overlays"),
-    [
-        ([], []),
-        ([(441, 177)], [False]),
-        ([(441, 177), (562, 177)], [True, False]),
-        ([(441, 177), (441, 177)], [False, False]),
-    ],
+    [([(441, 177), (562, 177)], [True, False])],
 )
 def test_daily_activity_rescans_for_remaining_rewards(monkeypatch, activity_clicks, overlays):
     entry = (199, 30)

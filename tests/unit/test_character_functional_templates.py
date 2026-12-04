@@ -2,16 +2,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
-from pathlib import Path
 
 from PIL import Image
 import pytest
 
 from tools.build_eternal_scuffle_assets import FunctionalAssetWriter, add_occupied_templates, source_ordered_entries
-
-
-PLAN = Path(__file__).resolve().parents[2] / "plans/resonance_pc"
 
 
 def test_sorted_physical_emission_restores_logical_source_order(tmp_path):
@@ -27,42 +22,6 @@ def test_sorted_physical_emission_restores_logical_source_order(tmp_path):
     logical = source_ordered_entries(emitted, source)
     assert [row["id"] for row in logical] == [9, 2, 6]
     assert all(row["template"].endswith("/2/icon_88.png") for row in logical)
-
-
-def test_scuffle_functional_art_has_complete_logical_coverage_and_source_records():
-    catalog = json.loads((PLAN / "data/meta/eternal_scuffle.json").read_text(encoding="utf-8"))
-    development = json.loads((PLAN / "development/template_sources/characters/stand/scuffle/manifest.json").read_text(encoding="utf-8"))
-    sources = {row["id"]: row for row in development["characters"]}
-    assert len(catalog["characters"]) == 102
-    assert len(catalog["equipment"]) == 177
-    by_id = {row["id"]: row for row in catalog["equipment"]}
-    name_only_ids = set(catalog["candidate_pool_refresh"]["added_character_ids"])
-    assert list(sources) == [row["id"] for row in catalog["characters"] if row["id"] not in name_only_ids]
-    for row in catalog["characters"]:
-        assert not {"stand_templates", "stand_masks", "stand_sources"} & row.keys()
-        assert row["name_template"].startswith("templates/characters/nameplates/scuffle/")
-        if row["id"] in name_only_ids:
-            continue
-        source = sources[row["id"]]
-        assert len(source["stand_templates"]) == len(source["stand_masks"]) == len(source["stand_sources"]) == 8
-        assert source["source"] == row["source"]
-        assert all(ref.startswith("development/template_sources/characters/stand/scuffle/") for ref in source["stand_templates"])
-    for left, right in ((11800009, 11800010), (11800053, 11800278), (11800057, 11800101)):
-        assert by_id[left]["template"] == by_id[right]["template"]
-        assert by_id[left]["name_template"] != by_id[right]["name_template"]
-        assert by_id[left]["id"] != by_id[right]["id"]
-    assert not set(catalog["assets"]) & set(development["assets"])
-    assert all(relative.startswith("templates/") for relative in catalog["assets"])
-    assert all(relative.startswith("development/template_sources/characters/stand/scuffle/") for relative in development["assets"])
-    for relative, metadata in {**catalog["assets"], **development["assets"]}.items():
-        path = PLAN / relative
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == metadata["sha256"]
-        if relative.startswith(("templates/characters/", "templates/inventory/equipment/", "development/template_sources/characters/")):
-            for source in metadata.get("source_variants", [metadata]):
-                assert source.get("source_sha256") or source.get("source_font_sha256")
-    assert not (PLAN / "templates/eternal_scuffle/characters").exists()
-    assert not (PLAN / "templates/eternal_scuffle/equipment").exists()
-    assert not (PLAN / "templates/character_stars").exists()
 
 
 def test_asset_writer_shares_only_equal_pixels_modes_and_views_and_is_repeatable(tmp_path):

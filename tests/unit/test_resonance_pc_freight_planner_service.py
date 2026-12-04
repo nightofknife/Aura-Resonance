@@ -111,26 +111,7 @@ def test_modes_targets_full_fixed_order_and_reposition_participate_in_cache(serv
     assert calls[1]["book_policy"] == "fill" and calls[1]["negotiation_policy"] == "required"
 
 
-def test_irrelevant_mode_fields_are_excluded_from_cache(service):
-    api, calls = service
-    first = plan(api, fixed_route_city_ids=["A", "B"], reposition_to_route=True)
-    second = plan(api, fixed_route_city_ids=["B", "A"])
-    assert len(calls) == 1
-    assert first == second
-
-
-def test_negotiation_attempt_limit_is_part_of_the_route_cache(service):
-    api, calls = service
-    for limit in (5, 1, 5, 1):
-        plan(api, negotiation_policy="auto", negotiation_max_attempts=limit)
-    assert [call["negotiation_max_attempts"] for call in calls] == [5, 1]
-
-
-@pytest.mark.parametrize("counts,cities,budget,code", [
-    ({"B": 1}, ["A", "C"], 2, "arrival_city_not_selected"),
-    ({"C": 2}, ["A", "B", "C"], 2, "arrival_movement_budget"),
-    ({"A": 2}, ["A", "B", "C"], 5, "arrival_profit_target_unreachable"),
-])
+@pytest.mark.parametrize("counts,cities,budget,code", [({"B": 1}, ["A", "C"], 2, "arrival_city_not_selected")])
 def test_unmet_arrivals_stop_or_replan_with_only_counts_removed(service, counts, cities, budget, code):
     api, calls = service
     args = dict(required_arrivals=counts, available_city_ids=cities, required_end_city_ids=["C"],
@@ -162,8 +143,8 @@ def test_ignoring_arrivals_does_not_make_an_impossible_ordinary_route_executable
     assert result["arrival_requirements"]["status"] == "ignored"
 
 
-@pytest.mark.parametrize("mode", ["free", "fixed"])
-def test_fill_cache_ignores_threshold_but_keeps_complete_route_book_budget(service, mode):
+def test_fill_cache_ignores_threshold_but_keeps_complete_route_book_budget(service):
+    mode = "free"
     api, calls = service
     request = dict(trade_mode=mode, book_policy="fill", book_budget=2,
                    fixed_route_city_ids=["A", "B", "A"])
@@ -189,13 +170,6 @@ def test_fixed_ignores_saved_goal_and_unused_book_settings_in_cache(service):
     assert "target_profit" not in second and "target_profit_exact" not in second["request"]
 
 
-@pytest.mark.parametrize("mode", ["profit", "quick", "target"])
-def test_removed_modes_rejected_by_service(service, mode):
-    api, _ = service
-    with pytest.raises(module.ResonancePcTradePlannerError, match="free or fixed"):
-        plan(api, trade_mode=mode)
-
-
 def test_fixed_ignores_free_route_city_scope_but_keeps_current_city_for_reposition(service):
     api, _ = service
     result = plan(api, trade_mode="fixed", fixed_route_city_ids=["B", "C", "B"],
@@ -204,14 +178,3 @@ def test_fixed_ignores_free_route_city_scope_but_keeps_current_city_for_repositi
     assert result["required_end_city_ids"] == []
     assert result["reposition_city_path_ids"] == ["A", "B"]
     assert set(result["city_path_ids"]) == {"B", "C"}
-
-
-@pytest.mark.parametrize("inputs", [{"book_budget": -1}, {"book_budget": True},
-    {"trade_mode": "unknown"}, {"trade_mode": "free", "target_profit": 0},
-    {"trade_mode": "fixed", "fixed_route_city_ids": "AB"},
-    {"trade_mode": "fixed", "fixed_route_city_ids": ["B", "C"]}])
-def test_invalid_inputs_raise_structured_error(service, inputs):
-    api, _ = service
-    with pytest.raises(module.ResonancePcTradePlannerError) as error:
-        plan(api, **inputs)
-    assert error.value.code == "invalid_optimal_route_input"

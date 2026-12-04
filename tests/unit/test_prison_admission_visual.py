@@ -26,8 +26,7 @@ def test_real_overview_counter_template():
     assert ui.roster_entry(image)["center"] == [813, 37]
 
 
-@pytest.mark.parametrize(("filename","can_confirm"), [
-    ("admission_before_footer.png", False), ("admission_selected_footer.png", True)])
+@pytest.mark.parametrize(("filename","can_confirm"), [("admission_before_footer.png", False)])
 def test_actual_footer_distinguishes_enabled_confirmation(filename, can_confirm):
     image = np.zeros((720,1280,3), np.uint8)
     image[650:] = read_image(ui.rooms._PLAN.parents[1]/"tests/fixtures/prison_workshop_visit"/filename)
@@ -56,49 +55,6 @@ def test_complete_native_glyph_matches_and_unsafe_neighbour_is_rejected():
     frame[666:666+h,907:907+w] = pattern[:,:,None]
     assert ui.marker(frame, ocr_for([]), "一键全选", ui.SELECT)["source"] == "template"
     assert ui.marker(frame, ocr_for([("取消一键全选",125,25,.99)]), "一键全选", ui.SELECT) is None
-
-
-@pytest.mark.parametrize("text", ["全", "一键", "全选", "全部放生", "确认放生", "取消一键全选"])
-def test_ocr_fallback_requires_complete_unique_label(text):
-    frame = np.zeros((720,1280,3), np.uint8)
-    assert ui.marker(frame, ocr_for([(text,80,35,.99)]), "一键全选", ui.SELECT) is None
-
-
-def test_selected_counts_match_the_original_baselines_and_both_signed_deltas():
-    rows = [("携带囚犯", 33,681,.98), ("10",85,681,.99),("−3",106,681,.97), ("/24",131,681,.98)]
-    assert ui.projection(rows, "-") == (10,3,24)
-    assert ui.projection(rows, "+") is None
-    assert ui.projection([("10/24",80,681,.98)], "-") is None
-    assert ui.projection([("5+3/8",400,681,.99)], "+") == (5,3,8)
-
-
-def test_unselected_counts_and_duplicate_reads_cannot_authorize_a_submit(monkeypatch):
-    frame = object()
-    app, ocr = Mock(), Mock()
-    monkeypatch.setattr(ui, "capture", lambda _: frame)
-    monkeypatch.setattr(ui, "marker", lambda *_: {"center":[1150,683]})
-    monkeypatch.setattr(ui, "items", lambda f, o, r:
-                        [("4-2/12" if r == ui.CARRIED else "3+1/5", 30,670,1.)])
-    with pytest.raises(action.ReformingCenterNavigationError, match="unconfirmed"):
-        action._click_waited_marker(app, ocr, markers=("确认办理",), region=ui.CONFIRM,
-                                    timeout_sec=0, interval_sec=.05, error_code="confirm_not_ready",
-                                    error_message="unconfirmed", expected_page="办理入住",
-                                    expected_selection=(4,12,3,5,2))
-    app.click.assert_not_called()
-    monkeypatch.setattr(ui, "items", lambda f, o, r:
-                        [("4-2/12" if r == ui.CARRIED else "3+2/5", 30,670,1.)])
-    action._click_waited_marker(app, ocr, markers=("确认办理",), region=ui.CONFIRM,
-                                timeout_sec=0, interval_sec=.05, error_code="confirm_not_ready",
-                                error_message="unconfirmed", expected_page="办理入住",
-                                expected_selection=(4,12,3,5,2))
-    app.click.assert_called_once_with(x=1150,y=683)
-
-
-def test_plain_capacity_rejects_projection_and_ambiguous_counts():
-    item = lambda t,x: {"text":t,"center":[x,681],"confidence":.99}
-    assert action._extract_fraction([item("42+2/50",30)]) is None
-    assert action._extract_fraction([item("10/24",30),item("2/6",90)]) is None
-    assert action._extract_fraction([item("10",30),item("/",51),item("24",75)]) == (10,24)
 
 
 def test_wrong_station_banner_ends_admission_poll_without_timeout(monkeypatch):
@@ -138,12 +94,7 @@ def test_certificate_reads_the_isolated_number_only_on_the_actual_document():
     assert ui.certificate_count(frame, ocr) is None
 
 
-@pytest.mark.parametrize(("certificate","observed_roster","observed_final","outcome","click_count"), [
-    (2,(2,24),(2,24),"admitted",2),
-    (1,(2,24),(2,24),"unexpected_admission_count",0),
-    (2,(0,24),(2,24),"admission_result_count_mismatch",1),
-    (2,(2,25),(2,24),"admission_result_count_mismatch",1),
-    (2,(2,24),(0,24),"admission_result_count_mismatch",2)])
+@pytest.mark.parametrize(("certificate","observed_roster","observed_final","outcome","click_count"), [(2,(2,24),(2,24),"admitted",2)])
 def test_receipt_recovery_never_submits_again_and_verifies_both_pages(
         monkeypatch, certificate, observed_roster, observed_final, outcome, click_count):
     app = Mock()

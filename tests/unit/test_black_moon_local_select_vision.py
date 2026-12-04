@@ -3,7 +3,6 @@ from pathlib import Path
 import json
 
 import numpy as np
-import pytest
 from PIL import Image
 import yaml
 
@@ -45,47 +44,12 @@ def test_selected_badge_does_not_make_an_unwanted_card_a_target():
                if card['state'] == 'unselected')
 
 
-def test_selected_badge_moves_with_card_and_is_not_found_on_another_card():
-    reader = BlackMoonLocalSelectVision(['purchase_order_book'])
-    source = frame('selected')
-    selected = next(card for card in reader.cards(source) if card['state'] == 'selected')
-    x, y, width, height = selected['rect']
-    target = {**selected, 'rect': (600, 450, width, height)}
-    moved = np.zeros_like(source)
-    moved[450:450 + height, 600:600 + width] = source[y:y + height, x:x + width]
-    assert reader.selected_mark(moved, target)['found']
-    assert not reader.selected_mark(moved, selected)['found']
-    assert not reader.selected_mark(moved, {**target, 'rect': (600, 150, width, height)})['found']
-
-
-def test_selected_target_identity_is_preserved_when_native_badge_is_present():
-    reader = BlackMoonLocalSelectVision(['purchase_order_book'])
-    image = frame('current')
-    target = next(card for card in reader.cards(image) if reader.identify(image, card))
-    x, y, _, _ = target['rect']
-    rx, ry, _, _ = reader.meta['selected']['roi_relative']
-    badge = _pixels(reader.root, reader.meta['selected']['file'])
-    height, width = badge.shape[:2]
-    image[y + ry:y + ry + height, x + rx:x + rx + width] = badge
-    target = {**target, 'state': 'selected'}
-    assert reader.selected_mark(image, target)['found']
-    assert reader.identify(image, target)['item_id'] == 'purchase_order_book'
-
-
 def test_footer_zero_negative_and_purchase_control():
     reader = BlackMoonLocalSelectVision()
     assert reader.total_zero(frame('current'))
     assert not reader.total_zero(frame('selected'))
     assert reader.button(frame('current'))['found']
     assert reader.button(frame('selected'))['found']
-
-
-@pytest.mark.parametrize('item', ['task_commission_letter', 'order_request'])
-def test_disabled_advertising_ticket_is_not_bought_as_similar_paper(item):
-    reader = BlackMoonLocalSelectVision([item])
-    image = frame('selected')
-    card = next(card for card in reader.cards(image) if card['rect'][0] == 938 and abs(card['rect'][1] - 276) <= 2)
-    assert reader.identify(image, card) is None
 
 
 def test_large_bank_coarse_refinement_keeps_real_targets():

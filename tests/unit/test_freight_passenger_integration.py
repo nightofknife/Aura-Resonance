@@ -25,8 +25,9 @@ def attached(harness, monkeypatch):
     state.update(passenger_stock=70, passenger_used=70, passenger_settlement=None,
                  seat_capacity=64, occupied_seats=0, passenger_quotes=[])
 
-    def startup(app, ocr, vision, interaction=None):
+    def startup(app, ocr, vision, interaction=None, *, defer_unreadable=False):
         operations.append("passenger_startup")
+        assert defer_unreadable
         if state.get("startup_error"):
             raise state["startup_error"]
         return {
@@ -116,16 +117,122 @@ def assert_route_preserved(actual, planned):
         assert {key: executed[key] for key in expected} == expected
 
 
-def test_manual_passenger_refresh_does_not_enable_passenger_service(attached):
+def test_passenger_starts_after_two_freight_legs_and_replans_the_remaining_budget(attached, monkeypatch):
     operations, state = attached
-    result = run_attached(auto_passenger=False, startup_refresh=["passenger"])
+    first, *_ = routes()
+    prefix = [
+        {**first, "from_city_id": "17", "from_city_key": "tatu_station", "from_city": "塔图站",
+         "to_city_id": "21", "to_city_key": "wulinyuan", "to_city": "武林源",
+         "buy_products": ["货物"], "buy_product_ids": ["1"], "books_used": 1,
+         "expected_profit_exact": "50"},
+        {**first, "from_city_id": "21", "from_city_key": "wulinyuan", "from_city": "武林源",
+         "to_city_id": "15", "to_city_key": "lanxin_city", "to_city": "岚心城"},
+    ]
+    state["city"] = {"city_name": "塔图站", "city_key": "tatu_station"}
+    state["freight_route"] = [*prefix, first]
+    startup = trade.read_passenger_startup
+    plan = trade.resonance_pc_trade_plan_optimal_route
+    requests = []
 
-    assert operations.count("passenger_startup") == 1
-    assert operations.index("passenger_startup") < operations.index("open_panel")
-    assert result["startup_information"]["passenger"]["flyers_remaining"] == state["passenger_stock"]
-    assert result["auto_passenger"] is False
-    assert not state["passenger_quotes"] and "passenger_settle" not in operations
-    assert_route_preserved(result["route"], routes())
+    def read_at_visit(*args, **kwargs):
+        visit = state["travel_index"]
+        if visit == 2:
+            return startup(*args, **kwargs)
+        operations.append(f"unavailable:{visit}")
+        return {"page_state": "city_main", "deferred_reason": "passenger_entry_unavailable"}
+
+    def capture_request(**kwargs):
+        requests.append(kwargs)
+        if state["completed"] == 2:
+            operations.append("joint_replan")
+        return plan(**kwargs)
+
+    monkeypatch.setattr(trade, "read_passenger_startup", read_at_visit)
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", capture_request)
+    result = run_attached(fatigue_budget=300, book_budget=3)
+
+    assert result["success"] is True, result.get("execution")
+    assert [request["fatigue_budget"] for request in requests] == [300, 200, 100]
+    assert [request["book_budget"] for request in requests] == [3, 2, 2]
+    assert {request["snapshot_id"] for request in requests} == {"market"}
+    assert all("passenger_options" not in request for request in requests[:2])
+    assert requests[-1]["current_city_id"] == "15" and requests[-1]["passenger_inventory"] == 70
+    assert [segment["kind"] for segment in result["execution"]["segments"]] == ["freight", "freight", "passenger"]
+    assert result["passenger"]["activation_city_id"] == "15"
+    assert result["passenger"]["activation_visit_index"] == 2
+    assert result["passenger"]["flyers_used"] == 70
+    batch, = result["passenger"]["batches"]
+    assert batch["trip"]["from_index"] == 2
+    assert result["expected_passenger_revenue"] == batch["trip"]["expected_revenue"]
+    assert operations.count("trade:1") == operations.count("trade:2") == 1
+    assert operations.index("travel:0") < operations.index("unavailable:1") < operations.index("trade:1")
+    assert operations.index("travel:1") < operations.index("passenger_startup") < operations.index("trade:2")
+    assert operations.index("trade:2") < operations.index("joint_replan")
+    assert operations.index("joint_replan") < operations.index("recruit:海角城") < operations.index("travel:2")
+    for visit in result["city_visits"][:2]:
+        assert not any(phase["key"].startswith("passenger_") for phase in visit["phases"])
+    assert "passenger_settlement" not in {phase["key"] for phase in result["city_visits"][2]["phases"]}
+
+
+@pytest.mark.parametrize("later_result,expected_reason,expected_reads", [
+    ("unreadable", "passenger_startup_not_read", 2),
+    ("occupied", "cabin_occupied", 2),
+    ("terminal", "route_exhausted", 2),
+    ("fatigue_exhausted", "passenger_startup_not_read", 1),
+    ("failed", "passenger_startup_main_not_restored", 2),
+])
+def test_pending_passenger_terminal_and_recovery_rules(attached, monkeypatch, later_result, expected_reason, expected_reads):
+    operations, state = attached
+    startup = trade.read_passenger_startup
+    checked = []
+
+    def read_at_visit(*args, **kwargs):
+        checked.append(state["travel_index"])
+        if not state["travel_index"] or later_result == "unreadable":
+            return {"page_state": "city_main", "deferred_reason": "passenger_startup_unreadable"}
+        if later_result == "failed":
+            raise PassengerPcError(expected_reason, "cannot restore station main")
+        if later_result == "occupied":
+            state["occupied_seats"] = 2
+        return startup(*args, **kwargs)
+
+    monkeypatch.setattr(trade, "read_passenger_startup", read_at_visit)
+    target = None
+    if later_result == "terminal":
+        first, *_ = routes()
+        state["freight_route"] = [{**first, "buy_products": ["货物"], "buy_product_ids": ["1"],
+                                   "expected_profit_exact": "50"}]
+        target = 50
+    if later_result == "fatigue_exhausted":
+        state["freight_route"] = routes()[:1]
+    result = run_attached(fatigue_budget=100 if later_result == "fatigue_exhausted" else 200, target_profit=target)
+    assert checked == list(range(expected_reads))
+    assert not any(op.startswith("recruit:") for op in operations)
+    if later_result == "failed":
+        assert result["reason"] == expected_reason
+        assert result["execution"]["completed_leg_count"] == 1
+        assert "trade:1" not in operations and "travel:1" not in operations
+    else:
+        assert result["success"] is True
+        assert result["passenger"]["stop_reason"] == expected_reason
+        if later_result == "terminal":
+            assert result["passenger"]["activation_visit_index"] == 1
+            assert result["expected_passenger_revenue"] == result["passenger"]["flyers_used"] == 0
+
+
+def test_cancel_during_arrival_passenger_read_never_starts_the_next_leg(attached, monkeypatch):
+    operations, state = attached
+
+    def read_at_visit(*args, **kwargs):
+        if state["travel_index"]:
+            raise asyncio.CancelledError()
+        return {"page_state": "city_main", "deferred_reason": "passenger_entry_unavailable"}
+
+    monkeypatch.setattr(trade, "read_passenger_startup", read_at_visit)
+    with pytest.raises(asyncio.CancelledError):
+        run_attached(fatigue_budget=200)
+    assert "travel:0" in operations
+    assert "trade:1" not in operations and "travel:1" not in operations
 
 
 def test_joint_plan_uses_live_settings_and_can_choose_a_passenger_only_leg(attached, monkeypatch):

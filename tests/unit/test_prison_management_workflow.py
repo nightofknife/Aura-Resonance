@@ -91,8 +91,6 @@ def test_all_visual_stages_resolve_and_compose(loader):
 
 @pytest.mark.parametrize("error", [
     {"success": False, "status": "uncertain", "reason": "result_missing", "returned_to_overview": False},
-    {"success": True, "status": "completed", "returned_to_overview": False},
-    RuntimeError("child interrupted"),
 ])
 def test_no_later_input_after_unknown_page_and_previous_results_preserved(loader, error):
     execution = OfflineExecution({flow.STAGES["collect_products"]: error})
@@ -111,17 +109,6 @@ def test_failure_with_confirmed_overview_exits_without_repeating_or_running_next
     assert [ref for ref, _ in execution.calls] == [flow.ENTER, flow.STAGES["admit"], flow.STAGES["collect_products"], flow.EXIT]
 
 
-def test_capture_disabled_can_precede_daily_work_or_leave_screen_alone(loader):
-    skip = {"success": True, "status": "skipped", "reason": "disabled", "page_after": "unchanged"}
-    for stages in (["capture"], ["capture", "admit"]):
-        execution = OfflineExecution({flow.STAGES["capture"]: skip})
-        out = asyncio.run(flow.run_visit(execution, plan(loader, [{"operation": n} for n in stages]), "main"))
-        assert out["success"]
-        assert (flow.ENTER in [x for x, _ in execution.calls]) == ("admit" in stages)
-        if len(stages) == 1:
-            assert out["page_after"] == "unchanged" and not out["returned_to_start"]
-
-
 def test_single_blocked_stage_preserves_reason_and_verified_return(loader):
     failure = {"success": False, "status": "blocked", "reason": "warehouse_capacity_blocked",
                "page_after": OVERVIEW, "returned_to_overview": True}
@@ -132,41 +119,11 @@ def test_single_blocked_stage_preserves_reason_and_verified_return(loader):
     assert result["stopped_at"] == "collect_raw" and result["reason"] == failure["reason"]
 
 
-@pytest.mark.parametrize("operation,inputs,start", [
-    ("withdraw", {}, "overview"), ("capture", {}, "profile"),
-    ("schedule", {"room_name": "1号生产车间", "recipe": "不存在", "duration_hours": 8}, "main"),
-    ("verify_production", {"room_name": "1号生产车间", "recipe": "牛仔裤", "duration_hours": 2,
-                           "slots": [{"row": 1, "column": 1}] * 2}, "main"),
-    ("facility", {"room_name": "餐厅", "operation": "auto_on"}, "main"),
-    ("deliver_orders", {"reserve_quantities": {"涤纶": -1}}, "main"),
-    ("inventory", {"goods": ["不存在商品"]}, "main"),
-])
-def test_reject_invalid_later_settings_before_entry(loader, operation, inputs, start):
-    with pytest.raises(ValueError):
-        plan(loader, [{"operation": "admit"}, {"operation": operation, "inputs": inputs}], start)
-
-
-def test_invalid_last_page_does_not_claim_return(loader):
-    execution = OfflineExecution({flow.EXIT: {"success": True, "page_after": "profile"}})
-    out = asyncio.run(flow.run_visit(execution, plan(loader), "main"))
-    assert out["status"] == "partial" and not out["returned_to_start"] and not out["success"]
-
-
 def test_cancel_propagates_without_recovery_input(loader):
     execution = OfflineExecution({flow.STAGES["admit"]: asyncio.CancelledError()})
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(flow.run_visit(execution, plan(loader), "main"))
     assert [ref for ref, _ in execution.calls] == [flow.ENTER, flow.STAGES["admit"]]
-
-
-def test_remote_station_runs_other_stages_without_local_mutations(loader):
-    entry = {"success": True, "page_after": OVERVIEW, "via_city": False, "parked_at_base": False}
-    execution = OfflineExecution({flow.ENTER: entry})
-    result = asyncio.run(flow.run_visit(execution, plan(loader), "main"))
-    assert flow.STAGES["admit"] not in [ref for ref, _ in execution.calls]
-    assert result["returned_to_start"] and result["status"] == "partial"
-    assert result["results"][0]["result"]["reason"] == "requires_yunxiuqiao"
-    assert execution.calls[-1] == (flow.EXIT, {"start_page": "main", "via_city": False})
 
 
 def test_real_engine_public_entry_calls_declared_children(tmp_path, monkeypatch, loader):

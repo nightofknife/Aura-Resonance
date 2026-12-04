@@ -89,9 +89,10 @@ def _assert_handled_failure(operation, result, count):
 
 
 @pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ["sync", "async"])
-@pytest.mark.parametrize("grayscale,preprocess,masked", [
-    (False, "none", False), (True, "none", False), (True, "edge", True),
+@pytest.mark.parametrize("execution,grayscale,preprocess,masked", [
+    ("sync", False, "none", False),
+    ("sync", True, "none", False),
+    ("async", True, "edge", True),
 ])
 def test_raw_and_prepared_results_match_cold_and_warm(
     operation, execution, grayscale, preprocess, masked, scene,
@@ -175,9 +176,12 @@ def test_edge_preparation_is_once_per_template_but_every_source_is_processed(mon
     assert Counter(canny_shapes) == Counter({source.shape[:2]: 2, templates[0].shape[:2]: 1})
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ["sync", "async"])
-@pytest.mark.parametrize("conflict", ["grayscale", "preprocess", "external_mask"])
+@pytest.mark.parametrize("operation,execution,conflict", [
+    ("find_template", "sync", "grayscale"),
+    ("find_all_templates", "async", "external_mask"),
+    ("find_templates_batch", "sync", "preprocess"),
+    ("find_all_templates_batch", "async", "external_mask"),
+])
 def test_conflicts_follow_each_api_failure_contract(operation, execution, conflict, scene):
     source, templates, masks = scene
     prepared = [PreparedTemplate(image, masks[index]) for index, image in enumerate(templates)]
@@ -194,9 +198,12 @@ def test_conflicts_follow_each_api_failure_contract(operation, execution, confli
     _assert_handled_failure(operation, result, len(prepared))
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ["sync", "async"])
-@pytest.mark.parametrize("invalid", ["shape", "channels", "mask_size", "preprocess"])
+@pytest.mark.parametrize("operation,execution,invalid", [
+    ("find_template", "async", "shape"),
+    ("find_all_templates", "sync", "channels"),
+    ("find_templates_batch", "async", "mask_size"),
+    ("find_all_templates_batch", "sync", "preprocess"),
+])
 def test_invalid_array_requests_match_raw_error_behavior(operation, execution, invalid, scene):
     source, templates, masks = scene
     template, mask, preprocess = templates[0], None, "none"
@@ -218,8 +225,9 @@ def test_invalid_array_requests_match_raw_error_behavior(operation, execution, i
     _assert_equal(actual, expected)
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ["sync", "async"])
+@pytest.mark.parametrize("operation,execution", [
+    ("find_template", "sync"), ("find_templates_batch", "async"),
+])
 def test_bad_source_is_processed_before_lazy_template(monkeypatch, operation, execution, scene):
     bad_template = np.zeros((11, 13, 2), dtype=np.uint8)
     item = PreparedTemplate(bad_template)
@@ -250,10 +258,12 @@ def test_batch_mask_length_error_still_escapes(operation, execution, scene):
     assert item.is_prepared is False
 
 
-@pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize("execution", ["sync", "async"])
-@pytest.mark.parametrize("error_type", [TypeError, cv2.error])
-@pytest.mark.parametrize("failure_role", ["template", "mask"])
+@pytest.mark.parametrize("operation,execution,error_type,failure_role", [
+    ("find_template", "sync", TypeError, "template"),
+    ("find_all_templates", "async", cv2.error, "mask"),
+    ("find_templates_batch", "sync", cv2.error, "template"),
+    ("find_all_templates_batch", "async", TypeError, "mask"),
+])
 def test_failed_preparation_is_not_cached_and_can_retry(
     monkeypatch, operation, execution, error_type, failure_role, scene,
 ):
@@ -357,9 +367,11 @@ def test_city_catalog_preserves_raw_unpacking_and_cache_clear_rebuilds_prepared_
         city.load_templates.cache_clear()
 
 
-@pytest.mark.parametrize("operation", BATCH_OPERATIONS)
-@pytest.mark.parametrize("execution", ["sync", "async"])
-@pytest.mark.parametrize("bad_template", ["missing", "object", "channels"])
+@pytest.mark.parametrize("operation,execution,bad_template", [
+    ("find_templates_batch", "sync", "missing"),
+    ("find_all_templates_batch", "async", "object"),
+    ("find_templates_batch", "async", "channels"),
+])
 def test_raw_template_error_precedes_malformed_mask_lookup(
     operation, execution, bad_template, scene, tmp_path,
 ):

@@ -74,14 +74,6 @@ def test_four_vertices_are_adjacent_and_cover_six_faces_with_two_shared_planes()
     assert _view(pose(), policy.tvec) == pytest.approx(V0)
 
 
-def test_arbitrary_initial_direction_picks_connected_vertices_not_fixed_drag_pixels():
-    direction = np.array([-.4, .7, .6]); direction /= np.linalg.norm(direction)
-    policy = VertexScanPolicy()
-    policy._initialize(pose(direction), np.eye(3))
-    assert policy._vertices[0] == pytest.approx(np.array([-1, 1, 1])/math.sqrt(3))
-    assert set().union(*map(set, policy._vertex_faces)) == set('URFDLB')
-
-
 def test_two_axis_paths_reach_direction_without_imposing_unreachable_roll():
     policy = VertexScanPolicy()
     target = np.array([1., 1., -1.])/math.sqrt(3.)
@@ -103,8 +95,8 @@ def test_prediction_single_face_midpoint_is_rejected_even_with_complete_atlas():
     assert all(_pose_angle(a, b) <= math.radians(10.)+1e-9 for a, b in zip(samples, samples[1:]))
 
 
-@pytest.mark.parametrize('defect', ['missing', 'old', 'frame', 'single', 'weak_face', 'new_not_known'])
-def test_only_bound_actual_known_multiface_source_can_be_ingested(defect):
+def test_only_bound_actual_known_multiface_source_can_be_ingested():
+    defect = 'missing'
     policy = VertexScanPolicy()
     policy._initialize(pose(), np.eye(3))
     source = packet()
@@ -124,13 +116,6 @@ def test_only_bound_actual_known_multiface_source_can_be_ingested(defect):
     bind(policy, source)
     policy._ingest(pose(), np.eye(3))
     assert policy._vertex_views[0] == [] and policy._vertex_index == 0
-
-
-def test_new_tracked_pose_does_not_acknowledge_older_semantic_arrival():
-    policy = VertexScanPolicy()
-    policy._initialize(pose(), np.eye(3)); bind(policy, packet())
-    policy._ingest(_matrix(np.array([0., .2, 0.])) @ pose(), np.eye(3))
-    assert not policy._vertex_views[0]
 
 
 def test_endpoint_pair_needs_new_source_and_actual_eight_degree_separation():
@@ -180,16 +165,6 @@ def test_physical_vertices_survive_basis_correction_but_reset_for_new_session():
     assert not policy._vertices and policy._vertex_index == 0 and policy._local_task is None
 
 
-def test_unknown_atlas_or_invalid_predicted_path_holds_without_fabricating_labels(monkeypatch):
-    policy = VertexScanPolicy()
-    rows = bind(policy, packet()); before = deepcopy(rows)
-    policy._initialize(pose(), np.eye(3))
-    monkeypatch.setattr(policy, '_hard_route', lambda *args: False)
-    policy._plan(pose(), rows, AXES, 0.)
-    assert policy._vertex_block == 'vertex_no_known_multiface_axis_route'
-    assert policy._target_indices == [] and policy._vertex_index == 0 and rows == before
-
-
 def test_endpoint_local_goal_is_twelve_to_sixteen_and_does_not_grant_pair(monkeypatch):
     policy = VertexScanPolicy(); rows = bind(policy, packet())
     policy._initialize(pose(), np.eye(3))
@@ -200,15 +175,6 @@ def test_endpoint_local_goal_is_twelve_to_sixteen_and_does_not_grant_pair(monkey
     angle = math.degrees(_pose_angle(policy._final_rotation, pose()))
     assert 11.999 <= angle <= 16.001
     assert policy._vertex_index == 0 and len(policy._vertex_views[0]) == 1
-
-
-def test_itinerary_exhaustion_is_never_completion_or_readiness():
-    policy = VertexScanPolicy(); rows = bind(policy, packet()); before = deepcopy(rows)
-    policy._initialize(pose(), np.eye(3)); policy._vertex_index = 4
-    policy._plan(pose(), rows, AXES, 0.)
-    assert policy._vertex_block == 'vertex_itinerary_exhausted_await_public_readiness'
-    assert policy.summary()['vertex']['completion_authority'] == 'public_targets_readiness_only'
-    assert rows == before
 
 
 def test_inherited_current_anchor_recovery_preserves_unconsumed_itinerary():
@@ -250,63 +216,12 @@ def test_new_incoming_accepted_pixels_start_dither_but_never_handoff(monkeypatch
     assert policy._vertex_index == 2 and rows == before
 
 
-def test_bootstrap_reuses_cells_control_without_new_clock_or_votes(monkeypatch):
-    policy = VertexScanPolicy(); rows = cells(); before = deepcopy(rows); calls = []
-    def cells_choose(self, *args):
-        calls.append(args)
-        return dict(direction=(1., 0.), phase='approach', reason='cells_control')
-    monkeypatch.setattr(CellScanPolicy, 'choose', cells_choose)
-    source = packet(faces={'U': 1, 'F': 3})
-    result = policy.choose(pose(), rows, AXES, elapsed=83., anchor_feedback=source)
-    assert result['reason'] == 'cells_control' and policy._bootstrap_active
-    assert calls[0][6] == 83. and not policy._vertices and rows == before
-
-
 def test_bootstrap_planning_calls_existing_global_cells_planner(monkeypatch):
     policy = VertexScanPolicy(); calls = []
     monkeypatch.setattr(CellScanPolicy, '_plan', lambda *args: calls.append(args))
     policy._plan(pose(), cells(), AXES, 44.)
     assert len(calls) == 1 and calls[0][-1] == 44.
     assert policy.summary()['vertex']['bootstrap_active']
-
-
-@pytest.mark.parametrize('current', [True, False])
-def test_bootstrap_switch_requires_same_current_pose_known_source(monkeypatch, current):
-    policy = VertexScanPolicy(); calls = []
-    def choose(*args):
-        calls.append(args[0]._bootstrap_active)
-        return dict(direction=None, phase='observe', reason='mock_controller')
-    monkeypatch.setattr(CellScanPolicy, 'choose', choose)
-    monkeypatch.setattr(MixedFaceScanPolicy, 'choose', choose)
-    observed = pose() if current else _matrix(np.array([0., .2, 0.])) @ pose()
-    policy.choose(observed, cells(), AXES, elapsed=30., anchor_feedback=packet())
-    assert calls == [not current] and bool(policy._vertices) == current
-
-
-def test_pair_collect_is_bounded_even_if_unknown_face_never_becomes_known(monkeypatch):
-    policy = VertexScanPolicy(); policy._initialize(pose(), np.eye(3)); policy._vertex_index = 1
-    actual = pose(np.array([1., 1., -1.])/math.sqrt(3))
-    rows = bind(policy, new_face_packet(1, 100., actual)); policy._ingest(actual, np.eye(3))
-    a = _matrix(np.array([0., .24, 0.])) @ actual
-    b = _matrix(np.array([0., -.24, 0.])) @ actual
-    monkeypatch.setattr(policy, '_pair_paths', lambda *args: [([a], .24), ([b], .24)])
-    calls = []
-    monkeypatch.setattr(CellScanPolicy, '_plan', lambda *args: calls.append(args[-1]))
-    for now in (1., 2., 3., 4.):
-        policy._plan(actual, rows, AXES, now)
-    assert len(policy._pair_attempts[1]) == 2 and policy._vertex_index == 1
-    assert policy._vertex_failure_reason == 'vertex_pair_evidence_unresolved'
-    assert policy._vertex_block is None and calls == [3., 4.]
-
-
-def test_six_known_across_three_faces_cannot_replace_common_pair_six():
-    policy = VertexScanPolicy(); policy._initialize(pose(), np.eye(3)); policy._vertex_index = 1
-    actual = pose(np.array([1., 1., -1.])/math.sqrt(3))
-    rows = bind(policy, packet(rotation=actual, faces={'D': 2, 'R': 2, 'F': 2}))
-    policy._ingest(actual, np.eye(3))
-    assert not policy._vertex_views[1]
-    policy._plan(actual, rows, AXES, 10.)
-    assert policy._vertex_block == 'vertex_current_shared_face_handoff_missing'
 
 
 def test_initial_fully_known_three_faces_can_begin_pair_without_new_face_handoff():

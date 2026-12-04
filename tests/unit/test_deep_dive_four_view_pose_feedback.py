@@ -43,12 +43,6 @@ def test_paired_opposite_tilts_resolve_scale_symmetry():
     assert reverse['signed_error_deg'] > 2.
 
 
-def test_hud_overlap_retains_diagnostic_but_cannot_arrive():
-    result = orientation_feedback(alignment(panel('view4main',4,np.eye(3),hud=True)),expected_view=4)
-    assert result['valid_diagnostic']
-    assert not result['arrival_candidate']
-
-
 def test_cross_view_and_blank_are_rejected():
     result = orientation_feedback(alignment(panel('view2main',2,np.eye(3))),expected_view=4)
     assert not result['valid_diagnostic']

@@ -227,12 +227,13 @@ class TrainFormationVision:
             return result
         rgb = rgb[:, :, :3]
         buttons = result["buttons"]
+        maintenance = _point(rgb, "station_maintenance", (920, 640, 80, 68))
+        if maintenance:
+            result["page"] = "station"
+            buttons["maintenance"] = maintenance
+            return result
         back = _point(rgb, "back", (12, 9, 140, 59))
         if not back:
-            maintenance = _point(rgb, "station_maintenance", (920, 640, 80, 68))
-            if maintenance and _point(rgb, "station_passenger", (988, 640, 78, 68)):
-                result["page"] = "station"
-                buttons["maintenance"] = maintenance
             return result
         tabs = (570, 10, 156, 54)
         if _point(rgb, "maintenance_selected", (272, 10, 160, 54)):

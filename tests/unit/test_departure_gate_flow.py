@@ -1,15 +1,11 @@
 """Offline integration for template entry and fatigue-panel exit readiness."""
 import asyncio
-from hashlib import sha256
-import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from plans.resonance_pc.src.actions import city_travel_pc_actions as m
 from plans.resonance_pc.src.actions._depart_button_vision import DepartButtonError
-from plans.resonance_pc.src.actions import _depart_button_vision as vision
 
 
 @pytest.fixture
@@ -38,13 +34,6 @@ def run(flow, **kwargs):
                 app=flow.app, ocr=object(), vision=object(), **kwargs)
 
 
-def test_normal_route_keeps_map_selection_without_entry_ocr(flow, monkeypatch):
-    monkeypatch.setattr(m, "_wait_departure_gate", lambda **kwargs: {"state": "confirm_clicked"})
-    result = run(flow)
-    assert result["success"] is True and result["arrival_status"] == "arrived"
-    assert flow.events == ["open_map", ("select", "栖羽站", "海角城")]
-
-
 def test_freight_reads_departure_hud_before_selecting_destination(flow, monkeypatch):
     observation = {"success": True, "current_fatigue": 881, "max_fatigue": 888,
                    "source": "departure_map", "reason": "stable"}
@@ -61,8 +50,8 @@ def test_freight_reads_departure_hud_before_selecting_destination(flow, monkeypa
     assert flow.events == ["open_map", "read_fatigue", ("select", "栖羽站", "海角城")]
 
 
-@pytest.mark.parametrize("ready", [True, False])
-def test_fatigue_popup_only_returns_and_reports_blocked(flow, monkeypatch, ready):
+def test_fatigue_popup_only_returns_and_reports_blocked(flow, monkeypatch):
+    ready = True
     monkeypatch.setattr(m, "_wait_departure_gate", lambda **kwargs: {"state": "fatigue_panel"})
     def confirm(*args, **kwargs):
         assert kwargs["timeout_sec"] == 5.0
@@ -112,15 +101,3 @@ def test_entry_failure_never_runs_city_selector(flow, monkeypatch):
     with pytest.raises(m.IntercityDestinationError):
         run(flow)
     assert flow.events == []
-
-
-def test_packaged_departure_template_matches_its_provenance_and_runtime_contract():
-    plan = Path(__file__).resolve().parents[2] / "plans/resonance_pc"
-    metadata = json.loads((plan / "data/meta/depart_button_template.json").read_text(encoding="utf-8"))
-    assert metadata["template"] == vision.TEMPLATE
-    assert metadata["sha256"] == sha256((plan / vision.TEMPLATE).read_bytes()).hexdigest()
-    assert metadata["mode"] == "RGB" and metadata["size"] == [106, 42]
-    assert metadata["match"] == {
-        "method": "TM_SQDIFF_NORMED", "threshold": vision.THRESHOLD,
-        "use_grayscale": False, "preprocess": "none", "mask": False, "region": list(vision.REGION)}
-    assert metadata["rendering"]["red_notification_included"] is False

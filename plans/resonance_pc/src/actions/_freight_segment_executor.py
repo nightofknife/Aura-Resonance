@@ -97,10 +97,11 @@ def _fields(index, count, city):
             "from_city": city, "to_city": city, "current_city": city}
 
 
-async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal, replan, **options):
+async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal, replan,
+                               passenger_session=None, prepare_passenger=None, **options):
     """The compiled plan is a preview except for the complete first segment."""
     trade = _VisitTrade(options, journal)
-    session = options.get("passenger_session")
+    session = passenger_session
     trailer = options.get("trailer_plan")
     page = start_page_state
     opening_visits = []
@@ -110,6 +111,13 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
     terminal = {}
     rejected = set()
     route_status = None
+
+    async def read_passenger_on_arrival(leg, index, page, city_trade):
+        nonlocal session
+        if ledger.has_fatigue_after_arrival(leg, city_trade):
+            page, session = await prepare_passenger(leg, index, page)
+        return page
+
     try:
         start_city = plan["route"][0]["from_city"]
         start_fields = _fields(0, len(plan["route"]), start_city)
@@ -176,7 +184,8 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                                        segment_number=trade.segment, seat_capacity=segment["seat_capacity"], journal=journal)
             if trailer is not None:
                 trailer.replan(plan["route"], visit_offset=trade.offset)
-            before_batches = len(session.batches) if session else 0
+            segment_session = session
+            before_batches = len(segment_session.batches) if segment_session else 0
             stage = {"number": trade.segment, "visit_offset": trade.offset, "kind": segment["kind"],
                      "formation_id": target, "planned_leg_count": len(legs)}
             history.append(stage)
@@ -185,11 +194,14 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                 route=legs, start_page_state=page, visit_offset=trade.offset, preview_leg_count=count,
                 visit_trade=trade, journal=journal, segment_number=trade.segment,
                 wants_passengers=segment["kind"] == "passenger", opening_visits=opening_visits,
+                **({"passenger_session": segment_session} if segment_session is not None else {}),
+                **({"on_arrival": read_passenger_on_arrival}
+                   if prepare_passenger is not None and segment_session is None else {}),
                 **{**options, "auto_rubbish_recycling": options["auto_rubbish_recycling"] and not ledger.recycled})
             opening_visits = []
             page = execution["page_state"]
-            revenue = sum((batch["trip"]["expected_revenue"] for batch in session.batches[before_batches:]
-                           if batch["status"] == "settled"), 0) if session else 0
+            revenue = sum((batch["trip"]["expected_revenue"] for batch in segment_session.batches[before_batches:]
+                           if batch["status"] == "settled"), 0) if segment_session else 0
             route_status = execution["status"]
             if route_status != "completed":
                 ledger.record(legs, execution, None, revenue, plan=plan)
@@ -222,7 +234,7 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                     "no_plan", "fixed_route_infeasible", "segment_goal_reached"}:
                 terminal.update(status="stopped", reason=plan.get("reason") or plan.get("status"),
                                 remaining_plan=plan)
-        if route_status != "cancelled" and page in {"shop_page", "city_panel"}:
+        if route_status != "cancelled" and page in {"shop_page", "city_panel", "city_main"}:
             flow._check_trade_cancelled()
             fields = _fields(ledger.visit_offset, ledger.visit_offset, final_sale["current_city"]) if (
                 final_sale and final_sale.get("current_city")) else None

@@ -18,7 +18,10 @@ import numpy as np
 
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
+from packages.aura_core.engine.execution_facade import _await_scoped
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
+from packages.aura_core.scheduler.operation_scope import OperationScope, current_operation_scope
+from packages.aura_core.scheduler.run_control import business_monotonic, business_sleep, current_run_control
 from packages.aura_core.scheduler.utils import resolve_base_path
 from packages.aura_core.utils.exceptions import StopTaskException
 from ....aura_base.src.platform.contracts import TargetRuntimeError
@@ -98,12 +101,16 @@ def _poll_frames(stream, *args, **kwargs):
 async def _capture_serial(app, timeout=None):
     # wait_for may cancel capture_async while its synchronous worker continues.
     # Shield and drain it before any subsequent input, rebind, or task exit.
-    started = time.monotonic()
+    started = business_monotonic(time.monotonic)
     operation = _await_serial(app.capture_async())
-    capture, cancelled = await (asyncio.wait_for(operation, timeout) if timeout else operation)
+    if timeout and current_run_control() is not None:
+        budget = OperationScope(timeout, parent=current_operation_scope())
+        capture, cancelled = await _await_scoped(operation, budget)
+    else:
+        capture, cancelled = await (asyncio.wait_for(operation, timeout) if timeout else operation)
     if cancelled:
         _cancel_check()
-        if timeout is not None and time.monotonic() - started >= timeout:
+        if timeout is not None and business_monotonic(time.monotonic) - started >= timeout:
             raise RuntimeError('scan_capture_timeout_after_drain')
         raise asyncio.CancelledError()
     control = _SCAN_CONTROL.get()
@@ -156,10 +163,11 @@ async def _capture_after_input(app, fallback_wait=.04):
         await asyncio.sleep(fallback_wait)
         return await _capture_serial(app), {'method': 'delay_fallback', 'wait_sec': fallback_wait}
     started = time.monotonic()
+    budget_started = business_monotonic(time.monotonic)
     session = baseline['session_id'] if baseline else None
     generation = baseline['generation'] if baseline else None
     last = generation if generation is not None else -1
-    while time.monotonic() - started < .5:
+    while business_monotonic(time.monotonic) - budget_started < .5:
         _cancel_check()
         packet = stream.capture_stream_frame(after_generation=last, expected_session_id=session)
         if packet is not None:
@@ -173,7 +181,7 @@ async def _capture_after_input(app, fallback_wait=.04):
                 if control is not None:
                     control['latest_frame_metadata'] = stream_metadata(packet)
                 return packet['capture'], {'method': 'frame_generation', 'before': generation, 'after': last}
-        await asyncio.sleep(.005)
+        await business_sleep(.005)
     raise RuntimeError('fresh_frame_generation_timeout')
 
 

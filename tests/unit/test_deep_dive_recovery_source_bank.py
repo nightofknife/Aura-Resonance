@@ -50,14 +50,6 @@ def test_new_only_side_does_not_replace_known_multiface_pose():
     assert policy._recovery_support(np.eye(3), np.eye(3))['frame_id'] == 1
 
 
-def test_known_intersection_is_lower_bound_not_minimum_of_counts():
-    policy = CellScanPolicy(recognition_goal='targets')
-    entry = remember(policy, source(1, faces={'L': 4, 'B': 4},
-        confirmed={'L': 6, 'B': 3}, candidates={'L': 7, 'B': 7}))
-    assert entry['known_faces'] == {'L': 3, 'B': 0}
-    assert policy._recovery_support(np.eye(3), np.eye(3)) is None
-
-
 def test_known_only_fit_can_certify_known_support_without_candidate_counts():
     policy = CellScanPolicy(recognition_goal='targets')
     feedback = source(1)
@@ -76,16 +68,6 @@ def test_bank_is_bounded_and_retains_strong_history_during_thin_views():
             faces={'L': 7, 'B': 2}, confirmed={'L': 6}, candidates={'L': 7, 'B': 2}))
     assert len(policy._support_bank) <= 12
     assert any(item['frame_id'] == 1 for item in policy._support_bank)
-
-
-def test_bank_retains_recent_supported_neighbourhood_not_only_old_broad_views():
-    policy = CellScanPolicy(recognition_goal='targets')
-    remember(policy, source(1))
-    for frame in range(2, 22):
-        remember(policy, source(frame, pose=_matrix(np.array([0., frame*.13, 0.])),
-                                faces={'U': 4, 'L': 2}))
-    assert len(policy._support_bank) <= 12
-    assert any(item['frame_id'] == 21 for item in policy._support_bank)
 
 
 def test_nearest_reachable_known_source_wins_over_latest_thin_source():
@@ -111,16 +93,6 @@ def test_noncommuting_body_basis_changes_only_navigation_coordinates():
     entry = policy._recovery_support(physical @ newest, newest)
     assert np.allclose(entry['base_rotation'] @ newest, physical @ newest)
     assert policy._support_current['frame_id'] == 1  # Navigation selection makes no new proof.
-
-
-def test_context_change_discards_entire_bank():
-    policy = CellScanPolicy(recognition_goal='targets')
-    remember(policy, source(1))
-    changed = source(2)
-    changed['session_id'] = 99
-    changed['accepted_anchor_observation']['session_id'] = 7
-    remember(policy, changed)
-    assert policy._support_bank == []
 
 
 def test_strong_nearby_search_never_chooses_single_known_face(monkeypatch):

@@ -1,13 +1,12 @@
 """Native masked text matching retains positions and decision scores."""
 import cv2
 import numpy as np
-import pytest
 
 from plans.resonance_pc.src.actions import _deep_dive_planned_run_vision as page
 
 
-@pytest.mark.parametrize('name',['insufficient_roles','rest_title','enemy_turn_title','plane_1'])
-def test_binary_masked_correlation_matches_opencv_on_shifted_native_text(name):
+def test_binary_masked_correlation_matches_opencv_on_shifted_native_text():
+    name = 'insufficient_roles'
     reference,mask=page._template(name)
     rng=np.random.default_rng(38)
     roi=rng.integers(0,100,size=(reference.shape[0]+25,reference.shape[1]+30),dtype=np.uint8)

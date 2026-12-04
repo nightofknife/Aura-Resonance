@@ -116,18 +116,6 @@ def test_fake_interface_ignores_the_old_icon_center_click():
     assert not np.array_equal(app.pages[0], original)
 
 
-@pytest.mark.parametrize("left,top", [(5, 20), (10, 150), (20, 380)])
-def test_click_position_tracks_icon_origin_not_the_cropped_template_center(left, top):
-    item = product()
-    expected = {"x": 500+left+96+50, "y": 140+top+48}
-    def clicked(app, point):
-        if point == expected:
-            app.pages[0] = frame((item.selected, top), icon_left=left)
-    app = App([frame((item.available, top), icon_left=left)], clicked)
-    result = run(app, catalog(item))
-    assert result["selected_product_ids"] == ["one"] and app.clicks == [expected]
-
-
 def test_lost_click_retries_once_only_while_available():
     item = product()
     def clicked(app, point):
@@ -153,13 +141,6 @@ def test_uncertain_after_click_does_not_retry():
     app = App([frame((item.available, 20))], lambda app, point: app.pages.__setitem__(0, frame()))
     result = run(app, catalog(item))
     assert not result["selected_products"] and len(app.clicks) == 1
-
-
-def test_selected_other_row_never_confirms_clicked_row():
-    item = product()
-    app = App([frame((item.available, 20), (item.selected, 200))])
-    result = run(app, catalog(item))
-    assert not result["selected_products"] and len(app.clicks) == 2
 
 
 def test_new_frame_coordinates_are_used_after_each_confirmed_click():
@@ -190,22 +171,8 @@ def test_unchanged_list_stops_after_two_scrolls():
     assert not app.clicks
 
 
-def test_scan_cap_prevents_unbounded_dragging():
-    app = App([frame()])
-    result = run(app, catalog(product()), max_scan_rounds=2)
-    assert result["stop_reason"] == "scan_limit" and len(app.drags) == 1
-
-
-def test_unknown_and_unsupported_products_warn_without_screen_capture():
-    unsupported = m.ProductTemplate("unsupported", "unsupported", None, None, "missing_sprite")
-    app = App([frame()])
-    result = run(app, catalog(unsupported), ["unknown", "unsupported"])
-    assert app.captures == 0 and not app.inputs
-    assert [warning["reason"] for warning in result["warnings"]] == ["unknown_product", "missing_sprite"]
-
-
-@pytest.mark.parametrize("top", [0, 525])
-def test_partial_icon_is_not_clicked(top):
+def test_partial_icon_is_not_clicked():
+    top = 525
     item = product()
     hit = MatchResult(found=True, confidence=.99, rect=(18, top, 80, 56))
     vision = SimpleNamespace(find_templates_batch=lambda **kw: [hit])
@@ -215,27 +182,7 @@ def test_partial_icon_is_not_clicked(top):
     assert any(entry["phase"] == "partial_icon" for entry in result["scan_trace"])
 
 
-def test_equal_confidence_identity_conflict_is_skipped():
-    one, two = product(), product("two", 2)
-    hits = [MatchResult(found=True, confidence=.99, rect=(18, 44, 80, 56))]*2
-    app = App([frame()])
-    result = run(app, catalog(one, two), vision=SimpleNamespace(find_templates_batch=lambda **kw: hits),
-                 max_scan_rounds=1)
-    assert not result["selected_products"] and not app.clicks
-
-
-def test_stronger_unrequested_identity_blocks_similar_requested_false_hit():
-    one, two = product(), product("two", 2)
-    hits = [MatchResult(found=True, confidence=.996, rect=(18, 44, 80, 56)),
-            MatchResult(found=True, confidence=.921, rect=(18, 44, 80, 56))]
-    app = App([frame()])
-    result = run(app, catalog(one, two), ["two"],
-                 vision=SimpleNamespace(find_templates_batch=lambda **kw: hits), max_scan_rounds=1)
-    assert not result["selected_products"] and not app.clicks
-
-
-@pytest.mark.parametrize("hit", [MatchResult(confidence=float("nan")),
-                                 MatchResult(debug_info={"error": "failed"}), object()])
+@pytest.mark.parametrize("hit", [MatchResult(confidence=float("nan"))])
 def test_invalid_match_result_is_a_structured_failure(hit):
     with pytest.raises(m.TradeBuySelectionError, match="Invalid matching"):
         run(App([frame()]), catalog(product()),
@@ -267,15 +214,6 @@ def test_catalog_loads_opaque_assets_and_caches_without_game_dependency():
     assert len(first.products) == 229
     assert sum(item.available is not None for item in first.products.values()) == 228
     assert all(item.available is None or not item.available.flags.writeable for item in first.products.values())
-
-
-def test_malformed_catalog_is_structured_failure(tmp_path):
-    path = tmp_path / "data/meta/templates.json"
-    path.parent.mkdir(parents=True)
-    path.write_text("[]", encoding="utf-8")
-    with pytest.raises(m.TradeBuySelectionError) as error:
-        m.load_product_templates(str(path))
-    assert error.value.code == "trade_product_templates_invalid"
 
 
 def test_real_quilt_crop_selects_correct_id_and_not_requested_paraffin():

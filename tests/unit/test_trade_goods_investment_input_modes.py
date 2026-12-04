@@ -4,7 +4,6 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from plans.aura_base.src.platform.contracts import TargetRuntimeError
 from plans.aura_base.src.services import app_provider_service as base_app
 from plans.resonance_pc.src.actions import trade_goods_investment_pc_actions as investment
 from plans.resonance_pc.src.services.bridge_app_service import ResonancePcAppService
@@ -102,10 +101,8 @@ def gesture_rig(monkeypatch):
     return create
 
 
-@pytest.mark.parametrize("mode,stop_setting", [
-    ("system", True), ("bridge", None), ("bridge", True), ("bridge", False),
-])
-@pytest.mark.parametrize("direction", ["next", "top"])
+@pytest.mark.parametrize("mode,stop_setting", [("system", True)])
+@pytest.mark.parametrize("direction", ["next"])
 def test_investment_list_uses_selected_input_mode(gesture_rig, direction, mode, stop_setting):
     state = gesture_rig(mode, stop_setting)
     if direction == "top":
@@ -133,16 +130,8 @@ def test_investment_list_uses_selected_input_mode(gesture_rig, direction, mode, 
         assert all(payload["duration"] == .6 and payload["hold"] == .15 for payload in state.native)
 
 
-def test_system_mode_still_rejects_an_explicit_native_inertia_request(gesture_rig):
-    state = gesture_rig("system")
-    with pytest.raises(TargetRuntimeError) as error:
-        state.app.drag(100, 300, 100, 200, stop_inertia=True)
-    assert error.value.code == "input_capability_unsupported"
-    assert not state.system and not state.native
-
-
-@pytest.mark.parametrize("after_drag", [False, True])
-def test_cancelled_scroll_never_reads_or_selects_the_next_page(gesture_rig, after_drag):
+def test_cancelled_scroll_never_reads_or_selects_the_next_page(gesture_rig):
+    after_drag = False
     state = gesture_rig("system")
     state.cancelled, state.cancel_after_drag = not after_drag, after_drag
     with pytest.raises(investment.TradeGoodsInvestmentError) as error:

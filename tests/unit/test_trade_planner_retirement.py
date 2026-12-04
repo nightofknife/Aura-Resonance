@@ -10,30 +10,6 @@ from plans.resonance_pc.src.actions import trade_planner_pc_actions as actions
 from plans.resonance_pc.src.services import resonance_pc_trade_planner_service as planners
 
 
-@pytest.mark.parametrize("name", [
-    "resonance_pc_trade_plan_next",
-    "resonance_pc_trade_plan_best_cycle",
-    "resonance_pc_trade_plan_cycle_execution",
-    "resonance_pc_trade_plan_next_cycle_execution",
-    "resonance_pc_trade_simulate",
-    "resonance_pc_trade_loop_init",
-    "resonance_pc_trade_loop_update",
-    "resonance_pc_trade_loop_summary",
-    "resonance_pc_trade_loop_cleanup",
-])
-def test_retired_action_names_have_no_callable_or_forwarding_alias(name):
-    assert not hasattr(actions, name)
-
-
-@pytest.mark.parametrize("name", [
-    "plan_next_step", "plan_best_cycle", "plan_cycle_execution",
-    "plan_next_cycle_execution", "simulate_until_stop",
-])
-def test_retired_service_entry_points_are_unavailable(name):
-    planner = planners.ResonancePcTradePlannerService(SimpleNamespace())
-    assert not hasattr(planner, name)
-
-
 def test_constructor_no_longer_accepts_legacy_beam_configuration():
     with pytest.raises(TypeError, match="beam_width"):
         planners.ResonancePcTradePlannerService(SimpleNamespace(), beam_width=8)

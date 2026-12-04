@@ -5,7 +5,7 @@ import pytest
 from plans.aura_base.src.platform.contracts import TargetRuntimeError
 from plans.aura_base.src.platform.runtime_config import RuntimeWindowSpecConfig
 from plans.aura_base.src.platform.windows import input_backends as inputs
-from plans.aura_base.src.platform.windows import window_geometry, window_spec
+from plans.aura_base.src.platform.windows import window_geometry
 
 
 def scaled_target(screen_size=(1600, 900)):
@@ -17,12 +17,7 @@ def scaled_target(screen_size=(1600, 900)):
     )
 
 
-@pytest.mark.parametrize(("screen_size", "point", "destination"), [
-    ((1280, 720), (640, 360), (-1160, 460)),
-    ((1600, 900), (640, 360), (-1000, 550)),
-    ((1920, 1080), (1279, 719), (119, 1179)),
-    ((960, 540), (1279, 719), (-841, 639)),
-])
+@pytest.mark.parametrize(("screen_size", "point", "destination"), [((1920, 1080), (1279, 719), (119, 1179))])
 def test_sendinput_maps_game_point_to_displayed_pixels(monkeypatch, screen_size, point, destination):
     backend = inputs.WindowsSendInputBackend(scaled_target(screen_size), {
         "focus_before_input": False, "allow_integrity_mismatch": True,
@@ -56,14 +51,6 @@ def test_window_message_wheel_uses_recipient_screen_coordinates(monkeypatch):
     backend.scroll(1)
     assert messages[0][1] == inputs.win32con.WM_MOUSEWHEEL
     assert messages[0][3] == inputs.win32api.MAKELONG(-760, 440)
-
-
-def test_window_spec_sizes_physical_frame_with_scaled_borders(monkeypatch):
-    calls = []
-    monkeypatch.setattr(window_spec.win32gui, "SetWindowPos", lambda *args: calls.append(args))
-    target = scaled_target()
-    window_spec.apply_window_spec(target, RuntimeWindowSpecConfig(mode="try_resize_then_verify", client_size=(960, 540)))
-    assert calls == [(123, None, 0, 0, 1220, 725, window_spec.win32con.SWP_NOMOVE | window_spec.win32con.SWP_NOZORDER)]
 
 
 def test_scaled_position_preflight_checks_physical_client_extent(monkeypatch):

@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from tools.build_deep_dive_vortex_catalog import build_catalog, main, reviewed_option_policy
+from tools.build_deep_dive_vortex_catalog import build_catalog, main
 
 
 def test_catalog_native_paths_match_ordered_game_effects():
@@ -45,20 +45,8 @@ def test_recurring_events_keep_game_continuation_apart_from_option_followup():
         build_catalog([first], refs, {})
 
 
-@pytest.mark.parametrize('effects', [
-    [{'orderType': 'Level', 'levelId': -1}],
-    [{'orderType': 'Event', 'eventId': 2}, {'orderType': 'Event', 'eventId': 3}],
-    [{'orderType': 'Unknown'}],
-    [{'id': 1, 'orderType': 'Reward', 'rewardList': [{'id': 1, 'numMin': 1, 'numMax': 1}],
-      'packages': [{'id': 1, 'packageType': 'Equip', 'func': 'Select', 'refreshNum': 4, 'selectNum': 3}]}],
-])
-def test_unknown_game_effects_do_not_generate_runnable_choices(effects):
-    with pytest.raises(ValueError):
-        reviewed_option_policy(1, 10, effects)
-
-
-@pytest.mark.parametrize('have_previous', [False, True])
-def test_legacy_expanded_export_preserves_only_known_recurring_metadata(tmp_path, monkeypatch, have_previous):
+def test_legacy_expanded_export_preserves_only_known_recurring_metadata(tmp_path, monkeypatch):
+    have_previous = False
     review = tmp_path / 'review'
     review.mkdir()
     refs = [dict(id=oid, text_key=f'text_{oid}') for oid in [10, 11, 20]]

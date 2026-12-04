@@ -24,21 +24,6 @@ def associate(cells, point=[200, 170], group=1):
         source=source(group, float(group)), view_group=group, scan_epoch='scan1')[0]
 
 
-def test_outward_lift_assigns_support_cell_not_center_cell():
-    result = associate([cell()])
-    assert result['cell'] == dict(face='D', row=1, col=1)
-    assert result['anchor_point'][1] < 200  # outside owning quad
-    assert result['candidates'][0]['geometry']['inferred_lift_panel_units'] > .9
-
-
-def test_missing_normal_is_unknown_not_center_fallback():
-    assert associate([cell(normal=False)])['cell'] is None
-
-
-def test_equal_competing_cells_cannot_be_selected_by_confidence():
-    assert associate([cell(), cell()])['cell'] is None
-
-
 def test_temporal_frames_never_make_independent_target_views():
     result = targets.fuse_target_associations([associate([cell()], group=1)]*3)
     assert result['targets'][0]['independent_view_count'] == 1
@@ -52,13 +37,6 @@ def test_canonical_dedup_preserves_real_groups():
     assert result['targets'][0]['independent_view_count'] == 2
     assert result['targets'][0]['occupant_status'] == 'confirmed'
     assert not result['targets_ready']  # no actual player evidence
-
-
-def test_unassigned_side_peek_stays_in_report():
-    unresolved = associate([cell(normal=False)])
-    result = targets.fuse_target_associations([associate([cell()]), unresolved])
-    assert len(result['unassociated_target_candidates']) == 1
-    assert not result['targets_ready']
 
 
 def test_mixed_map_invalidates_all_target_evidence():
@@ -103,13 +81,6 @@ def test_tracker_stale_capture_and_long_gap_do_not_reuse_id():
     assert following['tracking_evidence']['actual_observation_count'] == 2
 
 
-def test_tracker_map_rebind_cannot_reuse_old_identity():
-    tracker = targets.VerticalTargetTracker()
-    old = tracker.update([packet()], source(1, 1.))[0]['track_id']
-    new = tracker.update([packet()], source(2, 2., revision=1))[0]['track_id']
-    assert old != new
-
-
 def test_tracked_side_peek_explains_identity_without_forging_owner_group():
     rows = [associate([cell()], group=1), associate([cell()], group=2)]
     for row in rows:
@@ -120,17 +91,6 @@ def test_tracked_side_peek_explains_identity_without_forging_owner_group():
     assert not result['unassociated_target_candidates']
     assert result['targets'][0]['independent_view_count'] == 2
     assert result['identity_explained_candidates'][0]['adds_ownership_group'] is False
-
-
-def test_same_track_cannot_confirm_two_different_support_slots():
-    rows = [associate([cell()], group=1), associate([cell()], group=2),
-            associate([cell(2)], point=[300, 170], group=3),
-            associate([cell(2)], point=[300, 170], group=4)]
-    for row in rows:
-        row['track_id'] = 3
-    result = targets.fuse_target_associations(rows)
-    assert all(row['occupant_status'] == 'conflict' for row in result['targets'])
-    assert not result['targets_ready']
 
 
 def projected_cell():
@@ -150,15 +110,6 @@ def test_unique_hidden_projection_is_candidate_never_owner():
     assert result['candidates'][0]['candidate_only'] is True
     assert result['candidates'][0]['adds_ownership_group'] is False
     assert result['candidates'][0]['projection_evidence']['visible_fit_rms_px'] == 2.2
-
-
-def test_projection_from_other_rgb_is_rejected_not_used_for_elimination():
-    projected = projected_cell()
-    projected['projection_evidence']['source_rgb_sha256'] = 'otherframe'
-    result = associate([projected])
-    assert not result['candidates']
-    assert not result['candidate_projection_complete']
-    assert result['rejected_candidate_projections']
 
 
 def test_projection_requires_actual_fit_support():

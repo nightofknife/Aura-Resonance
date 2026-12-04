@@ -138,32 +138,27 @@ def load_catalog(plan_root: Path | str | None = None) -> dict:
     return catalog
 
 
-def affix_signature(affix: Mapping) -> tuple[int, str]:
-    """Exact effect ID and normalized value; screen text/coordinates are ignored."""
+def _parse_affix(affix: Mapping) -> tuple[int, Decimal]:
     affix = _object(affix, "affix", "invalid_snapshot")
     identity = _integer(affix.get("id"), "affix.id", code="invalid_snapshot")
     value = _decimal(affix.get("value"), "affix.value", "invalid_snapshot")
-    return identity, _canonical(value)
+    return identity, value
 
 
 def _observed_affix(row: Mapping, affixes: Mapping) -> None:
-    identity, _ = affix_signature(row)
+    identity, value = _parse_affix(row)
     if identity not in affixes:
         _fail("invalid_snapshot", f"识别到不在词缀目录中的词缀：{identity}")
     _text(row.get("text"), "candidate.text", "invalid_snapshot")
     definition = affixes[identity]
-    value = _decimal(row["value"], "affix.value", "invalid_snapshot")
-    low = _decimal(definition["min_value"], "min_value", "invalid_catalog")
-    high = _decimal(definition["max_value"], "max_value", "invalid_catalog")
-    step = _decimal(definition["step"], "step", "invalid_catalog")
+    low, high, step = (Decimal(definition[key]) for key in ("min_value", "max_value", "step"))
     if not low <= value <= high or not _on_step(value, low, step):
         _fail("invalid_snapshot", "识别到的词缀数值不在可获得档位中")
 
 
-def validate_config(config: Mapping, catalog: Mapping) -> dict:
+def validate_config(config: Mapping, affixes: Mapping) -> dict:
     """Normalize search settings; legacy replacement settings are never used."""
     config = _object(config, "config")
-    affixes, _ = _catalog_indexes(catalog)
     target_id = _integer(config.get("target_affix_id"), "目标词缀 ID")
     if target_id not in affixes:
         _fail("invalid_target", "目标词缀不在目录中")
@@ -178,9 +173,7 @@ def validate_config(config: Mapping, catalog: Mapping) -> dict:
     target = affixes[target_id]
     if comparison in ("gte", "eq"):
         number = _decimal(threshold, "目标数值")
-        low = _decimal(target["min_value"], "min_value", "invalid_catalog")
-        high = _decimal(target["max_value"], "max_value", "invalid_catalog")
-        step = _decimal(target["step"], "step", "invalid_catalog")
+        low, high, step = (Decimal(target[key]) for key in ("min_value", "max_value", "step"))
         if not low <= number <= high:
             _fail("unreachable_threshold", "目标数值超出该词缀可获得范围")
         if comparison == "eq" and not _on_step(number, low, step):
@@ -195,53 +188,37 @@ def validate_config(config: Mapping, catalog: Mapping) -> dict:
             "threshold": threshold, "max_film_cost": limit, "auto_replace": False}
 
 
-def validate_frame(current: Mapping, catalog: Mapping) -> None:
-    """Accept a readable main window and complete candidate, without counters."""
-    current = _object(current, "current", "invalid_snapshot")
-    if current.get("valid") is not True or current.get("scene") != "affix":
-        _fail("invalid_snapshot", "请先打开游戏中的词缀替换窗口")
+def validate_affix_observation(current: Mapping, affixes: Mapping) -> None:
+    """Check the mode and candidate on a frame identified as the affix scene."""
     if current.get("replace_mode") is not True:
         _fail("mode_unconfirmed", "尚未确认词缀刷新窗口")
     if "candidate" not in current:
         _fail("invalid_snapshot", "尚未确认候选词缀区域")
     if current["candidate"] is not None:
-        affixes, _ = _catalog_indexes(catalog)
         _observed_affix(current["candidate"], affixes)
 
 
-def matches(candidate: Mapping | None, config: Mapping, catalog: Mapping) -> bool:
-    """Match an exact effect ID and value; never approximate OCR text."""
-    config = validate_config(config, catalog)
-    if candidate is None:
-        return False
-    affixes, _ = _catalog_indexes(catalog)
-    _observed_affix(candidate, affixes)
-    identity, _ = affix_signature(candidate)
+def matches(candidate: Mapping, config: Mapping, affixes: Mapping) -> bool:
+    """Compare the identified candidate with the validated search settings."""
+    identity = candidate["id"]
     if identity != config["target_affix_id"]:
         return False
-    value = _decimal(candidate["value"], "candidate.value", "invalid_snapshot")
     comparison = config["comparison"]
     if comparison == "any":
         return True
+    value = Decimal(candidate["value"])
     if comparison == "max":
-        return value == _decimal(affixes[identity]["max_value"], "max_value", "invalid_catalog")
-    threshold = _decimal(config["threshold"], "目标数值")
+        return value == Decimal(affixes[identity]["max_value"])
+    threshold = Decimal(config["threshold"])
     return value >= threshold if comparison == "gte" else value == threshold
-
-
-def preflight(config: Mapping, current: Mapping, catalog: Mapping) -> str:
-    """Check a fresh observation before any action that can spend film."""
-    validate_config(config, catalog)
-    validate_frame(current, catalog)
-    return "ready"
 
 
 def format_affix(affix: Mapping, catalog: Mapping) -> str:
     """Render a catalog template using an exact, valid displayed quantity."""
     affixes, _ = _catalog_indexes(catalog)
-    identity, value = affix_signature(affix)
+    identity, value = _parse_affix(affix)
     if identity not in affixes:
         _fail("invalid_snapshot", f"未知词缀 ID：{identity}")
     definition = affixes[identity]
     description = definition["description"]
-    return description.replace("%s", value).replace("%%", "%")
+    return description.replace("%s", _canonical(value)).replace("%%", "%")

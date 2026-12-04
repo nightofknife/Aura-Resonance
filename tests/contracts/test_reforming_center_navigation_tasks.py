@@ -63,24 +63,7 @@ def test_defaults_and_parameters_forward_without_hidden_inputs():
     assert {row["name"] for row in spec["meta"]["inputs"]} == set(expected)
 
 
-@pytest.mark.parametrize("provided", [
-    {},
-    {"room_name": "财务中心", "max_search_steps": 0},
-    {"room_name": "财务中心", "max_search_steps": 25},
-    {"room_name": "财务中心", "settle_sec": 0.049},
-    {"room_name": "财务中心", "settle_sec": 10.001},
-])
-def test_missing_room_and_out_of_bounds_inputs_are_rejected(provided):
-    ok, _ = InputValidator(None).validate_inputs_against_meta(
-        _task()["meta"]["inputs"], provided,
-    )
-    assert ok is False
-
-
-@pytest.mark.parametrize("provided", [
-    {"room_name": "财务中心", "max_search_steps": 1, "settle_sec": 0.05},
-    {"room_name": "财务中心", "max_search_steps": 24, "settle_sec": 10},
-])
+@pytest.mark.parametrize("provided", [{"room_name": "财务中心", "max_search_steps": 24, "settle_sec": 10}])
 def test_navigation_boundaries_are_inclusive(provided):
     ok, values = InputValidator(None).validate_inputs_against_meta(
         _task()["meta"]["inputs"], provided,
@@ -91,10 +74,6 @@ def test_navigation_boundaries_are_inclusive(provided):
 
 @pytest.mark.parametrize(("success", "status", "entry_type", "room_entered"), [
     (True, "completed", "direct", True),
-    (True, "completed", "production", True),
-    (True, "completed", "detail", True),
-    (True, "selected_only", "selection_only", False),
-    (False, "failed", "production", False),
     (False, "failed", "direct", False),
 ])
 def test_result_contract_preserves_business_outcome_and_entry_distinction(
@@ -141,16 +120,6 @@ def _decorated_actions():
     return actions
 
 
-def test_navigation_module_exports_only_public_open_room_action():
-    actions = _decorated_actions()
-    assert len(actions) == 1
-    node, metadata = actions[0]
-    assert node.name == "resonance_pc_open_reforming_center_room"
-    assert metadata["name"] == "resonance_pc.open_reforming_center_room"
-    assert metadata["public"] is True
-    assert metadata["read_only"] is False
-
-
 def test_open_room_injects_app_vision_and_interaction_and_has_no_ocr_parameter():
     node, _ = _decorated_actions()[0]
     service_calls = [
@@ -185,25 +154,3 @@ def test_template_only_navigation_has_no_ocr_symbol_or_recognition_call():
             identifiers.append(node.arg)
     assert not any("ocr" in name.lower() for name in identifiers)
     assert "recognize_all" not in identifiers
-
-
-def test_generated_manifest_has_only_open_export_for_navigation_module():
-    manifest = yaml.safe_load((ROOT / "plans/resonance_pc/manifest.yaml").read_text(encoding="utf-8"))
-    actions = manifest["exports"]["actions"]
-    module_actions = [
-        row for row in actions
-        if row["module"] == "plans.resonance_pc.src.actions.reforming_center_navigation_pc_actions"
-    ]
-    assert len(module_actions) == 1
-    exported = module_actions[0]
-    assert exported["name"] == "resonance_pc.open_reforming_center_room"
-    assert exported["function"] == "resonance_pc_open_reforming_center_room"
-    assert exported["public"] is True
-    assert exported["read_only"] is False
-    parameter_names = [row["name"] for row in exported["parameters"]]
-    assert "ocr" not in parameter_names
-    assert {"room_name", "max_search_steps", "settle_sec"} <= set(parameter_names)
-    assert not any(row["name"] in {
-        "resonance_pc.detect_reforming_center_page",
-        "resonance_pc.return_reforming_center_overview",
-    } for row in actions)

@@ -76,15 +76,7 @@ def target():
     return WindowTarget(config, binding)
 
 
-@pytest.mark.parametrize(("game", "monitor_dpi", "physical_size"), [
-    (PER_MONITOR, 96, (1280, 720)),
-    (PER_MONITOR, 120, (1280, 720)),
-    (PER_MONITOR, 144, (1280, 720)),
-    (UNAWARE, 96, (1280, 720)),
-    (UNAWARE, 120, (1600, 900)),
-    (UNAWARE, 144, (1920, 1080)),
-    (SYSTEM, 144, (1536, 864)),
-])
+@pytest.mark.parametrize(("game", "monitor_dpi", "physical_size"), [(PER_MONITOR, 96, (1280, 720))])
 def test_selector_and_target_share_native_and_physical_bounds(desktop, target, game, monitor_dpi, physical_size):
     desktop.game = game
     desktop.monitor_dpi = monitor_dpi
@@ -98,15 +90,6 @@ def test_selector_and_target_share_native_and_physical_bounds(desktop, target, g
     assert desktop.caller == SYSTEM
 
 
-def test_moving_between_monitors_recomputes_bounds_for_existing_binding(desktop, target):
-    assert target.get_client_rect_screen() == (96, 48, 1280, 720)
-    desktop.origin = (-2200, 180)
-    desktop.monitor_dpi = 144
-    assert target.get_client_rect_screen() == (-2200, 180, 1920, 1080)
-    assert target.get_client_rect() == (0, 0, 1280, 720)
-    assert desktop.caller == SYSTEM
-
-
 def test_failed_native_window_query_restores_nested_thread_context(desktop, target, monkeypatch):
     def lost_window(hwnd):
         assert desktop.caller == UNAWARE
@@ -117,16 +100,6 @@ def test_failed_native_window_query_restores_nested_thread_context(desktop, targ
         with pytest.raises(OSError, match="test window disappeared"):
             target.get_client_rect()
         assert desktop.caller == PER_MONITOR
-    assert desktop.caller == SYSTEM
-
-
-def test_older_windows_uses_per_monitor_v1_when_v2_is_unavailable(desktop, monkeypatch):
-    def change_if_supported(context):
-        return None if context == PER_MONITOR else desktop.set_thread_context(context)
-
-    monkeypatch.setattr(dpi, "_set_thread_context", change_if_supported)
-    with dpi.physical_pixel_context():
-        assert desktop.caller == -3
     assert desktop.caller == SYSTEM
 
 

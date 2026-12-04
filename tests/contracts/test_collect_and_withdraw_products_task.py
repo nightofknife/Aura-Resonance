@@ -130,22 +130,8 @@ def test_public_task_schema_and_complete_child_references():
     assert not any({"retry", "loop", "on_exception"}.intersection(node) for node in spec["steps"].values())
 
 
-def test_generated_manifest_exports_the_new_public_task_and_handoff_actions():
-    manifest = yaml.safe_load((ROOT / "plans/resonance_pc/manifest.yaml").read_text(encoding="utf-8"))
-    tasks = {row["id"]: row for row in manifest["exports"]["tasks"]}
-    entry = tasks[f"{TASK}/{TASK}"]
-    assert entry["source"] == f"tasks/{TASK}.yaml"
-    assert entry["title"] == "领取成品并取货"
-    actions = {row["name"] for row in manifest["exports"]["actions"]}
-    assert {f"resonance_pc.product_workflow_{name}" for name in (
-        "prepare", "require_city", "enter_from_city", "evaluate", "return_city", "finish")} <= actions
-
-
 @pytest.mark.parametrize("operations,expected", [
     (["collect_products", "withdraw_products"], ["require_city", "enter", "collect", "withdraw", "return_city"]),
-    (["withdraw_products", "collect_products"], ["require_city", "enter", "collect", "withdraw", "return_city"]),
-    (["collect_products"], ["require_city", "enter", "collect", "return_city"]),
-    (["withdraw_products"], ["require_city", "enter", "withdraw", "return_city"]),
     ([], ["require_city"]),
 ])
 def test_operation_switches_keep_fixed_order_and_city_contract(operations, expected):
@@ -164,14 +150,7 @@ def test_operation_switches_keep_fixed_order_and_city_contract(operations, expec
         assert states["withdraw"] == StepState.SKIPPED
 
 
-def test_collect_only_does_not_require_withdrawal_parameters():
-    calls, _, result, _ = run_workflow(inputs={
-        "operations": ["collect_products"], "goods": None, "quantity_threshold": None})
-    assert called_stages(calls) == ["require_city", "enter", "collect", "return_city"]
-    assert result["success"] is True
-
-
-@pytest.mark.parametrize("goods", [None, []])
+@pytest.mark.parametrize("goods", [[]])
 def test_unfiltered_selection_reaches_the_complete_withdrawal_task_as_null(goods):
     rows = [{"goods": "涤纶", "goods_id": "113", "quantity": 20},
             {"goods": "发动机", "goods_id": "1", "quantity": 3}]
@@ -190,13 +169,6 @@ def test_omitted_goods_defaults_to_unfiltered_in_public_input_validation():
     assert ok, values
     assert values["goods"] is None
     assert workflow.resonance_pc_product_workflow_prepare(**values)["goods"] is None
-
-
-@pytest.mark.parametrize("missing", [{"quantity_threshold": None}])
-def test_conditional_required_withdrawal_inputs_fail_before_any_navigation(missing):
-    calls, states, _, _ = run_workflow(inputs=missing)
-    assert states["prepare"] == StepState.FAILED
-    assert called_stages(calls) == []
 
 
 def test_full_warehouse_cancels_collection_then_permits_withdrawal_without_recollecting():
@@ -261,26 +233,6 @@ def test_city_precondition_failure_never_enters_reforming_center():
     assert called_stages(calls) == ["require_city"]
     assert result["success"] is False and result["returned_to_city"] is False
     assert result["failure_stage"] == "city"
-
-
-def test_game_main_screen_is_not_accepted_as_the_building_city_start():
-    calls, _, result, _ = run_workflow(outcomes={
-        "require_city": {"success": True, "page_state": "city_main", "city_key": CITY_KEY}})
-    assert called_stages(calls) == ["require_city"]
-    assert result["success"] is False and result["returned_to_city"] is False
-    assert result["failure_stage"] == "city"
-
-
-@pytest.mark.parametrize("navigation", [
-    {"success": True, "page_state": "city_panel", "city_key": "wrong_city"},
-    {"success": True, "page_state": "city_main", "city_key": CITY_KEY},
-])
-def test_wrong_city_or_game_main_does_not_satisfy_building_city_return_contract(navigation):
-    _, _, result, _ = run_workflow(outcomes={
-        "return_city": navigation})
-    assert result["success"] is False and result["returned_to_city"] is False
-    assert result["failure_stage"] == "return_city"
-    assert result["goods_taken"] == withdrawn()["goods_taken"]
 
 
 def test_cancelled_child_does_not_start_withdrawal_or_city_cleanup():

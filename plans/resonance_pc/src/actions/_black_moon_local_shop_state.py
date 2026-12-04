@@ -224,11 +224,13 @@ def _validate_record(record: Any) -> None:
     batch_ids = set()
     pending_count = 0
     for visit in [*history, record]:
-        _validate_visit(visit)
-        if (visit is not record and isinstance(visit.get("completion"), dict)
-                and isinstance(visit["completion"].get("evidence"), dict)
-                and visit["completion"]["evidence"].get("type") == "wishlist_scan"):
-            _validate_record(visit | {"previous_visits": []})
+        if visit is not record:
+            completion = visit.get("completion") if isinstance(visit, dict) else None
+            evidence = completion.get("evidence") if isinstance(completion, dict) else None
+            if isinstance(evidence, dict) and evidence.get("type") == "wishlist_scan":
+                _validate_record(visit | {"previous_visits": []})
+            else:
+                _validate_visit(visit)
         if visit["visit_id"] in visit_ids or batch_ids.intersection(visit["batches"]):
             raise ValueError("Ledger visit and batch IDs must be unique per city/week")
         visit_ids.add(visit["visit_id"])
@@ -338,11 +340,10 @@ def _current(record: dict | None, visit_id: str | None) -> dict:
 
 
 def selection_visit_completed(record: dict | None, selected_item_ids: list[str]) -> bool:
-    """A completed check applies only to the exact current wishlist snapshot."""
+    """Match the wishlist against a record already validated by the ledger."""
     selected = _item_ids(selected_item_ids, allow_empty=False)
     if record is None:
         return False
-    _validate_record(record)
     if _has_pending(record):
         raise ValueError("Unresolved pending batch must be reconciled before another visit")
     return record["completed"] and set(record["selected_item_ids"]) == set(selected)

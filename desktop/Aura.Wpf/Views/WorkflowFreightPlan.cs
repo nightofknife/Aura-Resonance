@@ -150,7 +150,10 @@ public partial class WorkflowView
         var lines = new List<string> { "附加客运" };
         var startup = Object(passenger["startup"]);
         if (startup["occupied_seats"] != null && startup["seat_capacity"] != null)
-            lines.Add($"开局客舱 {Amount(startup["occupied_seats"])} / {Amount(startup["seat_capacity"])} 座已占用");
+        {
+            var label = Int(passenger["startup_visit_index"]) > 0 ? "到站客舱" : "开局客舱";
+            lines.Add($"{label} {Amount(startup["occupied_seats"])} / {Amount(startup["seat_capacity"])} 座已占用");
+        }
         var inventory = passenger["inventory"] ?? passenger["inventory_remaining"] ?? startup["flyers_remaining"];
         var max = passenger["max_flyers"];
         var used = passenger["consumed"] ?? passenger["flyers_used"];

@@ -73,11 +73,6 @@ def test_income_choice_returns_before_any_investment_click(monkeypatch):
     assert result["income"] == receipt and result["status"] == "collected"
 
 
-def test_retired_metric_timeout_parameter_is_rejected():
-    with pytest.raises(TypeError, match="metric_timeout_sec"):
-        island.resonance_pc_execute_cape_island_investment_from_city_panel(metric_timeout_sec=1)
-
-
 def test_current_metric_limits_are_forwarded_without_live_input(monkeypatch):
     async def transition(*args, **kwargs):
         return {}

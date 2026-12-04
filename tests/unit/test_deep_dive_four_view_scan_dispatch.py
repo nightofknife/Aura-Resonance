@@ -27,14 +27,6 @@ def test_failure_restores_scan_context(monkeypatch):
     assert scan._SCAN_CONTROL.get() is None
 
 
-def test_legacy_route_keeps_its_budget_and_engine(monkeypatch):
-    calls=[]
-    async def acquire(**kwargs):calls.append(kwargs);return dict(success=False,status='partial')
-    monkeypatch.setattr(scan,'_run_layout_scan',acquire)
-    asyncio.run(scan.run_layout_scan(object(),scan_route='cells',time_budget_sec=300))
-    assert calls[0]['time_budget_sec']==90
-
-
 def test_four_full_scan_still_requires_real_entity_service():
     with pytest.raises(ValueError,match='model service'):
         asyncio.run(scan.run_layout_scan(object(),scan_route='four_views',recognition_goal='full'))

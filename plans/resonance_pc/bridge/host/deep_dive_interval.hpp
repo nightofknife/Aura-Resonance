@@ -10,6 +10,8 @@ local interval_entries = {
     [89800004] = {'awake', 'UI/CubeRogue/Wake/Wake', 'UIWake', 'Wake'},
 }
 local interval_coin = 11400607
+local interval_intensify_url = interval_entries[89800015][2]
+local interval_feedback_url = 'UI/CubeRogue/ItemGet/ItemGet'
 
 local function interval_row(panel, id, action, apply, fields)
     local row = fields or {}
@@ -186,7 +188,6 @@ local function interval_subpage(panel, entry_id, entry, view, model, controller,
             buy = function()
                 controller.Select(position)
                 if model.CurSelect ~= position then return 'waiting' end
-                tracking.interval_intensify = id
                 controller.ConfirmClick()
                 return 'submitted'
             end
@@ -217,26 +218,52 @@ local function interval_subpage(panel, entry_id, entry, view, model, controller,
     panel.identity, panel.ready = view.self, true
 end
 
-local function read_rest_interval(url)
-    local model = package.loaded['UICubeRogueMain/UICubeRogueMainDataModel']
-    local page_config = model and model.restPanelCfg
-    if not page_config or type(page_config.restEventList) ~= 'table' then
-        tracking.interval_intensify = nil
-        return nil
+local function read_interval_feedback(url, rest, page_config, run)
+    local panel = {kind='rest_feedback', ready=false, rows={}}
+    local owner = UIManager:GetPanel(url)
+    local prefix = 'UIItemGet/UIItemGet'
+    local view = package.loaded[prefix .. 'View']
+    local model = package.loaded[prefix .. 'DataModel']
+    local controller = package.loaded[prefix .. 'Controller']
+    local items = model and model.dataList
+    local item = type(items) == 'table' and items[1]
+    local subject = run and reward_choice_id(run.rest_id)
+    if not (owner and not owner.IsPlayAnimator and page_config and rest and subject
+            and visible(view) and visible(view.Btn_) and controller and type(controller.Clear) == 'function'
+            and type(item) == 'table' and #items == 1 and item.intensify == true and reward_choice_id(item.id)) then
+        panel.wait_reason = 'interval_intensify_feedback_pending'
+        return panel
     end
+    interval_row(panel, subject, 'dismiss', function()
+        -- This popup returns to the shop. The usual ItemGet button also resumes the board.
+        controller.Clear()
+        UIManager:GoBack(false)
+        return 'submitted'
+    end)
+    panel.identity, panel.content, panel.subject_id, panel.ready = view.self, items, subject, true
+    return panel
+end
+
+local function read_rest_interval(url)
     local operation, entry_id, entry
     if url == main_url then operation = 'main'
-    elseif url == 'UI/CubeRogue/ItemGet/ItemGet' and tracking.interval_intensify then operation = 'feedback'
+    elseif url == interval_feedback_url and UIManager:IsPanelOpened(interval_intensify_url) then operation = 'feedback'
     else
         for id, data in pairs(interval_entries) do
             if data[2] == url then entry_id, entry, operation = id, data, data[1]; break end
         end
     end
     if not operation then return nil end
-    if operation ~= 'feedback' and operation ~= 'intensify' then tracking.interval_intensify = nil end
+    local model = package.loaded['UICubeRogueMain/UICubeRogueMainDataModel']
+    local page_config = model and model.restPanelCfg
     local main_view = package.loaded['UICubeRogueMain/UICubeRogueMainView']
     local rest = main_view and main_view.Group_RestArea
-    if not rest or not rest.self or rest.self:IsNull() or not rest.self.gameObject.activeSelf then return nil end
+    local active_rest = rest and rest.self and not rest.self:IsNull() and rest.self.gameObject.activeSelf
+    if operation == 'feedback' then
+        local run = PlayerData and PlayerData.TempCache and PlayerData.TempCache.CubeRogueData
+        return read_interval_feedback(url, active_rest, page_config, run)
+    end
+    if not active_rest or not page_config or type(page_config.restEventList) ~= 'table' then return nil end
     local panel = {kind='rest_' .. operation, ready=false, rows={}}
     local run, _, bridge_count, detail = formation_roster()
     if not run then return formation_wait(panel, 'rest_roster_unavailable', detail) end
@@ -251,24 +278,6 @@ local function read_rest_interval(url)
     if operation == 'main' then
         panel.available_count, panel.required_count, panel.bridge_available_count = count, formation_size, bridge_count
         interval_main(panel, rest, main_view, run, available, model)
-    elseif operation == 'feedback' then
-        local prefix = 'UIItemGet/UIItemGet'
-        local view = package.loaded[prefix .. 'View']
-        local feedback_model = package.loaded[prefix .. 'DataModel']
-        local feedback = feedback_model and type(feedback_model.dataList) == 'table' and feedback_model.dataList[1]
-        if type(feedback) ~= 'table' or feedback.intensify ~= true
-            or reward_choice_id(feedback.id) ~= tracking.interval_intensify then return nil end
-        local controller = package.loaded[prefix .. 'Controller']
-        if visible(view) and visible(view.Btn_) and controller and type(controller.Clear) == 'function' then
-            interval_row(panel, panel.subject_id, 'dismiss', function()
-                -- The board's reward callback can start a second plane exit while the interval is open.
-                controller.Clear()
-                UIManager:GoBack(false)
-                tracking.interval_intensify = nil
-                return 'submitted'
-            end)
-            panel.identity, panel.ready = view.self, true
-        end
     else
         local prefix = entry[3] .. '/' .. entry[3]
         local view = package.loaded[prefix .. 'View']

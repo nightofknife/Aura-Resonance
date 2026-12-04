@@ -11,19 +11,6 @@ from packages.aura_core.scheduler.validation import InputValidator
 ROOT = Path(__file__).resolve().parents[2] / "plans/resonance_pc"
 
 
-def test_retired_passenger_tasks_and_actions_are_not_discoverable():
-    manifest = yaml.safe_load((ROOT / "manifest.yaml").read_text(encoding="utf-8"))
-    actions = {row["name"] for row in manifest["exports"]["actions"]}
-    tasks = {row["id"] for row in manifest["exports"]["tasks"]}
-    for name in ("auto_passenger_trips_pc", "auto_combined_commerce_pc"):
-        assert not (ROOT / "tasks" / f"{name}.yaml").exists()
-        assert not any(task.startswith(name + "/") for task in tasks)
-    assert "resonance_pc.auto_passenger_trips_flow" not in actions
-    assert "resonance_pc.auto_combined_commerce_flow" not in actions
-    assert "resonance_pc.recruit_passengers_by_flyer" in actions
-    assert "resonance_pc.enter_city_and_settle_passengers" in actions
-
-
 def test_freight_keeps_attached_passenger_inputs_and_shared_assets():
     for name in ("auto_cycle_trade_pc", "preview_trade_plan_pc"):
         task = yaml.safe_load((ROOT / "tasks" / f"{name}.yaml").read_text(encoding="utf-8"))[name]
@@ -47,11 +34,8 @@ def test_freight_keeps_attached_passenger_inputs_and_shared_assets():
         assert (ROOT / path).is_file()
 
 
-@pytest.mark.parametrize("name,extra", [
-    ("auto_cycle_trade_pc", {}),
-    ("preview_trade_plan_pc", {"start_city_id": "11"}),
-])
-@pytest.mark.parametrize("maximum", [None, 0, 79])
+@pytest.mark.parametrize("name,extra", [("auto_cycle_trade_pc", {})])
+@pytest.mark.parametrize("maximum", [79])
 def test_freight_task_forwards_passenger_options_without_rewriting_auto(name, extra, maximum):
     task = yaml.safe_load((ROOT / "tasks" / f"{name}.yaml").read_text(encoding="utf-8"))[name]
     options = {

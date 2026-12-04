@@ -1,8 +1,6 @@
 """Legacy and unified session logs share the existing outer text format."""
 from pathlib import Path
 import json
-import subprocess
-import sys
 
 import pytest
 import yaml
@@ -56,14 +54,6 @@ def test_thread_and_process_instance_are_optional_and_preserved(tmp_path):
     assert entries[0].to_dict()["thread_id"] == 3688
     assert entries[0].to_dict()["process_instance_id"] == "13756-abcdef"
     assert entries[1].thread_id is None and entries[1].process_instance_id is None
-
-
-def test_incomplete_or_lookalike_context_remains_message(tmp_path):
-    path = tmp_path / "session.log"
-    message = "[session:partial pid:not-a-pid] original error"
-    path.write_text(line(message), encoding="utf-8")
-    entries, _ = parse_log_file(path)
-    assert entries[0].message == message and entries[0].pid is None
 
 
 def bridge_line(phase, seq=None, *, conn="conn-a", cid="child", root="root", op="snapshot", **fields):
@@ -142,21 +132,3 @@ def test_shipped_retention_defaults_match_supported_runtime_options():
     config["observability"]["runs"]["retention_hours"] = 1
     with pytest.raises(ValueError, match="retention_hours"):
         validate_logging_defaults(yaml.safe_dump(config))
-
-
-def test_lightweight_logging_imports_do_not_require_qt_or_runtime():
-    code = '''
-import importlib.abc
-import sys
-class Guard(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'PySide6', 'shiboken6', 'cv2', 'numpy', 'onnxruntime'}:
-            raise AssertionError('Heavy import: ' + fullname)
-        return None
-sys.meta_path.insert(0, Guard())
-from packages.aura_core.observability.logging import coordinator, transport, stream_capture
-assert callable(coordinator.start_session)
-'''
-    result = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT,
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr

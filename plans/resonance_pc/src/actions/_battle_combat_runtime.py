@@ -10,6 +10,7 @@ from packages.aura_core.scheduler.operation_scope import OperationTimeout
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.utils.task_errors import recognition_failure
 from ._battle_ui import BattleUi, compact, find_text
+from packages.aura_core.scheduler.run_control import InputNotSent, business_monotonic
 
 
 PLAN_ROOT = Path(__file__).resolve().parents[2]
@@ -171,8 +172,11 @@ async def settle_battle(ui, *, capture_count=None, timeout_sec=600., poll_interv
         point = dismiss_overlay_at(items) if dismiss_overlay_at is not None and not overlay_clicked else None
         if point is None:
             return False
-        with scope.activate():
-            await ui.click(frame, point)
+        try:
+            with scope.activate():
+                await ui.click(frame, point)
+        except InputNotSent:
+            return True
         overlay_clicked = True
         events.append({"event": "dismiss_settlement_overlay"})
         await scope.sleep_async(short)
@@ -247,20 +251,27 @@ async def settle_battle(ui, *, capture_count=None, timeout_sec=600., poll_interv
             next_present = next_point is not None and current_outcome == outcome
             next_stable = next_stable + 1 if next_present else 0
             next_ready = next_present and next_clicks < next_max_clicks and (
-                next_max_clicks == 1 or (next_stable >= 2 and time.monotonic() - last_next_click >= 1.25)
+                next_max_clicks == 1 or (next_stable >= 2 and business_monotonic(time.monotonic) - last_next_click >= 1.25)
             )
             exit_hit = find_text(items, ("触碰空白区域退出", "点击空白区域退出"))
             if exit_hit and not reward_clicked:
-                with transition.activate():
-                    await ui.click(frame, exit_hit["center"])
+                try:
+                    with transition.activate():
+                        await ui.click(frame, exit_hit["center"])
+                except InputNotSent:
+                    continue
                 reward_clicked = True
                 events.append({"event": "dismiss_arrest_result"})
             elif next_ready:
-                with transition.activate():
-                    await ui.click(frame, next_point)
+                try:
+                    with transition.activate():
+                        await ui.click(frame, next_point)
+                except InputNotSent:
+                    next_stable = 0
+                    continue
                 next_clicks += 1
                 next_stable = 0
-                last_next_click = time.monotonic()
+                last_next_click = business_monotonic(time.monotonic)
                 events.append({"event": "next_step", "outcome": outcome})
             elif current_outcome is not None and current_outcome != outcome:
                 raise BattleResolutionError("battle_outcome_changed", expected=outcome, observed=current_outcome)
@@ -289,7 +300,7 @@ async def detect_stamina(ui, vision, *, dialog_region, dialog_template, dialog_t
         if not path.is_file():
             raise FileNotFoundError(path)
     interval = max(.01, float(interval_sec))
-    deadline = time.monotonic() + max(0., float(timeout_sec))
+    deadline = business_monotonic(time.monotonic) + max(0., float(timeout_sec))
     stable, absent, clicked = 0, 0, False
     scan = 0
     dismiss_deadline = None
@@ -310,7 +321,7 @@ async def detect_stamina(ui, vision, *, dialog_region, dialog_template, dialog_t
                         "battle_started": False, "page_after": page, "ready_for_next": True,
                         "dialog_detected": True, "dialog_closed": True, "cancel_clicked": True,
                         "branch": "stamina_cancel", "scans": scan}
-            if time.monotonic() >= dismiss_deadline:
+            if business_monotonic(time.monotonic) >= dismiss_deadline:
                 raise BattleResolutionError("stamina_dialog_dismiss_timeout")
         else:
             stable = stable + 1 if hit.found else 0
@@ -319,11 +330,15 @@ async def detect_stamina(ui, vision, *, dialog_region, dialog_template, dialog_t
                 if not cancel.found or cancel.center_point is None:
                     raise BattleResolutionError("stamina_cancel_button_unconfirmed")
                 x, y, _w, _h = cancel_region
-                await ui.click(frame, (x+cancel.center_point[0], y+cancel.center_point[1]))
+                try:
+                    await ui.click(frame, (x+cancel.center_point[0], y+cancel.center_point[1]))
+                except InputNotSent:
+                    stable = 0
+                    continue
                 clicked = True
-                dismiss_deadline = time.monotonic() + max(float(dismiss_timeout_sec), .1)
+                dismiss_deadline = business_monotonic(time.monotonic) + max(float(dismiss_timeout_sec), .1)
                 await ui.sleep(after_click_sec)
-            elif time.monotonic() >= deadline:
+            elif business_monotonic(time.monotonic) >= deadline:
                 return {"outcome": "normal", "insufficient_stamina": False, "dialog_detected": False,
                         "cancel_clicked": False, "dialog_closed": True, "scans": scan}
         await ui.sleep(interval)

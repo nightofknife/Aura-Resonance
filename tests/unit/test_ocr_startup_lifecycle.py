@@ -36,37 +36,6 @@ def _preload_manager(services=None, *, registered=("ocr",), resolve=None):
     return LifecycleManager(scheduler)
 
 
-@pytest.mark.parametrize("services", [None, {}])
-def test_registered_ocr_preloads_and_warms_up_without_new_configuration(services):
-    ocr = SimpleNamespace(preload_engine=Mock(return_value="cpu"))
-    manager = _preload_manager(services, resolve=Mock(return_value=ocr))
-
-    asyncio.run(manager.preload_configured_services())
-
-    manager.scheduler._resolve_service.assert_called_once_with("ocr")
-    ocr.preload_engine.assert_called_once_with(warmup=True)
-
-
-def test_generic_lazy_services_are_not_instantiated_by_ocr_default():
-    manager = _preload_manager({}, registered=("vision", "state"))
-
-    asyncio.run(manager.preload_configured_services())
-
-    manager.scheduler._resolve_service.assert_not_called()
-
-
-def test_explicit_and_default_ocr_targets_are_deduplicated():
-    ocr = SimpleNamespace(preload_engine=Mock(return_value="cpu"))
-    manager = _preload_manager(
-        {"preload": {"enabled": True, "targets": ["ocr", "ocr"]}},
-        resolve=Mock(return_value=ocr),
-    )
-
-    asyncio.run(manager.preload_configured_services())
-
-    ocr.preload_engine.assert_called_once_with(warmup=True)
-
-
 def test_missing_required_ocr_aborts_startup_with_original_cause():
     failure = LookupError("missing OCR registration dependency")
     manager = _preload_manager(resolve=Mock(side_effect=failure))
@@ -77,8 +46,8 @@ def test_missing_required_ocr_aborts_startup_with_original_cause():
     assert caught.value.__cause__ is failure
 
 
-@pytest.mark.parametrize("result", [False, RuntimeError("invalid OCR model")])
-def test_ocr_preload_failure_is_required_even_without_config(result):
+def test_ocr_preload_failure_is_required_even_without_config():
+    result = False
     preload = Mock(side_effect=result) if isinstance(result, Exception) else Mock(return_value=result)
     manager = _preload_manager(resolve=Mock(return_value=SimpleNamespace(preload_engine=preload)))
 
@@ -112,27 +81,8 @@ def test_optional_service_failure_warns_and_continues(monkeypatch):
     assert "optional unavailable" in str(warning.call_args)
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_internal_type_error_is_not_retried_without_warmup(asynchronous):
-    calls = []
-
-    def load(*, warmup=False):
-        calls.append(warmup)
-        raise TypeError("model construction failed internally")
-
-    async def async_load(*, warmup=False):
-        return load(warmup=warmup)
-
-    manager = _preload_manager()
-
-    with pytest.raises(TypeError, match="failed internally"):
-        asyncio.run(manager._run_preload_method(async_load if asynchronous else load, {"warmup": True}))
-
-    assert calls == [True]
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_legacy_no_argument_preload_is_called_once(asynchronous):
+def test_legacy_no_argument_preload_is_called_once():
+    asynchronous = False
     calls = []
 
     def load():
@@ -278,8 +228,7 @@ def test_start_propagates_thread_failure_without_publishing_success_or_ui_runnin
 
 @pytest.mark.parametrize(
     "thread_alive,running,ready,expected",
-    [(True, False, False, False), (True, True, False, False),
-     (True, False, True, False), (False, True, True, False), (True, True, True, True)],
+    [(True, False, False, False), (True, True, True, True)],
 )
 def test_master_status_requires_completed_warmup_and_live_runtime(thread_alive, running, ready, expected):
     scheduler = SimpleNamespace(

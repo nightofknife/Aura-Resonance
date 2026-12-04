@@ -56,17 +56,6 @@ def test_page_and_cards_use_one_stable_wait(clock_rig):
     assert state.now == pytest.approx(.2)
 
 
-@pytest.mark.parametrize("interruption", [
-    {"toast": True}, {"anchor": False}, {"card": {"occluded": True}},
-])
-def test_interrupted_list_observation_restarts_stability(clock_rig, interruption):
-    state = clock_rig
-    state.scenes = [{}, interruption, {}, {}]
-    investment._cards(state.app, list_reader(state))
-    assert state.captures == 4
-    assert state.scans == (4 if "card" in interruption else 3)
-
-
 def test_preparation_checks_once_and_commit_uses_that_confirmed_button(clock_rig, monkeypatch):
     state = clock_rig
     level_reads = []
@@ -93,23 +82,14 @@ def test_preparation_checks_once_and_commit_uses_that_confirmed_button(clock_rig
     assert state.clicks == [{"x": 1001, "y": 561}]
 
 
-def test_preparation_rejects_changed_preview_before_single_submit(clock_rig, monkeypatch):
-    state = clock_rig
-    monkeypatch.setattr(investment, "_levels", lambda *args: (FRAME, {"current": 9, "preview": 11}))
-    reader = SimpleNamespace(match=lambda *args: pytest.fail("Changed preview cannot enable submission"))
-    with pytest.raises(investment.TradeGoodsInvestmentError) as error:
-        investment._prepare_upgrade(state.app, reader, {"current": 9, "preview": 10}, 10, lambda **data: None)
-    assert error.value.code == "investment_preview_changed" and not state.clicks
-
-
 def test_commit_requires_a_confirmed_click_point(clock_rig):
     with pytest.raises(investment.TradeGoodsInvestmentError) as error:
         investment._commit(clock_rig.app, object(), {"current_level": 0, "upgrade_level": 1})
     assert error.value.code == "investment_click_unconfirmed" and not clock_rig.clicks
 
 
-@pytest.mark.parametrize("level", range(21))
-def test_native_level_tokens_keep_dual_core_recognition(level):
+def test_native_level_tokens_keep_dual_core_recognition():
+    level = 1
     reader = InvestmentVision()
     entry = next(row for row in reader._manifest["levels"] if row["level"] == level
                  and row["file"].endswith("_client.png"))

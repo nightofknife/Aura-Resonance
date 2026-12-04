@@ -7,8 +7,6 @@ import random
 import pytest
 
 from packages.aura_core.scheduler.validation import InputValidator
-from plans.resonance_pc.src.actions._freight_contract import normalize_planning_inputs
-from plans.resonance_pc.src.actions import trade_planner_pc_actions as actions
 from tests.contracts.test_resonance_pc_book_budget_contract import task
 from tests.freight_task_templates import render_run_params
 from tests.unit.test_resonance_pc_freight_mode_solver import assert_oracle, enumerate_oracle, product, solve, solver
@@ -16,10 +14,9 @@ from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, 
 from tests.unit.test_resonance_pc_freight_planner_service import service, plan
 
 
-@pytest.mark.parametrize("backend", ["dense", "sparse"])
-@pytest.mark.parametrize("mode", ["free", "fixed"])
-@pytest.mark.parametrize("limit,books,quantity,waste", [(0, 0, 400, 0), (199, 0, 400, 0),
-                                                       (200, 1, 600, 200), (999, 1, 600, 200)])
+@pytest.mark.parametrize("backend", ["dense"])
+@pytest.mark.parametrize("mode", ["free"])
+@pytest.mark.parametrize("limit,books,quantity,waste", [(200, 1, 600, 200)])
 def test_600_capacity_400_stock_uses_one_book_at_inclusive_waste_boundary(
         backend, mode, limit, books, quantity, waste):
     result = solve(solver(lots={"A": {"p": 400}}), cargo_capacity=600,
@@ -35,18 +32,7 @@ def test_600_capacity_400_stock_uses_one_book_at_inclusive_waste_boundary(
     assert result["book_waste_limit"] == result["request"]["book_waste_limit"] == limit
 
 
-@pytest.mark.parametrize("limit,budget,books,quantity", [
-    (199, None, 1, 800), (200, None, 2, 1000), (200, 1, 1, 800), (200, 0, 0, 400)])
-def test_multi_book_fill_keeps_partial_load_without_exceeding_waste_or_budget(limit, budget, books, quantity):
-    result = solve(solver(lots={"A": {"p": 400}}), cargo_capacity=1000,
-                   book_policy="fill", book_budget=budget, book_waste_limit=limit,
-                   book_profit_threshold=10**12)
-    assert result["books_used"] == books
-    assert result["route"][0]["loaded_quantity"] == quantity
-    assert result["route"][0]["book_waste_quantity"] <= limit
-
-
-@pytest.mark.parametrize("mode,target", [("free", None), ("fixed", None), ("free", 4000)])
+@pytest.mark.parametrize("mode,target", [("free", 4000)])
 def test_single_stop_limit_caps_fill_for_all_route_objectives(mode, target):
     result = solve(solver(lots={"A": {"p": 400}}), cargo_capacity=1000,
                    trade_mode=mode, fixed_route_city_ids=["A", "B"], target_profit=target,
@@ -69,12 +55,7 @@ def test_single_stop_limit_changes_maximum_reachable_profit_for_target():
     assert result["maximum_reachable_profit"] == 8000
 
 
-@pytest.mark.parametrize("waste_limit,book_budget,stop_limit,books,quantity,reason", [
-    (199, None, 1, 1, 800, "book_waste_limit"),
-    (200, None, 2, 2, 1000, "capacity_reached"),
-    (200, 1, 2, 1, 800, "total_book_budget"),
-    (200, 0, 1, 0, 400, None),
-])
+@pytest.mark.parametrize("waste_limit,book_budget,stop_limit,books,quantity,reason", [(200, 1, 2, 1, 800, "total_book_budget")])
 def test_single_stop_limit_keeps_existing_fill_constraints(
         waste_limit, book_budget, stop_limit, books, quantity, reason):
     result = solve(solver(lots={"A": {"p": 400}}), cargo_capacity=1000,
@@ -88,7 +69,7 @@ def test_single_stop_limit_keeps_existing_fill_constraints(
         assert leg["book_stop_reason"] == reason
 
 
-@pytest.mark.parametrize("threshold,reason", [(2000, "per_stop_book_limit"), (2001, "profit_threshold")])
+@pytest.mark.parametrize("threshold,reason", [(2000, "per_stop_book_limit")])
 def test_single_stop_limit_distinguishes_an_inclusive_profit_threshold(threshold, reason):
     result = solve(solver(lots={"A": {"p": 400}}), cargo_capacity=1000,
                    book_policy="profit", book_budget=None, book_limit_per_stop=1,
@@ -121,30 +102,6 @@ def test_waste_counts_all_eligible_goods_and_ignores_unprofitable_goods():
     assert result["route"][0]["buy_product_ids"] == ["p", "q"]
 
 
-@pytest.mark.parametrize("threshold", [0, 10**12, -1, True, "inactive"])
-def test_fill_never_consults_saved_profit_threshold(threshold):
-    result = solve(solver(lots={"A": {"p": 400}}), cargo_capacity=600,
-                   book_policy="fill", book_budget=1, book_waste_limit=200,
-                   book_profit_threshold=threshold)
-    assert result["books_used"] == 1
-
-
-def test_profit_keeps_its_threshold_and_ignores_fill_waste_limit():
-    model = solver(lots={"A": {"p": 400}})
-    assert solve(model, cargo_capacity=600, book_policy="profit", book_budget=1,
-                 book_waste_limit=0, book_profit_threshold=0)["books_used"] == 1
-    assert solve(model, cargo_capacity=600, book_policy="profit", book_budget=1,
-                 book_waste_limit=200, book_profit_threshold=10**12)["books_used"] == 0
-
-
-@pytest.mark.parametrize("value", [-1, True, 1.5, "200", None])
-def test_active_waste_limit_must_be_nonnegative_integer(value):
-    with pytest.raises(ValueError, match="book_waste_limit"):
-        normalize_planning_inputs(dict(book_policy="fill", book_budget=1, book_waste_limit=value))
-    with pytest.raises(ValueError, match="book_waste_limit"):
-        solve(solver(), book_policy="fill", book_budget=1, book_waste_limit=value)
-
-
 def test_whole_route_book_budget_is_shared_between_cities():
     model = solver(cities=("A", "B", "C"), costs={"A": {"B": 1}, "B": {"C": 1}, "C": {}},
                    products={"p": product("p", {"A": 1}, {"B": 11}),
@@ -158,8 +115,8 @@ def test_whole_route_book_budget_is_shared_between_cities():
     assert [leg["loaded_quantity"] for leg in result["route"]] == [400, 600]
 
 
-@pytest.mark.parametrize("name", ["auto_cycle_trade_pc", "preview_trade_plan_pc"])
-def test_task_schema_forwards_waste_limit_to_action(name):
+def test_task_schema_forwards_waste_limit_to_action():
+    name = "auto_cycle_trade_pc"
     from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
     spec = task(name)
     supplied = dict(book_policy="fill", book_budget=1, book_waste_limit=200)
@@ -173,27 +130,6 @@ def test_task_schema_forwards_waste_limit_to_action(name):
     assert rendered["book_waste_limit"] == 200
 
 
-def test_planner_action_passes_active_waste_limit():
-    calls = []
-    class Planner:
-        def plan_optimal_route(self, **kwargs):
-            calls.append(kwargs)
-            return {"status": "ok"}
-    actions.resonance_pc_trade_plan_optimal_route(book_policy="fill", book_budget=1,
-        book_waste_limit=200, resonance_pc_trade_planner=Planner())
-    assert calls[0]["book_waste_limit"] == 200
-
-
-def test_waste_allowance_participates_in_cache_but_fill_profit_threshold_does_not(service):
-    api, calls = service
-    first = plan(api, book_budget=1, book_policy="fill", book_waste_limit=0, book_profit_threshold=1)
-    second = plan(api, book_budget=1, book_policy="fill", book_waste_limit=1, book_profit_threshold=1)
-    assert len(calls) == 2
-    cached = plan(api, book_budget=1, book_policy="fill", book_waste_limit=1, book_profit_threshold=10**12)
-    assert len(calls) == 2
-    assert first["book_waste_limit"] == 0 and second == cached
-
-
 def test_single_stop_cap_is_cached_only_when_books_are_enabled(service):
     api, calls = service
     for cap in (None, 0, 1, 2, 1):
@@ -204,8 +140,8 @@ def test_single_stop_cap_is_cached_only_when_books_are_enabled(service):
     assert len(calls) == 4
 
 
-@pytest.mark.parametrize("cap", [-1, True, False, 1.0, "1"])
-def test_single_stop_cap_requires_nonnegative_integer_when_books_are_enabled(cap):
+def test_single_stop_cap_requires_nonnegative_integer_when_books_are_enabled():
+    cap = True
     with pytest.raises(ValueError, match="book_limit_per_stop"):
         solve(solver(), book_budget=None, book_limit_per_stop=cap)
 

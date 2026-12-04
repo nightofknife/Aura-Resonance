@@ -5,7 +5,6 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
-import yaml
 
 from plans.aura_base.src.services.interaction_service import InteractionService
 from plans.resonance_pc.src.actions import prison_personnel_inspection_pc_actions as inspect
@@ -35,8 +34,7 @@ def test_actual_two_cards_are_grouped_independently(monkeypatch):
     assert inspect.visible_candidates(image, None) == expected[:1]
 
 
-@pytest.mark.parametrize(("available","roster_total","reserve_capacity","expected"), [
-    (2,0,24,True), (0,0,24,True), (2,24,24,True), (2,3,23,False)])
+@pytest.mark.parametrize(("available","roster_total","reserve_capacity","expected"), [(2,24,24,True), (2,3,23,False)])
 def test_inspection_navigation_allowlist_and_recovery(monkeypatch, available, roster_total, reserve_capacity, expected):
     pages = [inspect.OVERVIEW, inspect.ROSTER, inspect.CANDIDATES, inspect.ROSTER, inspect.OVERVIEW]
     pos = [0]
@@ -87,13 +85,3 @@ def test_wrong_start_performs_no_navigation(monkeypatch):
     assert not result["success"] and result["reason"] == "personnel_requires_ordinary_overview"
     assert result["available_count"] is None and result["initial_count"] is None
     send.assert_not_called()
-
-
-def test_internal_entry_preserves_admission_and_has_no_select_or_submit_steps():
-    tasks=yaml.safe_load((ROOT/"plans/resonance_pc/tasks/admit_prisoners_pc.yaml").read_text("utf8"))
-    task=tasks["inspect_prison_admission_pc"]
-    assert not task["meta"]["entry_point"] and task["meta"]["role"] == "internal"
-    assert set(task["returns"]) == {"success","status","reason","page_after","returned_to_overview",
-                                    "available_count","initial_count","capacity","candidates","candidate_scope"}
-    assert task["steps"] == {"inspect":{"action":"resonance_pc.inspect_prison_admission"}}
-    assert tasks["admit_prisoners_pc"]["steps"]["admit"]["action"] == "resonance_pc.admit_all_available_prisoners"

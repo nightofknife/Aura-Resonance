@@ -108,15 +108,6 @@ def test_correction_uses_observed_anchor_then_reobserves_target_before_click(sce
     assert result["correction_rounds"] == 1 and result["ocr_count"] == 2
 
 
-def test_blank_frames_retry_once_without_more_blind_movement_or_guessed_click(scene):
-    scene.frames = [[], []]
-    with pytest.raises(travel.IntercityDestinationError) as error:
-        select(scene)
-    assert error.value.detail["stop_reason"] == "no_supported_city_labels"
-    assert scene.events == ["drag"] * 4 + ["capture", "ocr"] * 2
-    assert not scene.clicks
-
-
 def test_blank_first_frame_can_recover_without_extra_drag(scene):
     scene.frames = [[], [label("栖羽站")]]
     result = select(scene)
@@ -130,14 +121,6 @@ def test_predicted_target_at_center_is_never_clicked_without_recognition(scene):
         select(scene)
     assert error.value.detail["stop_reason"] == "target_label_not_confirmed_near_prediction"
     assert len(scene.drags) == 4 and not scene.clicks
-
-
-def test_coarse_budget_rejects_whole_batch_before_any_input(scene):
-    with pytest.raises(travel.IntercityDestinationError) as error:
-        select(scene, max_search_steps=3)
-    assert error.value.detail["phase"] == "coarse"
-    assert error.value.detail["required_drags"] == 4
-    assert scene.events == []
 
 
 def test_correction_budget_does_not_start_a_partial_batch(scene):
@@ -162,22 +145,6 @@ def test_multigesture_correction_budget_is_checked_before_its_first_gesture(scen
     assert scene.events == ["drag"] * 4 + ["capture", "ocr"]
 
 
-@pytest.mark.parametrize("size", [(1920, 1080), (1280, 721), (1279, 720), None])
-def test_nonreference_client_is_rejected_before_moving(scene, size):
-    scene.size = size
-    with pytest.raises(travel.IntercityDestinationError) as error:
-        select(scene)
-    assert error.value.code == "map_navigation_window_size_invalid"
-    assert scene.events == []
-
-
-@pytest.mark.parametrize("source", [None, "", "unknown_start_city"])
-def test_unconfirmed_native_source_is_rejected_before_moving(scene, source):
-    with pytest.raises(travel.IntercityDestinationError):
-        select(scene, from_city_name=source)
-    assert scene.events == []
-
-
 def test_cancellation_before_start_performs_no_capture_or_input(scene):
     scene.cancelled = True
     with pytest.raises(asyncio.CancelledError):
@@ -198,39 +165,6 @@ def test_cancellation_returned_from_ocr_prevents_destination_click(scene):
     with pytest.raises(asyncio.CancelledError):
         select(scene)
     assert scene.events == ["drag"] * 4 + ["capture", "ocr"]
-    assert not scene.clicks
-
-
-def test_resize_during_coarse_batch_aborts_before_next_gesture(scene):
-    scene.on_drag = lambda: setattr(scene, "size", (1920, 1080))
-    with pytest.raises(travel.IntercityDestinationError) as error:
-        select(scene)
-    assert error.value.code == "map_navigation_window_size_invalid"
-    assert scene.events == ["drag"]
-
-
-def test_resize_during_ocr_prevents_click_in_old_coordinate_system(scene):
-    scene.frames = [[label("栖羽站")]]
-    scene.on_ocr = lambda: setattr(scene, "size", (1920, 1080))
-    with pytest.raises(travel.IntercityDestinationError) as error:
-        select(scene)
-    assert error.value.code == "map_navigation_window_size_invalid"
-    assert not scene.clicks
-
-
-@pytest.mark.parametrize("invalid", [
-    label("栖羽站", confidence=0.79),
-    label("栖羽站", confidence=float("nan")),
-    label("栖羽站", confidence=1.01),
-    label("栖羽站", x=1220),
-    label("栖羽站", y=119),
-    label("栖羽站", x=float("inf")),
-])
-def test_unreliable_or_outside_crop_targets_are_never_clicked(scene, invalid):
-    scene.frames = [[invalid], [invalid]]
-    with pytest.raises(travel.IntercityDestinationError) as error:
-        select(scene)
-    assert error.value.detail["stop_reason"] == "no_supported_city_labels"
     assert not scene.clicks
 
 

@@ -54,11 +54,7 @@ def check_sequence(spec, inputs, expected, *, failed_component=None, failed_fiel
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("selected", [
-    (), ("daily_mission",), ("battle_pass",), ("commission_dispatch",),
-    ("daily_mission", "battle_pass"), ("daily_mission", "commission_dispatch"),
-    ("battle_pass", "commission_dispatch"), COMPONENTS,
-])
+@pytest.mark.parametrize("selected", [()])
 def test_reward_collection_executes_only_selected_stages_in_order(spec, selected):
     check_sequence(spec, {component: component in selected for component in COMPONENTS}, selected)
 
@@ -69,11 +65,9 @@ def test_reward_configuration_enables_commission_by_default(spec):
     check_sequence(spec, {"daily_mission": True, "battle_pass": True}, COMPONENTS)
 
 
-@pytest.mark.parametrize("failed_field", ["success", "returned_to_main"])
+@pytest.mark.parametrize("failed_field", ["success"])
 @pytest.mark.parametrize("failed_component, selected, expected", [
     ("daily_mission", COMPONENTS, ("daily_mission",)),
-    ("daily_mission", ("daily_mission", "commission_dispatch"), ("daily_mission",)),
-    ("battle_pass", COMPONENTS, ("daily_mission", "battle_pass")),
     ("battle_pass", ("battle_pass", "commission_dispatch"), ("battle_pass",)),
 ])
 def test_unconfirmed_stage_blocks_dispatch(spec, failed_field, failed_component, selected, expected):

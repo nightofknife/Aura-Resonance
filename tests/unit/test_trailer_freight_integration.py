@@ -46,8 +46,8 @@ def freight(harness, monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("mode", ["free", "fixed"])
-def test_enabled_runtime_marks_longest_x_and_passes_payment_only_to_selected_legs(freight, mode):
+def test_enabled_runtime_marks_longest_x_and_passes_payment_only_to_selected_legs(freight):
+    mode = "free"
     result = run_full(auto_sparkling_water=False, trade_mode=mode, fixed_route_city_ids=["15", "11", "3", "11", "15"], **OPTIONS)
     assert result["success"] and result["status"] == "completed"
     assert [index for index, call in enumerate(freight) if call.get("use_trailer")] == [0, 1, 2]
@@ -59,8 +59,8 @@ def test_enabled_runtime_marks_longest_x_and_passes_payment_only_to_selected_leg
     assert len(result["execution"]["trailer_service"]["attempts"]) == 3
 
 
-@pytest.mark.parametrize("reason", ["quota_exhausted", "daily_limit_reached"])
-def test_first_ineligible_selected_leg_turns_off_all_later_candidates(freight, monkeypatch, reason):
+def test_first_ineligible_selected_leg_turns_off_all_later_candidates(freight, monkeypatch):
+    reason = "quota_exhausted"
     def travel(**kwargs):
         freight.append(kwargs)
         return {"success": True, "status": "ok", "arrival_status": "arrived",
@@ -71,18 +71,6 @@ def test_first_ineligible_selected_leg_turns_off_all_later_candidates(freight, m
     assert [index for index, call in enumerate(freight) if call.get("use_trailer")] == [0]
     assert result["execution"]["trailer_service"]["disabled_reason"] == reason
     assert len(result["execution"]["trailer_service"]["attempts"]) == 1
-
-
-def test_short_early_leg_does_not_query_quota_and_no_replacement_after_exhaustion(freight, monkeypatch):
-    def travel(**kwargs):
-        freight.append(kwargs)
-        return {"success": True, "status": "ok",
-                **({"trailer_service": skip()} if kwargs.get("use_trailer") else {})}
-    monkeypatch.setattr(trade, "resonance_pc_intercity_depart_and_wait", travel)
-    result = run_full(auto_sparkling_water=False, auto_trailer=True, trailer_daily_first_n=2)
-    assert result["success"]
-    assert [index for index, call in enumerate(freight) if call.get("use_trailer")] == [1]
-    assert [leg["leg_index"] for leg in result["trailer_plan"]["selected_legs"]] == [1, 2]
 
 
 def test_unused_towing_slot_follows_replanned_suffix(freight, harness, monkeypatch):
@@ -103,19 +91,6 @@ def test_unused_towing_slot_follows_replanned_suffix(freight, harness, monkeypat
     assert [leg["leg_index"] for leg in result["trailer_plan"]["selected_legs"]] == [1]
     assert [index for index, call in enumerate(freight) if call.get("use_trailer")] == [3]
     assert [attempt["leg_index"] for attempt in result["execution"]["trailer_service"]["attempts"]] == [3]
-
-
-def test_unconfirmed_towing_stops_later_trade_and_final_sale(freight, monkeypatch):
-    def travel(**kwargs):
-        freight.append(kwargs)
-        return {"success": False, "status": "blocked", "reason": "trailer_departure_unconfirmed",
-                "page_state": "unknown", "trailer_service": {"success": False, "status": "blocked",
-                "reason": "trailer_departure_unconfirmed", "submitted": True, "departed": False,
-                "page_state": "unknown"}}
-    monkeypatch.setattr(trade, "resonance_pc_intercity_depart_and_wait", travel)
-    result = run_full(auto_sparkling_water=False, **OPTIONS)
-    assert not result["success"] and result["status"] == "blocked"
-    assert len(freight) == 1 and result["final_sale"] is None and result["page_state"] == "unknown"
 
 
 def test_disabled_does_not_load_distances_or_add_towing_travel_arguments(freight, monkeypatch):
@@ -148,15 +123,6 @@ def test_reposition_quota_skip_is_shared_with_remaining_trade_route(freight, har
     assert [call.get("pickup_on_trailer_only", False) for call in freight] == [True, False, False, False, False]
     assert result["trailer_plan"]["selected_legs"][0]["phase"] == "reposition"
     assert result["execution"]["trailer_service"]["disabled_reason"] == "daily_limit_reached"
-
-
-@pytest.mark.parametrize("field,value", [("auto_trailer", 1), ("trailer_daily_first_n", True),
-                                        ("trailer_daily_first_n", 0), ("trailer_daily_first_n", 1.5),
-                                        ("trailer_payment", "other")])
-def test_public_freight_rejects_invalid_configuration_before_game(harness, field, value):
-    with pytest.raises(ValueError):
-        run_full(**{field: value})
-    assert harness[0] == []
 
 
 

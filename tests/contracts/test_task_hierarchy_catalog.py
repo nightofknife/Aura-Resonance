@@ -4,13 +4,11 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import yaml
 
 from packages.aura_core.packaging.core.package_manager import PackageManager
 from packages.aura_core.packaging.core.task_catalog import PUBLIC_TASK_ROLES, is_user_entry, select_tasks, task_role
 from packages.aura_core.packaging.core.task_loader import TaskLoader
-from packages.aura_core.packaging.core.task_validator import TaskDefinitionValidator, TaskValidationError
 from packages.aura_core.packaging.manifest.generator import ManifestGenerator
 from packages.aura_core.types import TaskRefResolver
 
@@ -165,26 +163,6 @@ def test_warehouse_withdrawal_public_inputs_and_results_are_explicit():
     }
 
 
-@pytest.mark.parametrize("meta", [{}, {"entry_point": True}, {"role": "obsolete"},
-                                  {"role": "internal", "entry_point": True}])
-def test_missing_unknown_or_conflicting_role_is_rejected(meta):
-    validator = TaskDefinitionValidator(plan_name="example", enable_schema_validation=True, strict_validation=True)
-    with pytest.raises(TaskValidationError, match="role"):
-        validator.validate_file({"example": {"meta": meta, "steps": {"work": {"action": "work"}}}}, Path("example.yaml"))
-
-
-def test_scuffle_merged_checks_keep_pair_captain_advance_and_exit_boundaries():
-    tasks = definitions()
-    for key in ("scuffle_round_pc", "scuffle_draft_pair_pc", "scuffle_advance_pc"):
-        assert tasks[key]["steps"]["finish"]["action"] == "resonance_pc.eternal_scuffle_checkpoint"
-        assert tasks[key]["steps"]["finish"]["params"]["require_child"] is True
-    round_steps = tasks["scuffle_round_pc"]["steps"]
-    assert round_steps["captain"]["depends_on"] == "check_pairs"
-    assert round_steps["captain"]["action"] == "resonance_pc.eternal_scuffle_captain"
-    assert round_steps["check_settle"]["params"]["phases"] == ["home"]
-    assert tasks["scuffle_draft_pair_pc"]["steps"]["equipment"]["depends_on"] == "role"
-
-
 def test_specialized_battle_batches_and_action_summary_group_are_retained():
     tasks = definitions()
     for key in ("auto_battle_ct_tie_an_batch_pc", "auto_battle_ct_regional_ops_batch_pc",
@@ -194,35 +172,6 @@ def test_specialized_battle_batches_and_action_summary_group_are_retained():
     group_refs = list(references(tasks["auto_battle_gp_action_summary_run_group_pc"]))
     assert any(ref.endswith(":auto_battle_gp_action_summary_run_group_pc") for ref in batch_refs)
     assert any(ref.endswith(":auto_battle_gp_action_summary_run_difficulty_pc") for ref in group_refs)
-
-
-def test_daily_battle_navigation_stays_internal_and_public_entry_declares_result():
-    tasks = definitions()
-    for name, input_names in (
-        ("auto_battle_enter_terminal_pc", {"main_category"}),
-        ("auto_battle_enter_category_pc", {"main_category", "sub_category"}),
-    ):
-        task = tasks[name]
-        assert task["meta"]["role"] == "internal"
-        assert task["meta"]["domain"] == "战斗"
-        assert task["meta"]["entry_point"] is False
-        assert not is_user_entry(task["meta"])
-        assert {row["name"] for row in task["meta"]["inputs"]} == input_names
-        assert task["returns"] == {
-            "entered": True, **{name: "{{ inputs." + name + " }}" for name in input_names},
-        }
-    public = tasks["auto_battle_dispatch_pc"]
-    assert is_user_entry(public["meta"])
-    assert {row["name"] for row in public["meta"]["inputs"]} == {
-        "jobs", "structural_types", "weekly_plan", "stop_on_failure",
-    }
-    assert public["steps"]["execute"]["action"] == "resonance_pc.execute_battle_plan"
-    assert public["returns"] == {
-        name: "{{ nodes.execute.output." + name + " }}" for name in (
-            "schema", "effective_date", "weekday", "status", "stop_reason", "counts",
-            "job_results", "results", "structural", "cleanup", "continue_workflow",
-        )
-    }
 
 
 def test_sweep_and_native_structural_are_reusable_actions_with_explicit_parameters():

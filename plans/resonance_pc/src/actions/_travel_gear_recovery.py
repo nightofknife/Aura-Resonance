@@ -14,6 +14,7 @@ from packages.aura_core.observability.logging.core_logger import logger
 
 from ._intercity_map_geometry import REFERENCE_CLIENT
 from ._operation_progress import observe_operation
+from packages.aura_core.scheduler.run_control import business_monotonic
 
 
 _TEMPLATES = Path(__file__).resolve().parents[2] / "templates/navigation/travel"
@@ -98,13 +99,13 @@ class TravelGearRecovery:
 
     def _click_drive(self, point: tuple[int, int], deadline: float) -> None:
         self.check_cancelled()
-        if time.monotonic() >= deadline:
+        if business_monotonic(time.monotonic) >= deadline:
             return
         self._attempt += 1
         logger.info("[TravelGear] click D attempt=%s point=%s", self._attempt, point)
         self.app.click(x=point[0], y=point[1])
         self._pending_drive_point = point
-        self.next_check_at = time.monotonic() + _CONFIRM_DELAY
+        self.next_check_at = business_monotonic(time.monotonic) + _CONFIRM_DELAY
 
     def _resume_pickup(self) -> None:
         logger.info("[TravelGear] D confirmed; resume pickup")
@@ -126,7 +127,7 @@ class TravelGearRecovery:
         logger.info("[TravelGear] D unconfirmed; keep pickup paused")
 
     def tick(self, deadline: float) -> None:
-        now = time.monotonic()
+        now = business_monotonic(time.monotonic)
         if now >= deadline or now < self.next_check_at:
             return
         if now >= self.next_check_at + _CHECK_INTERVAL:

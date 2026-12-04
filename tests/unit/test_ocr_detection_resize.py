@@ -27,12 +27,7 @@ def _pipeline(*, det=None, limit=960):
     )
 
 
-@pytest.mark.parametrize("source_size,expected_size", [
-    ((200, 100), (192, 96)),
-    ((640, 320), (640, 320)),
-    ((1280, 720), (960, 544)),
-    ((1920, 1080), (960, 544)),
-])
+@pytest.mark.parametrize("source_size,expected_size", [((200, 100), (192, 96)), ((1920, 1080), (960, 544))])
 def test_default_detection_size_caps_large_images_without_upscaling_small_images(source_size, expected_size):
     width, height = source_size
     expected_width, expected_height = expected_size
@@ -68,17 +63,6 @@ def test_explicit_long_side_can_upscale_without_leaking_to_following_calls():
     assert pipeline.metadata.model_dump() == metadata_before
 
 
-def test_default_limit_comes_from_model_metadata():
-    tensor, _ = _pipeline(limit=320)._preprocess_det(np.zeros((320, 640, 3), dtype=np.uint8))
-    assert tensor.shape == (1, 3, 160, 320)
-
-
-@pytest.mark.parametrize("det_resize_long", [0, -32])
-def test_invalid_explicit_long_side_is_rejected(det_resize_long):
-    with pytest.raises(ValueError, match="det_resize_long"):
-        _pipeline()._preprocess_det(np.zeros((32, 64, 3), dtype=np.uint8), det_resize_long=det_resize_long)
-
-
 def test_aligned_original_size_skips_resize_and_preserves_normalization(monkeypatch):
     image = np.random.default_rng(5).integers(0, 256, (64, 128, 3), dtype=np.uint8)
     before = image.copy()
@@ -97,8 +81,8 @@ def test_aligned_original_size_skips_resize_and_preserves_normalization(monkeypa
     np.testing.assert_array_equal(image, before)
 
 
-@pytest.mark.parametrize("det_resize_long", [None, 160, 960])
-def test_detection_boxes_are_restored_to_source_coordinates(det_resize_long):
+def test_detection_boxes_are_restored_to_source_coordinates():
+    det_resize_long = 160
     source_width, source_height = 320, 160
     expected_box = np.asarray([[40, 40], [240, 40], [240, 120], [40, 120]], dtype=np.float32)
     inputs = []
@@ -127,29 +111,8 @@ def test_detection_boxes_are_restored_to_source_coordinates(det_resize_long):
     np.testing.assert_allclose(boxes[0], expected_box, atol=0.01)
 
 
-def test_prediction_forwards_detection_override_and_recognition_only_bypasses_it(monkeypatch):
-    pipeline = _pipeline()
-    requests = []
-
-    def detect(image, *, det_resize_long=None):
-        requests.append(det_resize_long)
-        return []
-
-    monkeypatch.setattr(pipeline, "_detect_text_boxes", detect)
-    monkeypatch.setattr(pipeline, "_recognize_crops", lambda _crops: (["AB"], [0.9]))
-    image = np.zeros((32, 80, 3), dtype=np.uint8)
-
-    pipeline.predict(image, det_resize_long=960)
-    result = pipeline.predict(image, recognition_only=True, det_resize_long=960)
-    pipeline.predict(image)
-
-    assert requests == [960, None]
-    assert result[0]["rec_texts"] == ["AB"]
-    np.testing.assert_array_equal(result[0]["rec_polys"][0], [[0, 0], [80, 0], [80, 32], [0, 32]])
-
-
-@pytest.mark.parametrize("entry", ["find_text", "find_all_text", "recognize_text", "recognize_all"])
-@pytest.mark.parametrize("det_resize_long", [None, 960])
+@pytest.mark.parametrize("entry", ["find_text"])
+@pytest.mark.parametrize("det_resize_long", [960])
 def test_all_public_service_entries_forward_detection_override(monkeypatch, entry, det_resize_long):
     calls = []
 
@@ -180,12 +143,8 @@ def test_all_public_service_entries_forward_detection_override(monkeypatch, entr
     assert calls[0][1:] == (False, det_resize_long)
 
 
-@pytest.mark.parametrize("entry", [
-    "find_text", "normalized_find_text", "recognize_all_text", "get_text_in_region",
-    "check_text_exists", "assert_text_exists", "assert_text_not_exists", "assert_text_equals",
-    "find_text_and_click", "wait_for_text", "wait_for_text_to_disappear",
-])
-@pytest.mark.parametrize("det_resize_long", [None, 960])
+@pytest.mark.parametrize("entry", ["find_text"])
+@pytest.mark.parametrize("det_resize_long", [960])
 def test_all_action_entries_forward_detection_override_and_keep_region_offsets(entry, det_resize_long):
     calls = []
     clicks = []

@@ -32,6 +32,7 @@ internal static partial class ProgressIntegrity
 
         CheckEventOwnership(events, start);
         CheckReplanning(events, plans[1], start, middle);
+        CheckDeferredPassengerStartup(events, plans[1], middle);
         CheckTrailer(events, start, middle);
         CheckTrade(events, start);
         CheckFocusReceipts(events);
@@ -77,6 +78,34 @@ internal static partial class ProgressIntegrity
         Require(model.Apply(next, false), "rejected packets consumed the correct packet's sequence");
         var active = model.TreeSnapshot("running").ActiveNodeId;
         Require(active.EndsWith("/sparkling_water/consume", StringComparison.Ordinal), "focus missed the accepted cup event");
+    }
+
+    private static void CheckDeferredPassengerStartup(List<JsonObject> events, JsonObject nextPlan, string city)
+    {
+        var model = Before(events, nextPlan);
+        var observed = Copy(nextPlan);
+        var payload = Payload(observed);
+        payload["stage"] = "passenger_startup";
+        payload["state"] = "completed";
+        payload["city_index"] = 1;
+        payload["current_city"] = city;
+        payload["data"] = new JsonObject { ["route_revision"] = model.Revision,
+            ["passenger"] = new JsonObject { ["status"] = "active", ["activation_visit_index"] = 1 } };
+        var revision = model.Revision;
+        var startupId = $"freight/visit/1/{city}/passenger_startup";
+        Require(model.Apply(observed, false) && Node(model, startupId).State == "completed",
+            "deferred passenger startup did not attach to its arrival visit");
+        Require(model.Revision == revision, "passenger startup advanced the route revision");
+        var children = Node(model, $"freight/visit/1/{city}").Children.Select(node => node.Id).ToList();
+        var arrivalOffset = children.FindIndex(id => id.EndsWith("/arrival", StringComparison.Ordinal));
+        var saleOffset = children.FindIndex(id => id.EndsWith("/sell", StringComparison.Ordinal));
+        Require(arrivalOffset >= 0 && arrivalOffset < children.IndexOf(startupId) && children.IndexOf(startupId) < saleOffset,
+            "passenger startup must be between arrival and sale in the station tree");
+
+        var replan = Copy(nextPlan);
+        SetSequence(replan, Sequence(observed) + 1);
+        Require(model.Apply(replan, false) && Node(model, startupId).State == "completed",
+            "new route revision lost the confirmed passenger startup step");
     }
 
     private static void CheckReplanning(List<JsonObject> events, JsonObject secondPlan, string start, string middle)

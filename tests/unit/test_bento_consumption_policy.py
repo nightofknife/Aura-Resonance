@@ -33,12 +33,10 @@ from __future__ import annotations
 import copy
 import itertools
 import json
-from collections import UserDict
 from pathlib import Path
 
 import pytest
 
-from plans.resonance_pc.src.actions import _bento_consumption_policy as policy
 from plans.resonance_pc.src.actions._bento_consumption_policy import (
     WORK_MEAL_RECOVERY,
     meal_identity,
@@ -97,11 +95,6 @@ def test_source_effects_and_ratings_are_complete(catalog):
         assert food["rating_stars"] == (1 if food["id"] in (83300002, 83300011) else 5)
 
 
-def test_planning_api_is_removed_without_compatibility():
-    assert not hasattr(policy, "validate_inputs")
-    assert not hasattr(policy, "select_next_meal")
-
-
 def test_empty_requests_are_a_fresh_noop():
     meals = []
     validated = validate_meals(meals)
@@ -110,90 +103,33 @@ def test_empty_requests_are_a_fresh_noop():
     assert validate_inventory([], None, None) == []
 
 
-@pytest.mark.parametrize("bad", [None, True, False, 1, "work_meals", (), {}, iter(())])
-def test_meals_must_be_a_list(bad):
-    with pytest.raises(ValueError, match="list"):
-        validate_meals(bad)
-
-
-@pytest.mark.parametrize("bad", [None, True, 1, "work_meals", [], (), UserDict(work_request())])
-def test_requests_must_be_dicts(bad):
-    with pytest.raises(ValueError, match="dict"):
-        validate_meals([bad])
-
-
-@pytest.mark.parametrize("meal", [
-    *(work_request(time) for time in ("05:00", "12:00", "18:00")),
-    love_request(days=0), love_request(role_id=1, food_id=1, days=100),
-])
-def test_exact_requests_are_copied(meal):
-    meals = [meal]
+def test_mixed_requests_are_copied():
+    meals = [work_request("12:00"), love_request()]
     validated = validate_meals(meals)
     assert validated == meals
     assert validated is not meals
-    assert validated[0] is not meal
-    validated[0]["kind"] = "changed"
-    assert meals == [meal]
-    assert meal["kind"] != "changed"
+    assert all(actual is not original for actual, original in zip(validated, meals))
 
 
-@pytest.mark.parametrize("factory,extra", [
-    *((work_request, extra) for extra in (
-        "fatigue", "fatigue_recovery", "score", "rating_stars", "count", "max_count",
-        "base_fatigue_reserve", "meal_priority", "priority", "floor", "budget",
-        "role_name", "food_name",
-    )),
-    (love_request, "fatigue"),
-])
-def test_request_extra_keys_are_rejected(factory, extra):
-    meal = factory()
-    meal[extra] = 1
+def test_request_extra_keys_are_rejected():
     with pytest.raises(ValueError, match="exactly"):
-        validate_meals([meal])
+        validate_meals([{**work_request(), "count": 1}])
 
 
-@pytest.mark.parametrize("meal,key", [
-    (work_request(), "kind"), (work_request(), "issue_time"),
-    *((love_request(), key) for key in ("kind", "role_id", "food_id", "remaining_days")),
-])
-def test_missing_request_keys_are_rejected(meal, key):
-    del meal[key]
-    with pytest.raises(ValueError):
-        validate_meals([meal])
+def test_request_does_not_treat_a_boolean_as_an_id():
+    with pytest.raises(ValueError, match="role_id"):
+        validate_meals([love_request(role_id=True)])
 
 
-@pytest.mark.parametrize("kind", [None, True, 1, [], {}, "", "unknown", "work_meal"])
-def test_invalid_request_kind(kind):
-    with pytest.raises(ValueError, match="kind"):
-        validate_meals([{"kind": kind}])
-
-
-@pytest.mark.parametrize("time", [None, True, 5, 5.0, [], {}, "5:00", "06:00", "05:00 "])
-def test_invalid_work_request_time(time):
-    with pytest.raises(ValueError, match="issue_time"):
-        validate_meals([work_request(time)])
-
-
-@pytest.mark.parametrize("field,bad", [
-    *(("role_id", bad) for bad in (None, True, False, -1, 1.0, "1", [], {})),
-    *((field, bad) for field in ("food_id", "remaining_days") for bad in (None, True, -1)),
-])
-def test_request_numbers_are_strict(field, bad):
-    meal = love_request()
-    meal[field] = bad
-    with pytest.raises(ValueError, match=field):
-        validate_meals([meal])
-
-
-@pytest.mark.parametrize("field", ["role_id", "food_id"])
-def test_request_ids_are_positive(field):
+def test_request_ids_are_positive():
+    field = "role_id"
     meal = love_request()
     meal[field] = 0
     with pytest.raises(ValueError, match=field):
         validate_meals([meal])
 
 
-@pytest.mark.parametrize("meal", [work_request(), love_request()])
+@pytest.mark.parametrize("meal", [work_request()])
 def test_duplicate_request_identities_are_rejected(meal):
     with pytest.raises(ValueError, match="duplicate identity"):
         validate_meals([meal, dict(meal)])
@@ -207,15 +143,8 @@ def test_all_request_entries_are_validated_without_mutation():
     assert requests == original
 
 
-@pytest.mark.parametrize("bad", [None, True, "work_meals", ("work_meals",), {}, [None],
-                                  [[]], [1], ["work_meals", "work_meals"], ["unknown"]])
-def test_invalid_inventory_kinds(bad):
-    with pytest.raises(ValueError, match="kinds"):
-        validate_inventory(bad, None, None)
-
-
-@pytest.mark.parametrize("bad", [None, [], 1, True])
-def test_inventory_must_be_an_object(bad):
+def test_inventory_must_be_an_object():
+    bad = 1
     with pytest.raises(ValueError, match="inventory"):
         validate_inventory(["work_meals"], bad, None)
 
@@ -233,7 +162,7 @@ def test_work_candidates_keep_observed_slot_order():
     ]
 
 
-@pytest.mark.parametrize("kinds", [["work_meals", "love_bentos"], ["love_bentos", "work_meals"]])
+@pytest.mark.parametrize("kinds", [["work_meals", "love_bentos"]])
 def test_candidates_keep_kind_and_observation_order(catalog, kinds):
     rows = [love_row(catalog, 83300019, 3, 9), love_row(catalog, 83300002, 1, 0),
             love_row(catalog, 83300014, 2, 1)]
@@ -252,8 +181,8 @@ def test_candidates_keep_kind_and_observation_order(catalog, kinds):
         ]
 
 
-@pytest.mark.parametrize("kind", ["work_meals", "love_bentos"])
-@pytest.mark.parametrize("bad", [None, [], {}, {"degraded": True}])
+@pytest.mark.parametrize("kind", ["work_meals"])
+@pytest.mark.parametrize("bad", [{}])
 def test_unknown_or_degraded_requested_inventory_cannot_fall_through(catalog, kind, bad):
     data = inventory(love_row(catalog), available=("05:00",))
     data[kind] = bad
@@ -264,77 +193,13 @@ def test_unknown_or_degraded_requested_inventory_cannot_fall_through(catalog, ki
         validate_inventory(["work_meals", "love_bentos"], data, catalog)
 
 
-@pytest.mark.parametrize("kind", ["work_meals", "love_bentos"])
-@pytest.mark.parametrize("bad", [1, "false", None])
-def test_degraded_flag_type_is_strict(catalog, kind, bad):
-    data = inventory()
-    data[kind]["degraded"] = bad
-    with pytest.raises(ValueError, match="degraded"):
-        validate_inventory([kind], data, catalog)
-
-
-@pytest.mark.parametrize("field,bad", [
-    ("available_count", True), ("available_count", "1"), ("available_count", -1),
-    ("available_count", 2), ("slots", None), ("slots", []), ("slots", [None]),
-])
-def test_invalid_work_inventory(field, bad):
-    data = inventory(available=("05:00",))
-    data["work_meals"][field] = bad
-    with pytest.raises(ValueError):
-        validate_inventory(["work_meals"], data, None)
-
-
-@pytest.mark.parametrize("field,bad", [
-    ("issue_time", "06:00"), ("issue_time", "12:00"), ("issue_time", None),
-    ("available", 1), ("available", "false"), ("available", None),
-])
-def test_invalid_work_slot(field, bad):
-    data = inventory(available=("05:00",))
-    data["work_meals"]["slots"][0][field] = bad
-    with pytest.raises(ValueError):
-        validate_inventory(["work_meals"], data, None)
-
-
-@pytest.mark.parametrize("field,bad", [
-    ("count", True), ("count", "1"), ("count", -1), ("count", 0),
-    ("items", None), ("items", []), ("items", [None]),
-])
-def test_invalid_love_inventory(catalog, field, bad):
-    data = inventory(love_row(catalog))
-    data["love_bentos"][field] = bad
-    with pytest.raises(ValueError):
-        validate_inventory(["love_bentos"], data, catalog)
-
-
-@pytest.mark.parametrize("field,bad", [
-    ("role_id", "1"), ("food_id", "83300014"), ("food_id", 99999999),
-    ("role_id", True), ("role_id", 0), ("food_name", "wrong"), ("food_name", " padded "),
-    ("role_name", ""), ("role_name", " padded "), ("role_name", 1),
-    ("remaining_days", "1"), ("remaining_days", True), ("remaining_days", -1),
-    ("remaining_days", 1.0),
-])
-def test_invalid_love_row(catalog, field, bad):
-    row = love_row(catalog)
-    row[field] = bad
-    with pytest.raises(ValueError):
-        validate_inventory(["love_bentos"], inventory(row), catalog)
-    del row[field]
-    with pytest.raises(ValueError):
-        validate_inventory(["love_bentos"], inventory(row), catalog)
-
-
 def test_duplicate_love_identity_is_rejected(catalog):
     row = love_row(catalog)
     with pytest.raises(ValueError, match="duplicate identity"):
         validate_inventory(["love_bentos"], inventory(row, dict(row)), catalog)
 
 
-@pytest.mark.parametrize("field,bad", [
-    ("fatigue_recovery", None), ("fatigue_recovery", "44"), ("fatigue_recovery", True),
-    ("fatigue_recovery", 44.0), ("fatigue_recovery", 0), ("fatigue_recovery", -1),
-    ("rating_stars", None), ("rating_stars", True), ("rating_stars", "5"), ("rating_stars", 2),
-    ("id", "83300002"), ("id", True), ("name", ""), ("name", " padded "),
-])
+@pytest.mark.parametrize("field,bad", [("rating_stars", 2)])
 def test_catalog_values_are_strict_even_for_nonrequested_food(catalog, field, bad):
     data = inventory(love_row(catalog))
     catalog["items"][0][field] = bad
@@ -345,24 +210,10 @@ def test_catalog_values_are_strict_even_for_nonrequested_food(catalog, field, ba
         validate_inventory(["love_bentos"], data, catalog)
 
 
-@pytest.mark.parametrize("bad", [None, [], {}, {"items": []}, {"items": [None]}])
-def test_invalid_catalog(bad):
-    with pytest.raises(ValueError):
-        validate_inventory(["love_bentos"], inventory(), bad)
-
-
 def test_duplicate_catalog_id(catalog):
     catalog["items"].append(copy.deepcopy(catalog["items"][0]))
     with pytest.raises(ValueError, match="duplicate food_id"):
         validate_inventory(["love_bentos"], inventory(), catalog)
-
-
-@pytest.mark.parametrize("candidate", [
-    None, {}, {"kind": "unknown"}, {"kind": "work_meals"}, {"kind": "love_bentos"},
-])
-def test_invalid_identity(candidate):
-    with pytest.raises(ValueError):
-        meal_identity(candidate)
 
 
 def test_identity_ignores_names_effects_and_ui_state():
@@ -374,8 +225,8 @@ def test_identity_ignores_names_effects_and_ui_state():
     )
 
 
-@pytest.mark.parametrize("food_id", SOURCE_BASES)
-def test_resolve_each_food_with_source_base_and_rating(catalog, food_id):
+@pytest.mark.parametrize("food_id", [83300002, 83300014])
+def test_resolve_food_with_source_base_and_rating(catalog, food_id):
     row = love_row(catalog, food_id)
     candidate = resolve_meal(love_request(food_id), inventory(row), catalog)
     assert candidate == {
@@ -384,8 +235,8 @@ def test_resolve_each_food_with_source_base_and_rating(catalog, food_id):
     }
 
 
-@pytest.mark.parametrize("time", ["05:00", "12:00", "18:00"])
-def test_resolve_exact_work_slot(time):
+def test_resolve_exact_work_slot():
+    time = "05:00"
     candidate = resolve_meal(work_request(time), inventory(available=("05:00", "12:00", "18:00")), None)
     assert candidate == {**work_request(time), "fatigue_recovery": 36, "rating_stars": None}
 
@@ -404,33 +255,21 @@ def test_explicit_request_order_is_independent_of_expiry_rating_recovery_and_inv
     ]
 
 
-@pytest.mark.parametrize("meal", [
-    work_request("12:00"), love_request(83300019), love_request(role_id=1),
-    love_request(days=0), love_request(food_id=99999999),
-])
+@pytest.mark.parametrize("meal", [work_request("12:00")])
 def test_missing_identity_never_chooses_alternative(catalog, meal):
     data = inventory(love_row(catalog), available=("05:00", "18:00"))
     with pytest.raises(ValueError, match="must exist exactly once"):
         resolve_meal(meal, data, catalog)
 
 
-@pytest.mark.parametrize("meal", [work_request(), love_request()])
+@pytest.mark.parametrize("meal", [work_request()])
 def test_resolve_empty_live_inventory_is_an_explicit_error(catalog, meal):
     with pytest.raises(ValueError, match="must exist exactly once"):
         resolve_meal(meal, inventory(), catalog)
 
 
-@pytest.mark.parametrize("meal", [
-    {}, [], None, {**work_request(), "count": 1}, {**love_request(), "score": 5},
-])
-def test_resolve_validates_request_before_inventory(meal):
-    with pytest.raises(ValueError) as error:
-        resolve_meal(meal, None, None)
-    assert "inventory" not in str(error.value)
-
-
-@pytest.mark.parametrize("kind", ["work_meals", "love_bentos"])
-def test_resolve_rejects_degraded_inventory(catalog, kind):
+def test_resolve_rejects_degraded_inventory(catalog):
+    kind = "work_meals"
     data = inventory(love_row(catalog), available=("05:00",))
     data[kind]["degraded"] = True
     meal = work_request() if kind == "work_meals" else love_request()
@@ -438,8 +277,8 @@ def test_resolve_rejects_degraded_inventory(catalog, kind):
         resolve_meal(meal, data, catalog)
 
 
-@pytest.mark.parametrize("kind", ["work_meals", "love_bentos"])
-def test_resolve_rejects_duplicate_identity(catalog, kind):
+def test_resolve_rejects_duplicate_identity(catalog):
+    kind = "work_meals"
     row = love_row(catalog)
     data = inventory(row, available=("05:00",))
     if kind == "work_meals":

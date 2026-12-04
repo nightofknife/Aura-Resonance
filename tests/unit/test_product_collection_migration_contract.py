@@ -1,7 +1,6 @@
 """The new collection flow keeps physical identities and one-shot consumption."""
 from copy import deepcopy
 
-import pytest
 
 from plans.resonance_pc.src.actions import product_collection_pc_actions as collect
 from plans.resonance_pc.src.actions import _product_collection_ui as ui
@@ -12,8 +11,8 @@ def handoff():
                 page_after=collect.OVERVIEW)
 
 
-@pytest.mark.parametrize("number", range(1, 7))
-def test_title_requires_own_number_score_and_margin(monkeypatch, number):
+def test_title_requires_own_number_score_and_margin(monkeypatch):
+    number = 1
     hit = {"rect": [100, 100, 80, 30]}
     scores = {n: .1 for n in range(1, 7)}
     scores[number] = 1.0

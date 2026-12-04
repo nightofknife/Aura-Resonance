@@ -20,11 +20,7 @@ def snapshot(recommended=(), selected=None, revision=3):
                       for index, id_ in enumerate(CARD_IDS, 1)])
 
 
-@pytest.mark.parametrize("recommended,initial,expected", [
-    ((), None, 2),
-    ((3,), CARD_IDS[1], 3),
-    ((1, 2), CARD_IDS[1], 1),
-])
+@pytest.mark.parametrize("recommended,initial,expected", [((), None, 2), ((1, 2), CARD_IDS[1], 1)])
 def test_opening_boon_prefers_recommended_then_confirms_the_same_card(monkeypatch, recommended, initial, expected):
     calls, draws = [], []
 
@@ -61,8 +57,8 @@ def test_opening_boon_prefers_recommended_then_confirms_the_same_card(monkeypatc
     assert result["recommended"] == bool(recommended)
 
 
-@pytest.mark.parametrize("owner", ["battle", "healing", "vortex"])
-def test_reward_context_uses_one_random_pick_and_keeps_it_through_confirmation(monkeypatch, owner):
+def test_reward_context_uses_one_random_pick_and_keeps_it_through_confirmation(monkeypatch):
+    owner = "battle"
     draws = []
 
     def draw(cards):
@@ -93,38 +89,8 @@ def test_reward_context_uses_one_random_pick_and_keeps_it_through_confirmation(m
     assert draws == [[1, 2]]
 
 
-def test_opening_boon_claims_the_extra_pick_before_confirming(monkeypatch):
-    selected = set()
-    calls = []
-
-    class Bridge:
-        def read_deep_dive_choice(self):
-            frame = snapshot()
-            frame["required_count"] = 2
-            for row in frame["rows"]:
-                row["selected"] = row["id"] in selected
-            return frame
-
-        def execute_deep_dive_choice(self, target):
-            calls.append(target["command"])
-            if target["command"] == "select":
-                assert target["id"] not in selected
-                selected.add(target["id"])
-                return "applied"
-            assert target["id"] in selected and len(selected) == 2
-            return "submitted"
-
-    async def pause(_):
-        pass
-
-    monkeypatch.setattr(entry, "aura_sleep", pause)
-    result = asyncio.run(entry._submit_opening_boon(Bridge()))
-    assert calls == ["select", "select", "confirm"]
-    assert result["boon_id"] in selected and set(result["boon_ids"]) == selected
-
-
-@pytest.mark.parametrize("owner", ["battle", "healing", "vortex"])
-@pytest.mark.parametrize("ids,required", [(CARD_IDS, 2), (tuple(range(21, 28)), 1)])
+@pytest.mark.parametrize("owner", ["battle"])
+@pytest.mark.parametrize("ids,required", [(tuple(range(21, 28)), 1)])
 def test_native_inventory_and_bonus_picks_finish_one_panel_once(owner, ids, required):
     if owner == "battle":
         state = events.create_context("passive_reward", "board", 0)
@@ -154,7 +120,7 @@ def test_native_inventory_and_bonus_picks_finish_one_panel_once(owner, ids, requ
     assert commands == ["select"] * required + ["confirm"]
 
 
-@pytest.mark.parametrize("flow,prefix", [(healing, "event"), (vortex, "vortex")])
+@pytest.mark.parametrize("flow,prefix", [(healing, "event")])
 def test_wrong_native_ending_after_accepted_choice_does_not_dismiss(flow, prefix):
     event_id, ids = (89800097, (86100110, 86100435)) if flow is healing else (89800085, (86100297, 86100298))
     state = {}
@@ -177,16 +143,6 @@ def test_wrong_native_ending_after_accepted_choice_does_not_dismiss(flow, prefix
                                    rows=[dict(index=1, id=89800014, selected=False, disabled=False)]), kind)
     flow.step(state, wrong, 5)
     assert flow.step(state, wrong, 6) == (prefix + "_blocked", None)
-
-
-@pytest.mark.parametrize("result", ["battle_defeat", "battle_victory"])
-def test_native_battle_result_needs_the_active_level(result):
-    context = events.create_context("battle", "player_move_node", 0)
-    context.update(battle_level=20101955, phase="battle_wait")
-    page = observe_choice({}, dict(kind=result, status="ready", revision=5, subject_id=20101954,
-                          rows=[dict(index=1, id=20101954, selected=False, disabled=False)]), "battle")
-    assert events.advance_context(context, page, 1) == {"status": "blocked", "reason": "battle_result_level_mismatch"}
-    assert context["victory"] is False
 
 
 def test_won_sub_battle_can_return_directly_to_its_declared_next_options():

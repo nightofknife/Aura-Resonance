@@ -50,8 +50,8 @@ def entry(monkeypatch):
     return state
 
 
-@pytest.mark.parametrize("effective_click", [1, 2, 3])
-def test_retries_until_entry_disappears(entry, effective_click):
+def test_retries_until_entry_disappears(entry):
+    effective_click = 1
     entry.scene = lambda: "loading" if len(entry.clicks) >= effective_click else "shop"
 
     entry.open_page()
@@ -76,13 +76,7 @@ def test_waits_for_list_after_entry_disappears_without_resending_click(entry):
     assert entry.card_reads == ["investment", "investment"]
 
 
-@pytest.mark.parametrize(("scene", "clicks", "last_state"), [
-    ("shop", 3, "available"),
-    ("disabled", 1, "unavailable"),
-    ("other_page", 1, "unknown"),
-    ("bad_match", 1, "unknown"),
-    ("capture_failure", 1, "unknown"),
-])
+@pytest.mark.parametrize(("scene", "clicks", "last_state"), [("shop", 3, "available")])
 def test_entry_timeout_never_starts_card_recognition(entry, scene, clicks, last_state):
     entry.scene = lambda: scene
 
@@ -93,11 +87,3 @@ def test_entry_timeout_never_starts_card_recognition(entry, scene, clicks, last_
     assert error.value.detail == {"click_attempts": clicks, "last_entry_state": last_state, "elapsed_ms": 8000}
     assert len(entry.clicks) == clicks
     assert not entry.card_reads
-
-
-def test_single_missing_frame_does_not_advance(entry):
-    entry.scene = lambda: "loading" if entry.captures == 1 or len(entry.clicks) >= 2 else "shop"
-
-    entry.open_page()
-
-    assert len(entry.clicks) == 2

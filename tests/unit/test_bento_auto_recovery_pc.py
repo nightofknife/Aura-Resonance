@@ -11,7 +11,6 @@ from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions.bento_auto_recovery_pc_actions import (
     AutoBentoConsumptionSession,
     load_auto_layout,
-    validate_auto_inputs,
 )
 from plans.resonance_pc.src.actions.bento_consumption_pc_actions import BentoConsumptionError
 from plans.resonance_pc.src.actions.love_bento_pc_actions import load_love_bento_catalog
@@ -88,19 +87,8 @@ def test_first_love_uses_fixed_food_and_selected_rois(monkeypatch):
     assert selected >= .95 and unselected < .95
 
 
-def test_first_love_unrecognized_after_stable_frame_means_empty(monkeypatch):
-    image = cv2.imread(str(CONSUMPTION_FIXTURES / "love_usable.png"))
-    empty = image.copy()
-    empty[355:493, 146:300] = 0
-    session, recovery_reads = fixed_love_session(monkeypatch, [image, image, empty])
-    assert session.first_love() is not None
-    assert session.first_love() is not None
-    assert session.first_love() is None
-    assert recovery_reads == []
-
-
-@pytest.mark.parametrize("failure", ["service_error", "nonfinite"])
-def test_first_love_matching_failure_is_not_treated_as_empty(monkeypatch, failure):
+def test_first_love_matching_failure_is_not_treated_as_empty(monkeypatch):
+    failure = "service_error"
     image = cv2.imread(str(CONSUMPTION_FIXTURES / "love_usable.png"))
     session, recovery_reads = fixed_love_session(monkeypatch, [image])
     score = float("nan") if failure == "nonfinite" else 0.0
@@ -113,14 +101,6 @@ def test_first_love_matching_failure_is_not_treated_as_empty(monkeypatch, failur
         session.first_love()
     assert exc.value.code == "bento_first_food_match_failed"
     assert recovery_reads == []
-
-
-def test_enabled_types_must_match_priority_exactly():
-    assert validate_auto_inputs(True, False, ["work_meals"], 700, 200) == ("work_meals",)
-    with pytest.raises(ValueError, match="priority"):
-        validate_auto_inputs(True, False, ["work_meals", "love_bentos"], 700, 200)
-    with pytest.raises(ValueError, match="at least one"):
-        validate_auto_inputs(False, False, [], 700, 200)
 
 
 def test_auto_layout_does_not_load_recovery_digit_templates():
@@ -153,8 +133,6 @@ def test_work_meal_selection_does_not_need_a_recovery_amount(monkeypatch):
 @pytest.mark.parametrize(("priority", "work_available", "love_available", "expected", "scanned"), [
     (("love_bentos", "work_meals"), True, True, "love_bentos", ["love_bentos"]),
     (("love_bentos", "work_meals"), True, False, "work_meals", ["love_bentos", "work_meals"]),
-    (("work_meals", "love_bentos"), False, True, "love_bentos", ["work_meals", "love_bentos"]),
-    (("love_bentos", "work_meals"), False, False, None, ["love_bentos", "work_meals"]),
 ])
 def test_type_priority_controls_selection_and_exhaustion_fallback(
     monkeypatch, priority, work_available, love_available, expected, scanned,

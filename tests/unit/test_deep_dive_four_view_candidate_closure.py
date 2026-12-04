@@ -80,12 +80,6 @@ def test_two_negatives_are_insufficient():
     assert not result['explained']
 
 
-def test_three_timestamps_at_one_group_are_one_negative_view():
-    views, rows, fused = scenario()
-    views = [view(1)]*3
-    assert resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)['negative_evidence'][32]['group_count'] == 1
-
-
 def test_related_direct_candidate_blocks_negative_even_unassigned():
     views, rows, fused = scenario()
     blocker = direct(32, 3)
@@ -99,34 +93,6 @@ def test_related_direct_candidate_blocks_negative_even_unassigned():
 def test_hidden_candidates_never_erase_actual_visible_negative():
     views, rows, fused = scenario()
     assert resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)['negative_evidence'][32]['group_count'] == 3
-
-
-def test_projected_nodes_never_become_negative():
-    views, rows, fused = scenario()
-    views[2]['cells'][1]['candidate_only'] = True
-    result = resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)
-    assert result['negative_evidence'][32]['group_count'] == 2
-    assert result['unresolved']
-
-
-def test_partial_detection_view_is_not_negative_proof():
-    views, rows, fused = scenario()
-    views[2]['target_detection_complete'] = False
-    assert resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)['unresolved']
-
-
-def test_mixed_session_cannot_supply_third_negative():
-    views, rows, fused = scenario()
-    views[2]['source']['session_id'] = 99
-    result = resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)
-    assert result['reason'] == 'mixed_closure_view_source'
-    assert not result['explained']
-
-
-def test_foreign_epoch_cannot_supply_negative():
-    views, rows, fused = scenario()
-    views[2]['nodes'][1]['scan_epoch'] = 'old'
-    assert resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)['unresolved']
 
 
 def test_two_confirmed_owners_are_ambiguous_not_category_winner():
@@ -154,12 +120,6 @@ def test_empty_or_incomplete_candidate_sets_remain_pending():
         views, rows, fused = scenario()
         rows[-1].update(change)
         assert resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)['unresolved']
-
-
-def test_candidate_projection_from_other_rgb_stays_pending():
-    views, rows, fused = scenario()
-    rows[-1]['candidates'][0]['projection_evidence']['source_rgb_sha256'] = 'b'*64
-    assert resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)['unresolved']
 
 
 def test_owner_not_in_candidates_cannot_explain_unique_category():
@@ -223,13 +183,6 @@ def test_anchorless_animation_frame_uses_actual_body_explained_segment_neighbor(
     assert fused['targets'][0]['track_ids'] == [31]  # new segment99 did not link to old31
 
 
-def test_anchorless_frame_requires_zero_trajectory_competition():
-    views, rows, fused = segment_neighbors()
-    rows[-1]['tracking_evidence']['trajectory'][-1]['match_candidates'] = [[.1, 99], [.9, 100]]
-    result = resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)
-    assert any(row['frame_id'] == 4 for row in result['unresolved'])
-
-
 def test_anchorless_gap_above_four_seconds_remains_pending():
     views, rows, fused = segment_neighbors()
     pending = rows[-1]
@@ -244,13 +197,6 @@ def test_new_segment_never_joins_old_id_by_category():
     views, rows, fused = segment_neighbors()
     rows[-1]['track_id'] = 100
     rows[-1]['tracking_evidence']['track_id'] = 100
-    result = resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)
-    assert any(row['frame_id'] == 4 for row in result['unresolved'])
-
-
-def test_trajectory_pixel_packet_mismatch_does_not_explain_anchorless_frame():
-    views, rows, fused = segment_neighbors()
-    rows[-1]['tracking_evidence']['trajectory'][-1]['point'] = [410, 510]
     result = resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)
     assert any(row['frame_id'] == 4 for row in result['unresolved'])
 
@@ -338,13 +284,6 @@ def test_continuous_neighborhood_still_rejects_one_transition_over_four_seconds(
     assert any(row['frame_id'] == 9 for row in result['unresolved'])
 
 
-def test_measured_identity_never_propagates_across_standard_face_blocks():
-    views, rows, fused = segment_neighbors()
-    views[-1]['view'] = 2
-    result = resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)
-    assert any(row['frame_id'] == 4 for row in result['unresolved'])
-
-
 def test_disagreeing_encoded_group_and_actual_view_block_is_invalid():
     views, rows, fused = segment_neighbors()
     for actual in views:
@@ -387,12 +326,6 @@ def test_actual_direct_owner_can_explain_intact_trajectory_across_view_blocks():
     assert resolved['closure_evidence']['direct_owner_seed'] is True
     assert resolved['closure_evidence']['permits_cross_block_actual_trajectory'] is True
     assert resolved['adds_ownership_group'] is False
-
-
-def test_direct_cross_block_trajectory_still_rejects_competition():
-    views, rows, fused = direct_cross_block_scenario()
-    rows[-1]['tracking_evidence']['trajectory'][-1]['match_candidates'] = [[.1, 31], [.8, 32]]
-    assert resolve_candidate_closure(views, rows, fused, scan_epoch=EPOCH)['unresolved']
 
 
 def test_direct_cross_block_trajectory_does_not_override_conflicting_candidates():

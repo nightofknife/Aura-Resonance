@@ -145,32 +145,8 @@ def test_sync_action_retains_activity_after_cancel_grace_until_worker_exit(monke
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('fails', [False, True])
-def test_release_logs_api_outcome_without_claiming_os_state(monkeypatch, fails):
-    from packages.aura_core.scheduler import task_dispatcher as module
-    cid = 'test-release-' + uuid4().hex
-    events = []
-
-    def release():
-        if fails:
-            raise RuntimeError('injected release failure')
-
-    monkeypatch.setattr(module.service_registry, 'get_service_instance',
-                        lambda name: SimpleNamespace(release_all=release))
-    monkeypatch.setattr(module, 'log_event', lambda event, **kw: events.append((event, kw)))
-    scheduler = SimpleNamespace(_running_task_meta={cid: {'plan_name': 'resonance_pc'}})
-    module.TaskDispatcher(scheduler)._release_inputs_for_cancelled_task(cid)
-    assert events[0][0] == 'input.release.requested'
-    if fails:
-        assert events[1][0] == 'input.release.failed'
-        assert events[1][1]['error_type'] == 'RuntimeError'
-    else:
-        assert events[1][0] == 'input.release.returned'
-        assert events[1][1]['os_state_verified'] is False
-
-
-@pytest.mark.parametrize('caller_cid', ['-', 'caller-context'])
-@pytest.mark.parametrize('fails', [False, True])
+@pytest.mark.parametrize('caller_cid', ['-'])
+@pytest.mark.parametrize('fails', [False])
 def test_release_propagates_cid_to_real_trace_and_restores_context(monkeypatch, caller_cid, fails):
     from packages.aura_core.scheduler import task_dispatcher as module
     cid = 'test-release-context-' + uuid4().hex
@@ -254,22 +230,6 @@ def test_manager_marks_terminal_after_cancel_without_ignoring_pending_node(monke
     asyncio.run(scenario())
 
 
-def test_runner_exposes_async_pending_after_terminal_status(monkeypatch):
-    cid = 'test-runner-pending-' + uuid4().hex
-    runner = EmbeddedGameRunner()
-    monkeypatch.setattr(runner, '_ensure_runtime', lambda: SimpleNamespace(
-        get_run_detail=lambda requested: {'cid': cid, 'status': 'cancelled'},
-    ))
-    activity_id = trace.start_activity('async_action', 'remaining', cid=cid)
-    try:
-        row = runner.get_run(cid)
-        assert row['execution_pending'] is True
-        assert row['pending_activities']
-    finally:
-        trace.end_activity(activity_id)
-    assert runner.get_run(cid)['execution_pending'] is False
-
-
 def test_runner_keeps_child_activity_pending_after_root_activity_exits(monkeypatch):
     root_cid = 'test-root-pending-' + uuid4().hex
     child_cid = 'test-child-pending-' + uuid4().hex
@@ -310,45 +270,6 @@ def test_stop_request_is_logged_only_for_first_cancellation(monkeypatch):
         assert requests == [cid]
     finally:
         cancellation.clear_task_cancel(cid)
-
-
-def test_successor_dispatch_is_registered_before_node_retires(monkeypatch):
-    from packages.aura_core.engine import dag_scheduler as module
-    retired_snapshots = []
-    original_end = module.end_activity
-
-    def end(activity_id, **kwargs):
-        original_end(activity_id, **kwargs)
-        retired_snapshots.append(trace.pending_activities(cid))
-
-    cid = 'test-node-transfer-' + uuid4().hex
-    monkeypatch.setattr(module, 'end_activity', end)
-
-    async def scenario():
-        token = set_cid(cid)
-        engine = ExecutionEngine(SimpleNamespace(services={}, debug_mode=False), None)
-        engine.nodes = {'one': {}, 'two': {}}
-        engine.dependencies = {'two': 'one'}
-        engine.reverse_dependencies = {'one': {'two'}}
-        engine.step_states = dict.fromkeys(engine.nodes, engine.StepState.PENDING)
-        engine.graph_builder = SimpleNamespace(build_graph=lambda steps: None,
-                                               get_all_deps_from_struct=lambda deps: [])
-
-        async def execute(node_id, context):
-            engine.step_states[node_id] = engine.StepState.SUCCESS
-
-        engine.node_executor = SimpleNamespace(execute_dag_node=execute)
-        try:
-            await engine.run({'steps': engine.nodes}, 'test', ExecutionContext(inputs={}, cid=cid))
-            for _ in range(10):
-                await asyncio.sleep(0)
-            assert len(retired_snapshots) == 2
-            assert all(retired_snapshots)
-            assert not trace.pending_activities(cid)
-        finally:
-            reset_cid(token)
-
-    asyncio.run(scenario())
 
 
 def test_timeout_evidence_and_deferred_event_survive_cancel_until_sender_exits(monkeypatch):

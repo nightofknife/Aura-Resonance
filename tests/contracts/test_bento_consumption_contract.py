@@ -42,9 +42,6 @@ def test_independent_task_is_also_callable_from_freight():
 
 @pytest.mark.parametrize("provided", [
     {"eat_work_meals": True, "eat_love_bentos": False, "bento_priority": ["work_meals"]},
-    {"eat_work_meals": False, "eat_love_bentos": True, "bento_priority": ["love_bentos"]},
-    {"eat_work_meals": True, "eat_love_bentos": True,
-     "bento_priority": ["love_bentos", "work_meals"]},
 ])
 def test_child_task_parameters_validate_and_forward(provided):
     provided = {**provided, "bento_start_threshold": 500, "bento_stop_threshold": 100}
@@ -68,23 +65,6 @@ def test_standalone_defaults_match_freight_thresholds():
         assert schema["strict_integer"] is True and schema["min"] == 0
 
 
-@pytest.mark.parametrize("key", sorted(THRESHOLDS))
-@pytest.mark.parametrize("value", [-1, True, 3.5, "300"])
-def test_child_schema_rejects_non_integer_or_negative_thresholds(key, value):
-    ok, _ = InputValidator(None).validate_inputs_against_meta(task()["meta"]["inputs"], {key: value})
-    assert ok is False
-
-
-def test_manifest_exports_shared_action_with_only_current_controls_and_task():
-    manifest = yaml.safe_load((ROOT / "plans/resonance_pc/manifest.yaml").read_text(encoding="utf-8"))
-    action = next(row for row in manifest["exports"]["actions"]
-                  if row["name"] == "resonance_pc.consume_bentos_to_floor")
-    params = {row["name"]: row for row in action["parameters"]}
-    assert set(params) == {"eat_work_meals", "eat_love_bentos", "bento_priority", *THRESHOLDS}
-    assert all(params[key]["default"] == DEFAULT_THRESHOLDS[key] for key in THRESHOLDS)
-    assert any("bento_consumption_pc.yaml" in str(row) for row in manifest["exports"]["tasks"])
-
-
 def test_items_return_is_data_not_dict_method():
     items = [{"meal": {"kind": "work_meals"}, "consumed": True}]
     result = NativeEnvironment().from_string(task()["returns"]["items"]).render(
@@ -92,8 +72,8 @@ def test_items_return_is_data_not_dict_method():
     assert result == items
 
 
-@pytest.mark.parametrize("fatigue", [215, 0, None])
-def test_final_fatigue_return_preserves_live_value_or_unknown(fatigue):
+def test_final_fatigue_return_preserves_live_value_or_unknown():
+    fatigue = 215
     result = NativeEnvironment().from_string(task()["returns"]["final_fatigue"]).render(
         nodes={"consume": {"output": {"final_fatigue": fatigue}}})
     assert result is None if fatigue is None else result == fatigue

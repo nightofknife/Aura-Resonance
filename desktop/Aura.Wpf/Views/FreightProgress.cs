@@ -101,6 +101,10 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
         ["live_data_required"] = "正式运行时读取客舱和传单库存，再安排附加客运",
         ["max_flyers_zero"] = "本趟传单上限为 0 张，已跳过附加客运",
         ["no_recruitment_cities"] = "未选择揽客站点，已跳过附加客运",
+        ["passenger_entry_unavailable"] = "客运待识别，本站入口不可用",
+        ["passenger_entry_unconfirmed"] = "客运待识别，本站入口未确认",
+        ["passenger_startup_unreadable"] = "客运待识别，本站数据未读齐",
+        ["passenger_startup_not_read"] = "货运已结束，本趟未读取客运信息",
         ["max_flyers_reached"] = "本趟传单额度已用完",
         ["passenger_max_flyers_exceeded"] = "本批预计净扣券量超出剩余额度，已跳过",
         ["passenger_actual_flyers_exceeded"] = "实际扣券超过本趟上限，停止新的揽客",
@@ -312,7 +316,7 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
             case "city":
             case "startup_profile":
             case "carriages":
-            case "passenger_startup":
+            case "passenger_startup" when city is null || city.Index == 0:
             case "market":
             case "planning":
                 ActiveCity = null;
@@ -375,7 +379,7 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
             return true;
         }
         if (stage == "arrival" && state == "completed" && !ConfirmedVisits.Contains(city.Index)) return true;
-        if (phase == null && (phaseKey is "passenger_recruit" or "passenger_settlement" ||
+        if (phase == null && (phaseKey is "passenger_startup" or "passenger_recruit" or "passenger_settlement" ||
             state != "skipped" && phaseKey is ("books" or "sparkling_water" or "bento" or "fatigue_medicine" or "black_moon_local_purchase")))
             phase = InsertPhase(city, phaseKey);
         if (phase == null) return true;
@@ -400,6 +404,7 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
                 "bento" when Object(data["plan"])["meals"] is JsonArray meals => $"吃便当 · 计划 {meals.Count} 份",
                 "bento" when Integer(result["consumed_count"]) is { } consumed => $"吃便当 · 已确认 {consumed} 份",
                 "bento" when state == "skipped" => "吃便当 · 无需使用",
+                "passenger_startup" when state == "skipped" => PassengerReason(Text(Object(Summary["passenger"])["stop_reason"])),
                 "passenger_recruit" or "passenger_settlement" => First(Text(data["message"]),
                     PassengerReason(Text(data["reason"])), DestinationText(passenger)),
                 "trade_goods_investment" => InvestmentDetail(data, state),
@@ -428,9 +433,20 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
         {
             for (var i = 0; i < completedLegs; i++) Cities[i] = previousCities[i];
             var current = Cities[(int)completedLegs];
-            foreach (var old in previousCities[(int)completedLegs].Phases.Where(p => p.State == "completed"))
+            foreach (var old in previousCities[(int)completedLegs].Phases.Where(p =>
+                         p.State == "completed" || p.Key == "passenger_startup" && p.State == "skipped"))
             {
                 var index = current.Phases.FindIndex(p => p.Key == old.Key);
+                if (index < 0 && old.Key == "passenger_startup")
+                    index = current.Phases.IndexOf(InsertPhase(current, old.Key));
+                if (index < 0 && old.Key == "final_sale" && current.Phases.Find(p => p.Key == "sell") is { } sell)
+                {
+                    sell.State = old.State;
+                    sell.Detail = old.Detail;
+                    sell.Observed = old.Observed;
+                    sell.EventReason = old.EventReason;
+                    foreach (var (key, receipt) in old.Operations) sell.Operations[key] = receipt;
+                }
                 if (index >= 0) current.Phases[index] = old;
             }
             confirmedVisits.RemoveWhere(index => index > completedLegs);
@@ -998,6 +1014,7 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
         var index = key switch
         {
             "passenger_settlement" when city.Phases.FirstOrDefault()?.Key == "arrival" => 1,
+            "passenger_startup" => city.Phases.FindIndex(p => p.Key == "arrival") + 1,
             "books" => city.Phases.FindIndex(p => p.Key is "buy" or "travel"),
             "passenger_recruit" => city.Phases.FindIndex(p => p.Key == "travel"),
             "sparkling_water" or "bento" or "fatigue_medicine" => city.Phases.FindIndex(p => p.Key is "passenger_recruit" or "travel"),

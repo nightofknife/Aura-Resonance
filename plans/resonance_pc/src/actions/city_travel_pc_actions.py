@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from typing import Any, Dict, List, Optional, Tuple
 
+from packages.aura_core.scheduler.run_control import InputNotSent, business_monotonic
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.runtime_trace import log_event, log_poll
@@ -696,9 +697,9 @@ def _wait_for_marker_hit(
 ) -> Optional[Dict[str, Any]]:
     _check_intercity_cancelled()
     screen_region = _coerce_region(region, _DEFAULT_FULL_SCREEN_REGION)
-    deadline = time.monotonic() + max(float(timeout_sec), 0.0)
+    deadline = business_monotonic(time.monotonic) + max(float(timeout_sec), 0.0)
     interval = max(float(interval_sec), 0.1)
-    while time.monotonic() <= deadline:
+    while business_monotonic(time.monotonic) <= deadline:
         _check_intercity_cancelled()
         items = _capture_and_ocr_text_items(app=app, ocr=ocr, region=screen_region)
         hit = _find_marker_hit(items, markers)
@@ -777,9 +778,9 @@ def _wait_and_click_go_destination(
     interval_sec: float,
 ) -> Dict[str, Any]:
     _check_intercity_cancelled()
-    deadline = time.monotonic() + max(float(template_timeout_sec), 0.1)
+    deadline = business_monotonic(time.monotonic) + max(float(template_timeout_sec), 0.1)
     template_match: Dict[str, Any] = {"found": False}
-    while time.monotonic() <= deadline:
+    while business_monotonic(time.monotonic) <= deadline:
         _check_intercity_cancelled()
         template_match = _match_template_in_region(
             app=app,
@@ -789,8 +790,11 @@ def _wait_and_click_go_destination(
             threshold=0.82,
             use_grayscale=True,
         )
-        if _click_template_match(app, template_match):
-            return {"clicked": True, "method": "template", "match": template_match}
+        try:
+            if _click_template_match(app, template_match):
+                return {"clicked": True, "method": "template", "match": template_match}
+        except InputNotSent:
+            continue
         _sleep_with_cancel(max(float(interval_sec), 0.1))
 
     text_hit = _wait_for_marker_hit(
@@ -815,11 +819,12 @@ def _wait_departure_gate(
     interval_sec: float,
 ) -> Dict[str, Any]:
     _check_intercity_cancelled()
-    deadline = time.monotonic() + max(float(timeout_sec), 0.1)
+    deadline = business_monotonic(time.monotonic) + max(float(timeout_sec), 0.1)
     interval = max(float(interval_sec), 0.1)
     last_panel_match: Dict[str, Any] = {"found": False}
     last_confirm_hit: Optional[Dict[str, Any]] = None
-    while time.monotonic() <= deadline:
+    notice_checked = False
+    while business_monotonic(time.monotonic) <= deadline:
         _check_intercity_cancelled()
         panel_match = _match_template_in_region(
             app=app,
@@ -844,10 +849,15 @@ def _wait_departure_gate(
         last_confirm_hit = confirm_hit
         if confirm_hit is not None:
             _check_intercity_cancelled()
-            app.click(x=int(_WEEKLY_NOTICE_CHECKBOX[0]), y=int(_WEEKLY_NOTICE_CHECKBOX[1]))
-            _sleep_with_cancel(0.2)
-            _check_intercity_cancelled()
-            app.click(x=int(_DEPART_CONFIRM_POINT[0]), y=int(_DEPART_CONFIRM_POINT[1]))
+            try:
+                if not notice_checked:
+                    app.click(x=int(_WEEKLY_NOTICE_CHECKBOX[0]), y=int(_WEEKLY_NOTICE_CHECKBOX[1]))
+                    notice_checked = True
+                    _sleep_with_cancel(0.2)
+                _check_intercity_cancelled()
+                app.click(x=int(_DEPART_CONFIRM_POINT[0]), y=int(_DEPART_CONFIRM_POINT[1]))
+            except InputNotSent:
+                continue
             return {"state": "confirm_clicked", "confirm_hit": confirm_hit}
         _sleep_with_cancel(interval)
     return {
@@ -1288,7 +1298,7 @@ class _TravelPickup:
 
     def tick(self, deadline: float) -> None:
         _check_intercity_cancelled()
-        now = time.monotonic()
+        now = business_monotonic(time.monotonic)
         if now >= deadline or now < self.next_click_at:
             return
         match = _match_template_in_region(
@@ -1307,7 +1317,7 @@ class _TravelPickup:
                 observe_operation("travel.pickup_paused", "未识别行车提示，暂停拾取", "progress")
             self.horn_present = present
         _check_intercity_cancelled()
-        if time.monotonic() >= deadline:
+        if business_monotonic(time.monotonic) >= deadline:
             return
         if present:
             _check_intercity_cancelled()
@@ -1317,18 +1327,18 @@ class _TravelPickup:
             if now - self.last_pickup_report >= 5.0:
                 self.last_pickup_report = now
                 observe_operation("travel.pickup", "途中拾取操作", "progress", click_count=self.click_count)
-        self.next_click_at = time.monotonic() + self.interval_sec
+        self.next_click_at = business_monotonic(time.monotonic) + self.interval_sec
 
     def wait(self, deadline: float, max_wait_sec: float = 3.0, *,
              gear_recovery: TravelGearRecovery | None = None) -> None:
-        until = min(deadline, time.monotonic() + max_wait_sec)
+        until = min(deadline, business_monotonic(time.monotonic) + max_wait_sec)
         if gear_recovery is not None:
             until = min(until, gear_recovery.next_check_at)
         if gear_recovery is None or not gear_recovery.paused:
             until = min(until, self.next_click_at)
-        while time.monotonic() < until:
+        while business_monotonic(time.monotonic) < until:
             _check_intercity_cancelled()
-            _sleep_with_cancel(min(0.05, max(0.0, until - time.monotonic())))
+            _sleep_with_cancel(min(0.05, max(0.0, until - business_monotonic(time.monotonic))))
 
 
 @action_info(
@@ -1402,7 +1412,7 @@ def _observe_ordinary_travel(app: Any, vision: Any, deadline: float) -> bool:
     except IntercityDestinationError:
         return False  # The optional read cannot fail the actual trip.
     _check_intercity_cancelled()
-    if match.get("found") and time.monotonic() < deadline:
+    if match.get("found") and business_monotonic(time.monotonic) < deadline:
         observe_operation("travel.road_visible", "已识别行车界面", "completed", horn_observed=True)
         return True
     return False
@@ -1420,7 +1430,7 @@ def _wait_intercity_arrival_loop(
     raw_timeout = float(timeout_sec)
     timeout = _DEFAULT_ARRIVAL_TIMEOUT_SECONDS if raw_timeout <= 0 else max(raw_timeout, 0.1)
     interval = max(float(interval_sec), 0.1)
-    started = time.monotonic()
+    started = business_monotonic(time.monotonic)
     deadline = started + timeout
     next_road_probe = started if has_operation_observer() and not pickup.enabled else math.inf
     gear_recovery = (TravelGearRecovery(app, vision, started=started, check_cancelled=_check_intercity_cancelled)
@@ -1446,7 +1456,7 @@ def _wait_intercity_arrival_loop(
     last_station: Dict[str, Any] = {}
     last_city_main: Dict[str, Any] = {}
 
-    while time.monotonic() <= deadline:
+    while business_monotonic(time.monotonic) <= deadline:
         _check_intercity_cancelled()
         poll_count += 1
         if expect_passenger_settlement:
@@ -1455,7 +1465,7 @@ def _wait_intercity_arrival_loop(
                 pickup.end_reason = "passenger_settlement"
                 return {"success": True, "status": "arrived",
                         "arrival_mode": "passenger_settlement_detected",
-                        "poll_count": poll_count, "elapsed_sec": round(time.monotonic() - started, 3),
+                        "poll_count": poll_count, "elapsed_sec": round(business_monotonic(time.monotonic) - started, 3),
                         "arrival_point": None, "arrival_click_attempts": 0,
                         "passenger_settlement": settlement, "pickup_click_count": pickup.click_count,
                         **({"encounter_actions": escort.count} if escort is not None else {}),
@@ -1485,14 +1495,14 @@ def _wait_intercity_arrival_loop(
                 "[IntercityArrival] arrived mode=station_button_clicked poll=%s click_attempts=%s elapsed_sec=%.3f",
                 poll_count,
                 station["click_attempts"],
-                time.monotonic() - started,
+                business_monotonic(time.monotonic) - started,
             )
             return {
                 "success": True,
                 "status": "arrived",
                 "arrival_mode": "station_button_clicked",
                 "poll_count": poll_count,
-                "elapsed_sec": round(time.monotonic() - started, 3),
+                "elapsed_sec": round(business_monotonic(time.monotonic) - started, 3),
                 "arrival_point": station["arrival_point"],
                 "arrival_click_attempts": station["click_attempts"],
                 "station_template": station,
@@ -1516,7 +1526,7 @@ def _wait_intercity_arrival_loop(
             logger.info(
                 "[IntercityArrival] arrived mode=city_main_detected poll=%s elapsed_sec=%.3f hit=%s",
                 poll_count,
-                time.monotonic() - started,
+                business_monotonic(time.monotonic) - started,
                 city_main.get("hit"),
             )
             return {
@@ -1524,7 +1534,7 @@ def _wait_intercity_arrival_loop(
                 "status": "arrived",
                 "arrival_mode": "city_main_detected",
                 "poll_count": poll_count,
-                "elapsed_sec": round(time.monotonic() - started, 3),
+                "elapsed_sec": round(business_monotonic(time.monotonic) - started, 3),
                 "arrival_point": None,
                 "arrival_click_attempts": 0,
                 "station_template": station,
@@ -1549,16 +1559,16 @@ def _wait_intercity_arrival_loop(
         if escort is not None and escort.tick(deadline):
             if pickup.enabled:
                 gear_recovery = TravelGearRecovery(
-                    app, vision, started=time.monotonic(), check_cancelled=_check_intercity_cancelled,
+                    app, vision, started=business_monotonic(time.monotonic), check_cancelled=_check_intercity_cancelled,
                 )
             continue
-        now = time.monotonic()
+        now = business_monotonic(time.monotonic)
         if next_road_probe <= now < deadline:
             road_visible = _observe_ordinary_travel(app, vision, deadline)
-            next_road_probe = math.inf if road_visible else time.monotonic() + _ROAD_OBSERVATION_INTERVAL
+            next_road_probe = math.inf if road_visible else business_monotonic(time.monotonic) + _ROAD_OBSERVATION_INTERVAL
         wait_interval = interval
         if escort is not None:
-            wait_interval = min(interval, max(0.0, escort.next_check_at - time.monotonic()))
+            wait_interval = min(interval, max(0.0, escort.next_check_at - business_monotonic(time.monotonic)))
         if gear_recovery is not None:
             gear_recovery.tick(deadline)
             if not gear_recovery.paused:
@@ -1575,7 +1585,7 @@ def _wait_intercity_arrival_loop(
         ),
         detail={
             "poll_count": poll_count,
-            "elapsed_sec": round(time.monotonic() - started, 3),
+            "elapsed_sec": round(business_monotonic(time.monotonic) - started, 3),
             "timeout_sec": timeout,
             "last_station_template": last_station,
             "last_city_main": last_city_main,

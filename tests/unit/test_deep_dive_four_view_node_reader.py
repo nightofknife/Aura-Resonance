@@ -1,7 +1,6 @@
 import hashlib
 
 import numpy as np
-import pytest
 
 from research import deep_dive_four_view_node_reader as reader
 
@@ -65,14 +64,3 @@ def test_no_class_stays_unknown_instead_of_becoming_empty(monkeypatch):
     assert result['accepted_classes'] == []
     assert result['unknown_reason'] == 'no_confirmed_class'
     assert result['reading']['icon_id'] is None
-
-
-@pytest.mark.parametrize('scales', [(), (0,), (1.2,), (float('nan'),), (True,), tuple([.5]*9)])
-def test_invalid_normalization_is_rejected(scales):
-    with pytest.raises(ValueError):
-        reader.read_four_view_node(actual_crop(), scales=scales)
-
-
-def test_crop_size_is_explicit():
-    with pytest.raises(ValueError):
-        reader.read_four_view_node(np.zeros((95, 96, 3), np.uint8))

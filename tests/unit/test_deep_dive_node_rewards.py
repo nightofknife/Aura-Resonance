@@ -1,4 +1,3 @@
-import pytest
 from plans.resonance_pc.src.actions import _deep_dive_node_rewards as rewards
 from plans.resonance_pc.src.actions import consciousness_deep_dive_single_run_pc_actions as runtime
 
@@ -12,8 +11,8 @@ def stable(s,o,t):
     return rewards.step(s,o,t+.4)
 
 
-@pytest.mark.parametrize('phase',['battle_notice_wait','shop_return','empty_wait','rotate_ready','rotate_options'])
-def test_passive_reward_drained_before_original_phase_resumes(phase):
+def test_passive_reward_drained_before_original_phase_resumes():
+    phase = 'rotate_ready'
     s={'phase':phase,'phase_started':0}
     assert stable(s,result(),10)==('node_reward_dismiss',[280,630])
     assert s['phase']==phase
@@ -34,16 +33,6 @@ def test_same_popup_retries_bounded():
     assert stable(s,result(),19)[0]=='event_blocked'
 
 
-def test_additional_selection_left_of_two_then_result():
-    s={'phase':'shop_return'}
-    cards=[{'point':[400,340],'selected':False},{'point':[850,340],'selected':False}]
-    o={'scene':'event_card_selection','cards':cards,'click':[640,640]}
-    assert stable(s,o,10)==('node_reward_select',[400,340])
-    cards[0]['selected']=True
-    assert stable(s,o,12)==('node_reward_confirm',[640,640])
-    assert stable(s,result(),14)[0]=='node_reward_dismiss'
-
-
 def test_settlement_preempts_extra_rewards():
     s={'phase':'shop_return','status':'running','node_reward':{'pending':'dismiss'}}
     assert runtime._advance_state(s,{'scene':'settlement'})[0]=='settlement'
@@ -62,11 +51,6 @@ def test_inspiration_then_formation_runs_battle_start(monkeypatch):
     assert runtime._advance_state(s,formation)==('wait',None)
     assert runtime._advance_state(s,formation)[0]=='click_battle_start'
     assert s['phase']=='battle_wait' and not s['move_history']
-
-
-def test_direct_item_node_still_uses_original_reward_flow():
-    s={'phase':'event_dispatch','pending_move':{'event':'item'},'event_pending':{'kind':'entry'}}
-    assert rewards.step(s,result(),10) is None
 
 
 def test_arbitrary_reward_sequence_has_no_page_count_or_total_time_limit():

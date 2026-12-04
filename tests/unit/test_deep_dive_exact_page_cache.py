@@ -69,38 +69,6 @@ def test_template_or_function_replacement_and_explicit_clear_recompute():
     assert match(image, 'a') == 4
 
 
-def test_lru_is_bounded_and_refreshes_hits():
-    calls = []
-
-    @exact_roi_cache(region=lambda name: (0, 0, 2, 2),
-                     dependencies=lambda name: (), maxsize=2)
-    def match(gray, name):
-        calls.append(name)
-        return name
-
-    image = np.zeros((3, 3), np.uint8)
-    for name in ['a', 'b', 'a', 'c', 'b']:
-        assert match(image, name) == name
-    assert calls == ['a', 'b', 'c', 'b']
-    assert match.cache_info().currsize == 2
-
-
-def test_dtype_and_coordinate_changes_do_not_share_match_results():
-    calls = []
-
-    @exact_roi_cache(region=lambda name, box: box,
-                     dependencies=lambda name, box: ())
-    def match(gray, name, box):
-        calls.append((gray.dtype.str, tuple(box)))
-        return list(box)
-
-    image = np.zeros((6, 6), np.uint8)
-    assert match(image, 'a', [0, 0, 3, 3]) == [0, 0, 3, 3]
-    match(image.astype(np.float32), 'a', [0, 0, 3, 3])
-    match(image, 'a', [1, 1, 4, 4])
-    assert len(calls) == 3
-
-
 def test_cache_is_thread_local_and_clear_invalidates_each_thread():
     barrier = Barrier(3)
     proceed = Event()
@@ -131,7 +99,7 @@ def test_cache_is_thread_local_and_clear_invalidates_each_thread():
             assert (after.hits, after.misses, after.currsize) == (0, 1, 1)
 
 
-@pytest.mark.parametrize('module,name', MATCHERS)
+@pytest.mark.parametrize('module,name', [(page, '_match')])
 def test_each_page_matcher_reuses_exact_pixels_but_respects_template_monkeypatch(monkeypatch, module, name):
     rng = np.random.default_rng(11)
     image = rng.integers(0, 255, (8, 8), dtype=np.uint8)

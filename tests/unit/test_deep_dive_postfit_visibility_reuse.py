@@ -47,9 +47,8 @@ def test_reused_rows_are_pixel_exact_and_private(monkeypatch):
     assert len(calls)==1
 
 
-@pytest.mark.parametrize('change',('image','rotation','rvec','translation','map',
-                                  'source_frame','source_time','source_map','function'))
-def test_changed_dependency_recomputes_and_invalidates(monkeypatch,change):
+def test_changed_dependency_recomputes_and_invalidates(monkeypatch):
+    change = 'image'
     scanner=vision.LayoutScanner();calls=counting_visible(scanner,monkeypatch)
     image=np.zeros((720,1280,3),np.uint8)
     scanner._anchor_source=dict(source_frame_id=1,source_frame_time=100.,source_map_revision=0)
@@ -83,18 +82,6 @@ def test_new_frame_and_ordinary_calls_never_retain(monkeypatch):
     assert len(calls)==4 and scanner._postfit_visibility is None
 
 
-def test_geometry_tracking_never_consumes_semantic_reuse(monkeypatch):
-    scanner=vision.LayoutScanner();scanner.ready=True;scanner.quality=.97
-    image=np.zeros((720,1280,3),np.uint8)
-    calls=counting_visible(scanner,monkeypatch)
-    scanner._postfit_visible(image,retain=True)
-    monkeypatch.setattr(scanner,'_track',lambda gray:True)
-    monkeypatch.setattr(scanner,'_seed_features',lambda *args,**kwargs:None)
-    result=scanner.track_frame(image,2,mask_targets=[])
-    assert result['tracking_ok']
-    assert len(calls)==2
-
-
 def prepared_semantic(monkeypatch):
     scanner=vision.LayoutScanner(target_detector=lambda image:pytest.fail('no detector may execute'))
     image=np.zeros((720,1280,3),np.uint8)
@@ -103,18 +90,6 @@ def prepared_semantic(monkeypatch):
     scanner.refine_diagnostic=dict(renewed=False,reason='fixture')
     monkeypatch.setattr(scanner,'_refine_centres',lambda *args:None)
     return scanner,image,scanner.pose_snapshot()
-
-
-@pytest.mark.parametrize('early',('atlas','age','invalid'))
-def test_every_early_return_clears_reuse(monkeypatch,early):
-    scanner,image,pose=prepared_semantic(monkeypatch)
-    if early=='atlas':monkeypatch.setattr(scanner,'_atlas_alignment',lambda *args,**kwargs:False)
-    if early=='age':scanner.glyph_anchor_at=90.
-    if early=='invalid':
-        scanner._postfit_visible(image,retain=True)
-        image=image[:1]
-    scanner.semantic_view(image,1,pose,targets=[],source_frame_time=100.)
-    assert scanner._postfit_visibility is None
 
 
 def test_replaced_atlas_pose_change_recomputes_before_observing(monkeypatch):

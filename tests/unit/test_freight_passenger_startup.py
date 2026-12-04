@@ -8,8 +8,45 @@ import pytest
 
 from packages.aura_core.scheduler.operation_scope import OperationScope
 from plans.aura_base.src.services.observation_service import Frame, Observation, ObservationService
+from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions import _passenger_startup as startup
 from plans.resonance_pc.src.actions.passenger_pc_actions import PassengerPcError
+
+
+@pytest.mark.parametrize("dimmed,expected", [(False, "enabled"), (True, "disabled")])
+def test_entry_availability_ignores_label_pixels_and_requires_fresh_frames(dimmed, expected, monkeypatch):
+    profile = startup._profile("management_entry", .84, mask=True)
+    observer = ObservationService(vision=VisionService())
+    template = observer.vision.load_template_image(startup._PLAN_ROOT / profile.path)
+    mask = observer.vision.load_template_image(startup._PLAN_ROOT / profile.mask)
+    assert not mask[66:].any()
+    x, y, width, height = profile.roi
+    image = np.full((height, width, 3), 17, dtype=np.uint8)
+    th, tw = template.shape[:2]
+    image[5:5 + th, 5:5 + tw] = template // 2 if dimmed else template
+    image[5 + 66:5 + th, 5:5 + tw] = 100
+    ids = iter(("a", "a", "b"))
+
+    def capture(*args, **kwargs):
+        return Frame.from_image(image, roi=(x, y, width, height), frame_id=next(ids))
+
+    monkeypatch.setattr(observer, "capture_regions", capture)
+    result = startup._entry_availability(observer, OperationScope(), profile)
+    assert (result.matched, result.value, result.probes) == (True, expected, 3)
+
+
+@pytest.mark.parametrize("main_confirmed", [True, False])
+def test_dimmed_entry_defers_only_on_confirmed_station_without_clicking(main_confirmed, monkeypatch):
+    monkeypatch.setattr(startup, "_entry_availability", lambda *args: SimpleNamespace(matched=True, value="disabled"))
+    monkeypatch.setattr(startup, "wait_depart_button", lambda **kwargs: {"confirmed": main_confirmed})
+    monkeypatch.setattr(startup, "open_station_page", lambda *args, **kwargs: pytest.fail("Disabled entry was clicked"))
+
+    if main_confirmed:
+        result = startup.read_passenger_startup(object(), object(), object(), defer_unreadable=True)
+        assert result["page_state"] == "city_main" and result["deferred_reason"] == "passenger_entry_unavailable"
+    else:
+        with pytest.raises(PassengerPcError, match="未确认返回站场主界面"):
+            startup.read_passenger_startup(object(), object(), object(), defer_unreadable=True)
 
 
 @pytest.mark.parametrize("name,text,confidence,expected", [
@@ -70,7 +107,8 @@ def test_seat_capacity_requires_matching_values_from_distinct_frames(monkeypatch
 
 
 @pytest.mark.parametrize("occupied", [0, 14])
-def test_missing_profile_fields_block_empty_cabin_only_after_return_to_main(occupied, monkeypatch):
+@pytest.mark.parametrize("defer_unreadable", [False, True])
+def test_missing_profile_fields_are_handled_only_after_return_to_main(occupied, defer_unreadable, monkeypatch):
     operations = []
     app = SimpleNamespace(click=lambda **point: operations.append(("passenger_list", point)))
     profile = {"scores": {}, "transport_level": 29, "cleanliness_bps": 10000}
@@ -94,11 +132,17 @@ def test_missing_profile_fields_block_empty_cabin_only_after_return_to_main(occu
     monkeypatch.setattr(startup, "_wait_control", lambda *args: SimpleNamespace(client_center=(693, 504)))
     monkeypatch.setattr(startup, "_read_seat_capacity", read_capacity)
     monkeypatch.setattr(startup, "_return_to_main", lambda *args: operations.append("station_main"))
+    monkeypatch.setattr(startup, "_entry_availability", lambda *args: SimpleNamespace(matched=True, value="enabled"))
+    monkeypatch.setattr(startup, "wait_depart_button", lambda **kwargs: {"confirmed": operations[-1] == "station_main"})
 
     if occupied:
-        result = startup.read_passenger_startup(app, object(), object())
+        result = startup.read_passenger_startup(app, object(), object(), defer_unreadable=defer_unreadable)
         assert result == {**profile, "page_state": "city_main", "occupied_seats": 14,
                           "seat_capacity": 64, "available_seats": 50, "unreadable_fields": ["flyers"]}
+    elif defer_unreadable:
+        result = startup.read_passenger_startup(app, object(), object(), defer_unreadable=True)
+        assert result == {"page_state": "city_main", "deferred_reason": "passenger_startup_unreadable",
+                          "detail": {"fields": missing}}
     else:
         with pytest.raises(PassengerPcError) as error:
             startup.read_passenger_startup(app, object(), object())

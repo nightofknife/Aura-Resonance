@@ -20,6 +20,7 @@ from packages.aura_core.observability.logging.core_logger import logger
 from packages.resonance_shared.battle_control import stop_requested
 from ._battle_ui import BattleUi, compact, find_text
 from ._battle_combat_runtime import _capture_number
+from packages.aura_core.scheduler.run_control import business_monotonic
 
 
 PLAN = Path(__file__).resolve().parents[2]
@@ -214,8 +215,8 @@ class BattleSweepRuntime:
         )
 
     async def _stable_entry(self, timeout=10., *, original=False):
-        deadline, previous, stable = time.monotonic()+timeout, None, 0
-        while time.monotonic() < deadline:
+        deadline, previous, stable = business_monotonic(time.monotonic)+timeout, None, 0
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             entry = self._entry(frame, items)
             state = None
@@ -234,8 +235,8 @@ class BattleSweepRuntime:
                                last_page=self.last_page, submitted=self.submitted)
 
     async def _wait_skip(self):
-        deadline, stable = time.monotonic()+12., 0
-        while time.monotonic() < deadline:
+        deadline, stable = business_monotonic(time.monotonic)+12., 0
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             if self._skip_page(items):
                 stable += 1
@@ -248,9 +249,9 @@ class BattleSweepRuntime:
 
     async def _close_energy(self, key, frame):
         await self._click(frame, self.energy_pages[key]["close"]["point"])
-        deadline, stable = time.monotonic()+12., 0
+        deadline, stable = business_monotonic(time.monotonic)+12., 0
         closed, previous_energy, energy_stable = {key}, None, 0
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             energy = self._energy(items)
             if energy:
@@ -284,8 +285,8 @@ class BattleSweepRuntime:
             return frame, items
         page = self.catalog["skip"]
         target = next(tab for tab in page["formation_tabs"] if tab["index"] == self.formation_index)
-        deadline, clicked, stable = time.monotonic()+10., False, 0
-        while time.monotonic() < deadline:
+        deadline, clicked, stable = business_monotonic(time.monotonic)+10., False, 0
+        while business_monotonic(time.monotonic) < deadline:
             if not self._skip_page(items):
                 raise BattleSweepError("sweep_formation_page_changed")
             if self._stop_requested():
@@ -320,9 +321,9 @@ class BattleSweepRuntime:
             raise BattleSweepError("sweep_arrest_identity_unconfirmed")
         minimum = self._arrest_minimum(items)
         await self._click(frame, minimum["center"])
-        deadline, last_count, adjustments, unchanged = time.monotonic()+18., None, 0, 0
+        deadline, last_count, adjustments, unchanged = business_monotonic(time.monotonic)+18., None, 0, 0
         previous_observation = None
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             if not self._arrest_page(items):
                 raise BattleSweepError("sweep_capture_dialog_changed")
@@ -400,11 +401,11 @@ class BattleSweepRuntime:
         return await self._settle_submitted()
 
     async def _settle_submitted(self):
-        deadline = time.monotonic()+35.
+        deadline = business_monotonic(time.monotonic)+35.
         previous_rewards = []
         capture_handled, arrest_result_closed = False, False
         previous_arrest_result = None
-        while time.monotonic() < deadline:
+        while business_monotonic(time.monotonic) < deadline:
             frame, items = await self._read()
             energy = self._energy(items)
             if energy:

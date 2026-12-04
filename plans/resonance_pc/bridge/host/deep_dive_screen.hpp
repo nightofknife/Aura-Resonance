@@ -56,10 +56,15 @@ local function read_main_screen(url)
     local view, model, controller = runtime_main_parts(url)
     if not view then return screen end
     local options, details, tips = view.Group_EventOptions, view.Group_EventDetails, view.Group_MoveTips
+    local run = PlayerData and PlayerData.TempCache and PlayerData.TempCache.CubeRogueData
+    local rest_id = run and run.rest_id
     if visible(options) then
         if controller.optionPanelState == 6 then screen.scene = 'event_ending' end
     elseif visible(view.Group_RestArea) then
         screen.scene = 'rest_area'
+    elseif rest_id ~= nil and rest_id ~= '' then
+        -- The client uses rest_id to open the interval even after loading the map.
+        return screen
     elseif runtime_boss_level(view, model, controller) then
         screen.scene, screen.event_type = 'event_entry', 'boss_battle'
     elseif visible(details) then

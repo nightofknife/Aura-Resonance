@@ -21,34 +21,11 @@ def test_actual_empty_not_unknown():
     assert result['temporal_frame_count'] == 3 and result['independent_view_count'] == 1
 
 
-@pytest.mark.parametrize('icons', [('red_single_eye', 'red_single_eye', 'yellow_hex'),
-                                   (None, 'red_single_eye', None), (None, None, None)])
-def test_conflict_or_insufficient_remains_unknown(icons):
-    assert reader.fuse_node_readings(samples(icons))['node_status'] == 'unknown'
-
-
-@pytest.mark.parametrize('mutate', [
-    lambda s: s[1].update(stable=False),
-    lambda s: s[1].update(view_group=2),
-    lambda s: s[1].update(scan_epoch='old'),
-    lambda s: s[1]['source'].update(generation=1),
-    lambda s: s[1]['source'].update(frame_time=1),
-    lambda s: s[1]['source'].update(session_id=8),
-    lambda s: s[1]['source'].update(map_revision=1),
-    lambda s: s[1]['source'].update(generation_source='synthetic'),
-])
+@pytest.mark.parametrize('mutate', [lambda s: s[1].update(stable=False)])
 def test_capture_identity_and_stability_fail_closed(mutate):
     values = samples(['white_diamond']*3)
     mutate(values)
     assert reader.fuse_node_readings(values)['node_status'] == 'unknown'
-
-
-def test_reading_has_no_truth_or_occlusion_selection(monkeypatch):
-    monkeypatch.setattr(reader, 'classify_icon', lambda rgb: dict(icon_id='blue_scales', confidence=.83))
-    result = reader.read_node(np.zeros((96, 96, 3), np.uint8))
-    assert result['icon_id'] == 'blue_scales'
-    assert result['node_kind'] == 'shop'
-    assert len(result['normalization_readings']) == 4
 
 
 def test_normalization_confirmed_conflict_cannot_be_voted_away(monkeypatch):

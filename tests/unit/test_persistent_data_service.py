@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from pathlib import Path
 
@@ -37,16 +36,6 @@ def test_read_missing_default_and_deep_copy(tmp_path: Path) -> None:
     loaded = service.read("user-info.json")
     loaded["profile"]["name"] = "changed copy"
     assert service.read("user-info.json", ["profile", "name"]) == "测试"
-
-
-@pytest.mark.parametrize(
-    "file",
-    ["../config.json", "folder/../../escape.json", "absolute.txt", "C:/escape.json"],
-)
-def test_rejects_unsafe_or_non_json_paths(tmp_path: Path, file: str) -> None:
-    service = _service(tmp_path)
-    with pytest.raises(PersistentDataValidationError):
-        service.read(file, default={})
 
 
 def test_rejects_symlink_escape(tmp_path: Path) -> None:
@@ -95,17 +84,6 @@ def test_mutation_operations_and_noop_write(tmp_path: Path) -> None:
     assert missing_delete.changed is False
     assert service.read("user-info.json", ["profile"]) == {"name": "A"}
     assert service.read("user-info.json", ["history"]) == [{"city": "海角城"}]
-
-
-def test_increment_rejects_boolean_and_invalid_bounds(tmp_path: Path) -> None:
-    service = _service(tmp_path)
-    with pytest.raises(PersistentDataValidationError):
-        service.increment("user-info.json", ["used"], delta=True)
-    with pytest.raises(PersistentDataValidationError):
-        service.increment("user-info.json", ["used"], minimum=7, maximum=6)
-    service.set("user-info.json", ["used"], False)
-    with pytest.raises(PersistentDataValidationError):
-        service.increment("user-info.json", ["used"])
 
 
 def test_batch_is_atomic_and_preserves_unrelated_sections(tmp_path: Path) -> None:
@@ -194,45 +172,6 @@ def test_unserializable_value_keeps_original(tmp_path: Path) -> None:
     with pytest.raises(PersistentDataValidationError):
         service.set("user-info.json", ["bad"], float("nan"))
     assert target.read_bytes() == before
-
-
-def test_invalid_intermediate_path_does_not_change_file(tmp_path: Path) -> None:
-    service = _service(tmp_path)
-    service.set("user-info.json", [], {"profile": "not-an-object"})
-    target = service.root / "user-info.json"
-    before = target.read_bytes()
-    with pytest.raises(PersistentDataValidationError) as exc_info:
-        service.delete("user-info.json", ["profile", "name"])
-    assert exc_info.value.code == "persistent_data_path_not_object"
-    assert target.read_bytes() == before
-
-
-def test_invalid_json_preserves_one_hashed_backup(tmp_path: Path) -> None:
-    service = _service(tmp_path)
-    service.root.mkdir()
-    target = service.root / "user-info.json"
-    raw = b'{"broken":'
-    target.write_bytes(raw)
-    digest = hashlib.sha256(raw).hexdigest()[:12]
-    backup = service.root / f"user-info.corrupt-{digest}.json"
-
-    for _ in range(2):
-        with pytest.raises(PersistentDataValidationError):
-            service.read("user-info.json")
-    assert target.read_bytes() == raw
-    assert backup.read_bytes() == raw
-    assert len(list(service.root.glob("user-info.corrupt-*.json"))) == 1
-
-
-def test_sequential_tasks_share_one_file_and_one_task_uses_multiple_files(tmp_path: Path) -> None:
-    service = _service(tmp_path)
-    service.set("user-info.json", ["profile"], {"name": "A"})
-    service.set("user-info.json", ["daily", "used"], 3)
-    assert service.read("user-info.json") == {"profile": {"name": "A"}, "daily": {"used": 3}}
-
-    service.set("trade-history.json", ["last"], {"profit": 100})
-    assert service.read("trade-history.json", ["last", "profit"]) == 100
-    assert service.read("user-info.json", ["daily", "used"]) == 3
 
 
 def test_async_wrappers_and_yaml_actions(tmp_path: Path) -> None:

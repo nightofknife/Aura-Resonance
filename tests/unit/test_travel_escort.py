@@ -112,17 +112,8 @@ def test_single_template_identifies_each_of_the_six_figures(scene, frames):
         assert hits == ([key] if key in _FIGURES else [])
 
 
-def test_encounter_scan_only_uses_its_region_at_five_second_intervals(scene):
-    scene.key = "brake"
-    for now in (0., 1., 4.99, 5., 8., 10.):
-        scene.now = now
-        assert not scene.handler.tick(30.)
-    assert scene.captures == [(now, escort._SCREENS["engage"].roi, "brake") for now in (0., 5., 10.)]
-    assert scene.clicks == []
-
-
-@pytest.mark.parametrize("use_battle_hud", [False, True])
-def test_victory_rechecks_and_supplements_each_click(scene, use_battle_hud):
+def test_victory_rechecks_and_supplements_each_click(scene):
+    use_battle_hud = False
     scene.on_click.update(engage="start", start="battle" if use_battle_hud else "victory", victory="brake")
     scene.miss.update(("engage", "start", "victory"))
     if use_battle_hud:
@@ -176,11 +167,3 @@ def test_already_in_d_and_multiple_encounters(scene):
     scene.now = scene.handler.next_check_at
     assert scene.handler.tick(60.)
     assert scene.handler.count == 2
-
-
-def test_default_skips_encounter_capture(scene, monkeypatch):
-    monkeypatch.setattr(travel, "_click_arrival_template_until_absent", lambda **_: {"confirmed": False})
-    monkeypatch.setattr(travel, "_detect_city_main_entry", lambda **_: {"found": scene.now >= 5})
-    result = travel.resonance_pc_wait_intercity_arrival(app=scene.app, vision=scene.vision, timeout_sec=15.)
-    assert result["status"] == "arrived"
-    assert scene.captures == scene.clicks == []

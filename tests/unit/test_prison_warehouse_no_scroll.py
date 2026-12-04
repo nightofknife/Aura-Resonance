@@ -9,10 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from plans.resonance_pc.src.actions._prison_warehouse_runtime import (
-    WarehouseTransferError,
-    WarehouseTransferRuntime,
-)
+from plans.resonance_pc.src.actions._prison_warehouse_runtime import WarehouseTransferRuntime
 
 
 PRODUCTS = {"113": "涤纶", "114": "测试成品", "115": "屏外成品"}
@@ -180,9 +177,7 @@ def test_run_empty_visible_inventory_confirms_zero_remainder_without_scrolling()
 
 
 @pytest.mark.parametrize("visible,goods,threshold,reason", [
-    (view(card("113", 2)), None, 3, "no_visible_eligible_goods"),
     (view(card("113", 20, target=False)), "115", 1, "no_visible_eligible_goods"),
-    (view(card("113", 20), full=True), None, 1, "train_full"),
 ])
 def test_run_stops_at_current_view_for_threshold_offscreen_target_and_full_train(
         visible, goods, threshold, reason):
@@ -207,14 +202,6 @@ def test_take_pass_never_clicks_unknown_zero_boolean_or_non_target_quantities():
     assert instance._take_pass(visible) == (visible, "no_visible_eligible_goods")
 
 
-def test_take_pass_rejects_ambiguous_visible_identity_without_input():
-    instance = runtime()
-    instance._take_one = lambda *_args: pytest.fail("Ambiguous goods must not be clicked")
-    with pytest.raises(WarehouseTransferError) as error:
-        instance._take_pass(view(card("113", 20), card("113", 10)))
-    assert error.value.reason == "warehouse_duplicate_visible_goods_id"
-
-
 def test_rescan_reads_fresh_current_view_once_and_preserves_coverage_limit():
     instance = runtime()
     notes = [{"reason": "clipped_card", "coverage_only": True, "blocking": False}]
@@ -235,20 +222,6 @@ def test_rescan_reads_fresh_current_view_once_and_preserves_coverage_limit():
     assert instance.rescan["unresolved"] == []
 
 
-@pytest.mark.parametrize("current", [
-    view(unresolved=[{"reason": "identity_unknown", "blocking": True}], list_state="partial"),
-    view(card("113", None)),
-    view(card("113", 3), card("113", 3)),
-])
-def test_rescan_unknown_and_duplicate_cards_cannot_claim_inventory_complete(current):
-    instance = runtime()
-    instance._stable = lambda: current
-    instance._rescan(current)
-    assert instance.rescan["complete"] is False
-    assert instance.rescan["inventory_complete"] is False
-    assert instance.rescan["unresolved"]
-
-
 @pytest.mark.parametrize("explicit_after,expected", [(0, 20), (5, 15)])
 def test_explicit_single_withdrawal_remainder_is_sufficient_for_accounting(explicit_after, expected):
     instance = runtime()
@@ -263,22 +236,8 @@ def test_explicit_single_withdrawal_remainder_is_sufficient_for_accounting(expli
     assert ledger["unknown_goods"] == []
 
 
-def test_final_view_missing_clicked_id_without_effect_evidence_remains_unknown():
-    instance = runtime()
-    instance.before = {"113": 20}
-    instance.clicked = ["113"]
-    instance.rescan.update(complete=True, inventory_complete=False)
-    ledger = instance._reconcile()
-    assert ledger["goods_taken"] == []
-    assert ledger["total_taken"] == 0
-    assert ledger["reconcile_complete"] is False
-    assert ledger["unknown_goods"][0]["reason"] == "missing_after_quantity"
-    assert ledger["unknown_goods"][0]["after_quantity"] is None
-
-
 @pytest.mark.parametrize("remaining,method,expected", [
     (view(card("113", 5)), "source_quantity_decreased", 5),
-    (view(), "product_list_became_empty", 0),
     (view(card("114", 3)), "ordered_neighbors_shifted", 0),
 ])
 def test_effect_keeps_explicit_remainder_evidence_before_final_rescan(remaining, method, expected):

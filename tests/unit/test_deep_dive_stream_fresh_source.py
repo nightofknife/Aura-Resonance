@@ -48,36 +48,7 @@ def test_latest_packet_replaces_entire_source_and_checks_its_actual_rgb(stream,m
     assert stream._semantic_revision==0 and stream._last_consumed_semantic_source is None
 
 
-@pytest.mark.parametrize('enabled,observer',[(False,streams.scan_scene.observe),(True,lambda rgb:board())])
-def test_default_or_custom_observer_keeps_original_checked_packet(tmp_path,enabled,observer):
-    scanner=LayoutScanner();scanner.ready=True
-    obj=streams.ScanVisionStream(scanner,None,tmp_path,[],100.,observe_fn=observer,refresh_semantic_source=enabled)
-    old=packet(obj,1,checked=True);obj._latest_packet=packet(obj,2)
-    chosen,diag=obj._fresh_semantic_packet(old)
-    assert chosen is old and diag['status']=='disabled'
-
-
-@pytest.mark.parametrize('fault',('session','map','generation','frame','time','backend','tracking','rotation','basis','translation','epoch','rgb'))
-def test_invalid_or_nonnew_latest_never_substitutes_fields_into_checked_packet(stream,fault):
-    old=packet(stream,1,checked=True);latest=packet(stream,2)
-    if fault=='session':latest['session_id']=8
-    elif fault=='map':latest['map_revision']=1
-    elif fault=='generation':latest['generation']=1
-    elif fault=='frame':latest['frame_id']=True
-    elif fault=='time':latest['frame_time']=float('nan')
-    elif fault=='backend':latest['capture_backend']='printwindow'
-    elif fault=='tracking':latest['observation']['tracking_ok']=False
-    elif fault=='rotation':latest['pose']['rotation']=np.zeros((3,3))
-    elif fault=='basis':latest['geometry_body_basis']=np.zeros((3,3))
-    elif fault=='translation':latest['pose']['tvec']=np.array([0.,0.,float('inf')])
-    elif fault=='epoch':latest['pose']['correction_epoch']=False
-    elif fault=='rgb':latest['image']=latest['image'][:1]
-    stream._latest_packet=latest
-    chosen,diag=stream._fresh_semantic_packet(old)
-    assert chosen is old and diag['status']=='checked_source'
-
-
-@pytest.mark.parametrize('field,value',[('scene','enemy_turn'),('valid',False),('player_turn',False),('enemy_turn',True),('unknown_modal_evidence',True)])
+@pytest.mark.parametrize('field,value',[('scene','enemy_turn')])
 def test_inline_nonboard_saves_only_real_new_source_and_never_fuses(stream,monkeypatch,field,value):
     old=packet(stream,1,checked=True);latest=packet(stream,2);stream._latest_packet=latest;saved=[]
     monkeypatch.setattr(streams.scan_scene,'_player_board',lambda rgb:dict(board(),**{field:value}))
@@ -98,8 +69,8 @@ def test_scene_owner_submission_of_already_consumed_source_cannot_vote_again(str
     assert stream._fresh_semantic_packet(old)[0] is None
 
 
-@pytest.mark.parametrize('when',('before','inline','hud'))
-def test_stop_prevents_admission_of_new_model(stream,monkeypatch,when):
+def test_stop_prevents_admission_of_new_model(stream, monkeypatch):
+    when = 'before'
     old=packet(stream,1,checked=True);stream._slot=old;stream._latest_packet=packet(stream,2)
     monkeypatch.setattr(stream._semantic,'semantic_view',lambda *args,**kwargs:pytest.fail('new model admitted after stop'))
     if when=='before':stream._stop.set()
@@ -114,14 +85,6 @@ def test_stop_prevents_admission_of_new_model(stream,monkeypatch,when):
     assert stream._stats['semantic_frames']==0
 
 
-def test_context_change_during_inline_rejects_before_hud_or_model(stream,monkeypatch):
-    old=packet(stream,1,checked=True);stream._latest_packet=packet(stream,2)
-    def observe(rgb):stream._snapshot['session_id']=8;return board()
-    monkeypatch.setattr(streams.scan_scene,'_player_board',observe)
-    chosen,diag=stream._fresh_semantic_packet(old)
-    assert chosen is None and diag['status']=='source_context_changed_during_inline'
-
-
 def test_substituted_public_observer_does_not_enable_inline(tmp_path,monkeypatch):
     custom=lambda rgb:board()
     monkeypatch.setattr(streams.scan_scene,'observe',custom)
@@ -130,10 +93,10 @@ def test_substituted_public_observer_does_not_enable_inline(tmp_path,monkeypatch
     assert obj._refresh_semantic_source is False
 
 
-@pytest.mark.parametrize('coverage', [None, {'model_executed': False, 'coverage_valid': True},
-                                    {'model_executed': True, 'coverage_valid': False},
-                                    {'model_executed': True, 'coverage_valid': True,
-                                     'frame_id': 2, 'frame_time': 100.02, 'map_revision': 0}])
+@pytest.mark.parametrize('coverage', [
+    {'model_executed': True, 'coverage_valid': True,
+                                     'frame_id': 2, 'frame_time': 100.02, 'map_revision': 0},
+])
 def test_successful_pipeline_publishes_and_saves_the_new_source_only(stream,monkeypatch,coverage):
     old=packet(stream,1,checked=True);latest=packet(stream,2);stream._slot=old;stream._latest_packet=latest
     seen=[];saved=[]

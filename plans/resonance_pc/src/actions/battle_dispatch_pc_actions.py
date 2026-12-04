@@ -14,6 +14,7 @@ from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
 from ._navigation_templates import NavigationTemplateProfile
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
+from packages.aura_core.scheduler.run_control import business_monotonic
 
 _PLAN_ROOT = Path(__file__).resolve().parents[2]
 _BATTLE_CATALOG_FILE = _PLAN_ROOT / "data" / "meta" / "battle_catalog.json"
@@ -1515,7 +1516,7 @@ def resonance_pc_select_action_summary_stage(
                 float(chosen["confidence"]),
             )
 
-            deadline = time.monotonic() + button_timeout
+            deadline = business_monotonic(time.monotonic) + button_timeout
             button_items: List[Dict[str, Any]] = []
             candidate: Optional[Dict[str, Any]] = None
             button_scan = 0
@@ -1561,13 +1562,13 @@ def resonance_pc_select_action_summary_stage(
                         f"Action-summary stage '{stage_name}' is not currently available",
                         {"route_id": route_id, "button_region": list(button_region), "items": button_items},
                     )
-                if time.monotonic() >= deadline:
+                if business_monotonic(time.monotonic) >= deadline:
                     _raise_error(
                         "action_summary_enter_button_not_found",
                         f"Failed to locate '{enter_button_text}' below action-summary stage '{stage_name}'",
                         {"route_id": route_id, "button_region": list(button_region), "items": button_items},
                     )
-                time.sleep(min(0.2, max(deadline - time.monotonic(), 0.0)))
+                time.sleep(min(0.2, max(deadline - business_monotonic(time.monotonic), 0.0)))
 
             for click_attempt in range(1, click_attempts + 1):
                 click_x = int(candidate["center"][0])
@@ -1596,7 +1597,7 @@ def resonance_pc_select_action_summary_stage(
                 app.click(x=click_x, y=click_y)
                 time.sleep(click_wait)
 
-                transition_deadline = time.monotonic() + transition_timeout
+                transition_deadline = business_monotonic(time.monotonic) + transition_timeout
                 transition_items: List[Dict[str, Any]] = []
                 transition_scan = 0
                 while True:
@@ -1672,9 +1673,9 @@ def resonance_pc_select_action_summary_stage(
                         if any("挑战次数已用完" in row["normalized"] and row["confidence"] >= .8 for row in tips):
                             _raise_error("stage_attempts_exhausted", "挑战次数已用完",
                                          {"route_id": route_id, "remaining_attempts": 0, "tip": "挑战次数已用完"})
-                    if time.monotonic() >= transition_deadline:
+                    if business_monotonic(time.monotonic) >= transition_deadline:
                         break
-                    time.sleep(min(0.2, max(transition_deadline - time.monotonic(), 0.0)))
+                    time.sleep(min(0.2, max(transition_deadline - business_monotonic(time.monotonic), 0.0)))
 
                 refreshed_button_items = _recognize_text_items(app=app, ocr=ocr, region=button_region)
                 refreshed_candidates = [
@@ -1938,7 +1939,7 @@ def resonance_pc_wait_and_click_back_button(
     timeout = max(float(timeout_sec), 0.0)
     interval = max(float(interval_sec), 0.01)
     required_stable_scans = max(int(stable_scans), 1)
-    deadline = time.monotonic() + timeout
+    deadline = business_monotonic(time.monotonic) + timeout
     scan = 0
     stable_count = 0
     last_center: Optional[Tuple[int, int]] = None
@@ -2180,7 +2181,7 @@ def resonance_pc_wait_and_click_back_button(
             last_detection = None
             target_stable_count = 0
 
-        if time.monotonic() >= deadline:
+        if business_monotonic(time.monotonic) >= deadline:
             if repeat_mode:
                 _raise_error(
                     "back_button_target_not_reached",
@@ -2215,7 +2216,7 @@ def resonance_pc_wait_and_click_back_button(
                     "last_detection": last_detection,
                 },
             )
-        time.sleep(min(interval, max(deadline - time.monotonic(), 0.0)))
+        time.sleep(min(interval, max(deadline - business_monotonic(time.monotonic), 0.0)))
 
 
 @action_info(

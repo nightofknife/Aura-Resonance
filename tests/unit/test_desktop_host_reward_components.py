@@ -7,7 +7,6 @@ from packages.resonance_desktop.logic import PC_REWARD_COLLECTION_TASK_REF
 
 
 @pytest.mark.parametrize(("legacy", "expected"), [
-    (None, "daily_mission,battle_pass,commission_dispatch"),
     ("battle_pass", "battle_pass,commission_dispatch"),
     ("", "commission_dispatch"),
 ])

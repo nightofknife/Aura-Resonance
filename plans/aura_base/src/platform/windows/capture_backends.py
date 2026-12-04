@@ -333,32 +333,38 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
         self.target.ensure_valid()
         roi = _normalize_client_roi(self.target, rect)
         client_rect = self.target.get_client_rect()
-        image = self._capture_roi_with_single_rebuild(roi)
+        image, session_id, generation, arrived_at = self._capture_roi_with_single_rebuild(roi)
         return CaptureResult(
             success=True,
             image=image,
             window_rect=client_rect,
             relative_rect=roi,
             backend=self.backend_name,
+            frame_id=f"{session_id}:{generation}" if generation is not None else None,
+            frame_generation=generation,
+            captured_at_monotonic=arrived_at,
         )
 
     def _capture_roi(self, roi: tuple[int, int, int, int]) -> np.ndarray:
-        frame = self._snapshot_client_frame()
-        x, y, width, height = roi
-        return frame[y : y + height, x : x + width].copy()
+        return self._capture_roi_with_metadata(roi)[0]
 
-    def _capture_roi_with_single_rebuild(self, roi: tuple[int, int, int, int]) -> np.ndarray:
+    def _capture_roi_with_metadata(self, roi):
+        frame, session_id, generation, arrived_at = self._snapshot_client_frame()
+        x, y, width, height = roi
+        return frame[y : y + height, x : x + width].copy(), session_id, generation, arrived_at
+
+    def _capture_roi_with_single_rebuild(self, roi: tuple[int, int, int, int]):
         rebuild_attempted = False
         while True:
             try:
-                return self._capture_roi(roi)
+                return self._capture_roi_with_metadata(roi)
             except TargetRuntimeError as exc:
                 if rebuild_attempted or exc.code not in self._rebuildable_error_codes():
                     raise
                 rebuild_attempted = True
                 self._rebuild_session()
 
-    def _snapshot_client_frame(self) -> np.ndarray:
+    def _snapshot_client_frame(self):
         session = self._ensure_session_matches_target(check_color=True)
         try:
             session.start_if_needed()
@@ -373,9 +379,10 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
             session = self._ensure_session_matches_target(check_color=True)
             session.start_if_needed()
         session.wait_for_fresh_frame(self.max_stale_ms, self.frame_timeout_ms)
-        frame = session.snapshot_full_frame()
+        snapshot = getattr(session, "snapshot_full_frame_with_metadata", None)
+        frame, generation, arrived_at = snapshot() if snapshot else (session.snapshot_full_frame(), None, None)
         rgb = _coerce_rgb_frame(frame, backend=self.backend_name)
-        return self._crop_wgc_frame_to_client(rgb)
+        return self._crop_wgc_frame_to_client(rgb), getattr(session, "stream_id", None), generation, arrived_at
 
     def _crop_wgc_frame_to_client(self, frame: np.ndarray) -> np.ndarray:
         client_size = self.target.get_client_rect()[2:]

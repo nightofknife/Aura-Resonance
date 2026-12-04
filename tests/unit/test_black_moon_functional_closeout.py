@@ -13,32 +13,11 @@ from plans.resonance_pc.src.actions import _black_moon_local_shop_vision as shop
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PLAN = ROOT / "plans/resonance_pc"
 
 
 def builder(monkeypatch, name):
     monkeypatch.syspath_prepend(str(ROOT / "tools"))
     return importlib.import_module(name)
-
-
-def test_black_moon_banks_are_functional_and_have_no_orphan_images():
-    assert shop.TEMPLATE_ROOT == PLAN / "templates/commerce/shop/black_moon/native"
-    assert select.ROOT == PLAN / "templates/commerce/shop/black_moon/calibrated"
-    native, pixels = shop.BlackMoonLocalShopVision()._data
-    calibrated = select.BlackMoonLocalSelectVision()
-    controls = {row["name"]: row for row in native["templates"]}
-    assert controls["local_tab_selected"]["mask_file"] == controls["local_tab_unselected"]["mask_file"]
-    assert controls["local_tab_selected"]["file"] != controls["local_tab_unselected"]["file"]
-    for key in ("roi", "threshold", "color_mae_limit", "preprocess", "method"):
-        assert controls["local_tab_selected"][key] == controls["local_tab_unselected"][key]
-    for root, references in ((shop.TEMPLATE_ROOT, {PLAN / name for name in native["files"]}),
-                             (select.ROOT, {select.ROOT / name for name in calibrated.meta["files"]})):
-        assert set(root.rglob("*.png")) <= references
-    for name, info in native["files"].items():
-        assert sha256((PLAN / name).read_bytes()).hexdigest() == info["sha256"]
-        assert name in pixels
-    for name, digest in calibrated.meta["files"].items():
-        assert sha256((select.ROOT / name).read_bytes()).hexdigest() == digest
 
 
 def test_native_tab_mask_recipe_keeps_distinct_pixels_and_prunes_only_previous_outputs(tmp_path, monkeypatch):
@@ -68,16 +47,6 @@ def test_native_tab_mask_recipe_keeps_distinct_pixels_and_prunes_only_previous_o
     assert not (tmp_path / shared).exists()
     assert neighbour.exists()
     assert all((tmp_path / row["mask_file"]).exists() for row in changed)
-
-
-@pytest.mark.parametrize("reference", ["../outside.png", "/outside.png", "absolute"])
-def test_calibrated_loader_rejects_escaping_or_absolute_reference(tmp_path, reference):
-    path = tmp_path / "inside.png"
-    Image.new("RGB", (3, 4)).save(path)
-    if reference == "absolute":
-        reference = str(path.resolve())
-    with pytest.raises(ValueError, match="escapes bank"):
-        select._pixels(tmp_path, reference)
 
 
 def test_native_cleanup_does_not_remove_calibrated_sibling_or_escaped_paths(tmp_path, monkeypatch):

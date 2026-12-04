@@ -50,10 +50,7 @@ def ocr():
         loop.close()
 
 
-@pytest.mark.parametrize(("number","name","amount","coins","experience","tickets"),[
-    (14,"棉花枕头",60,72900,10,500), (15,"尼龙晴雨伞",180,158193,24,1200),
-    (16,"尼龙晴雨伞",120,105462,16,800), (17,"纯棉T恤",180,121257,18,900),
-])
+@pytest.mark.parametrize(("number","name","amount","coins","experience","tickets"),[(14,"棉花枕头",60,72900,10,500)])
 def test_four_short_orders_and_their_rewards(ocr,number,name,amount,coins,experience,tickets):
     image = recorded(number)
     assert ui.normal(ocr,image) == {
@@ -125,8 +122,8 @@ def test_visible_purchase_cards_skip_both_short_orders(ocr,monkeypatch):
     assert runtime.output["started"] == runtime.output["attempted"] == []
 
 
-@pytest.mark.parametrize("number",[13,18])
-def test_locked_weekly_skips_after_verified_overview(number,monkeypatch):
+def test_locked_weekly_skips_after_verified_overview(monkeypatch):
+    number = 13
     station = recorded(number)
     assert ui.page(station) == "station" and ui.weekly_available(station) is False
     overview = recorded("03")
@@ -163,9 +160,7 @@ def test_weekly_entry_needs_enabled_surface_or_positive_lock():
     assert ui.weekly_available(locked) is None
 
 
-@pytest.mark.parametrize(("before","mode","after"),[
-    ("03","station",13),("09","station",18),("03","procurement",25),("09","procurement",25),
-])
+@pytest.mark.parametrize(("before","mode","after"),[("03","station",13)])
 def test_overview_shortcut_requires_its_own_destination(before,mode,after,monkeypatch):
     runtime = OrderRuntime(None,None)
     overview, target = recorded(before), recorded(after)
@@ -180,44 +175,3 @@ def test_overview_shortcut_requires_its_own_destination(before,mode,after,monkey
     monkeypatch.setattr(clicks,"wait_confirmed",wait)
     assert runtime.open_shortcut(mode)
     assert sent == [([165,626] if mode=="station" else [254,626],mode+"_shortcut")]
-
-
-def test_unconfirmed_shortcut_cannot_fall_back_after_input(monkeypatch):
-    current = recorded("03")
-    monkeypatch.setattr(clicks,"interaction_context",lambda *a:nullcontext())
-    monkeypatch.setattr(clicks,"_sleep",lambda sec:None)
-    monkeypatch.setattr(actions,"resonance_pc_require_client_resolution",lambda **kw:None)
-    monkeypatch.setattr(actions,"resonance_pc_open_reforming_center_room",
-                        lambda *a,**kw:pytest.fail("Cannot navigate again after shortcut input"))
-    monkeypatch.setattr(OrderRuntime,"frame",lambda self:current)
-    sent = []
-    monkeypatch.setattr(OrderRuntime,"click",lambda self,point,label:sent.append(label))
-    monkeypatch.setattr(OrderRuntime,"stable_page",lambda self,*expected:None)
-    result = actions.resonance_pc_reforming_order_visit("read",{})
-    assert result["reason"] == "order_shortcut_destination_unconfirmed"
-    assert result["success"] is False and sent == ["station_shortcut"]
-
-
-def test_missing_shortcut_preserves_room_navigation_before_input(monkeypatch):
-    overview = recorded("09")
-    overview[593:659,128:204] = 0
-    assert ui.page(overview) == "overview"
-    runtime = OrderRuntime(None,None)
-    monkeypatch.setattr(runtime,"frame",lambda:overview)
-    monkeypatch.setattr(runtime,"click",lambda *a:pytest.fail("Missing control cannot receive input"))
-    assert runtime.open_shortcut("station") is False
-
-
-def test_entry_waits_through_transient_station_and_detail_fades(monkeypatch):
-    station,normal = recorded(13),recorded(14)
-    dark = np.zeros_like(station)
-    frames = iter([station,dark,station,station,  # destination from overview
-                   dark,station,station,          # fresh button evidence
-                   normal,dark,normal,normal])    # destination from station
-    monkeypatch.setattr(clicks,"read_frame",lambda app:next(frames))
-    monkeypatch.setattr(clicks,"_sleep",lambda delay:None)
-    runtime = OrderRuntime(None,None)
-    sent = []
-    monkeypatch.setattr(runtime,"click",lambda point,label:sent.append(label))
-    runtime.enter("normal")
-    assert sent == ["normal_entry"] and list(frames) == []

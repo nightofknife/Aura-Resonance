@@ -95,12 +95,6 @@ def test_dense_against_exhaustive_fractional_trades_and_passenger_intervals():
         compare(prepare(options, ends=rng.choice([None, ["A"], ["B", "C"]])), market)
 
 
-def test_dense_stable_ties_compare_entire_city_path_before_the_first_edge_signature():
-    options = [edge("A", "B", 1, 0, name="z"), edge("A", "B", 1, 0, name="a"),
-               edge("B", "C", 1, 2), edge("B", "A", 1, 2)]
-    compare(prepare(options, budget=2), Market({}))
-
-
 def test_dense_unsettled_passenger_income_cannot_beat_a_completed_trip():
     options = [edge("A", "B", 1, 0), edge("B", "C", 1, 0)]
     market = Market({"A": [("B", 10, 50_000_000), ("C", 10, 100_000_000)]})

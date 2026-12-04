@@ -37,6 +37,7 @@ from ._deep_dive_planned_run_vision import (
 from .consciousness_deep_dive_scan_pc_actions import reset_layout_view
 from ._deep_dive_native_layout import NODE_INFO, layout_from_board, native_cell_for_slot
 from ._deep_dive_native_choices import is_formation_page, observe_choice
+from ._deep_dive_choice_target import native_control, native_key
 from ._deep_dive_scan_budget import normalize_scan_route, resolve_scan_budget, post_scan_recognition_budget
 from ._deep_dive_movement_planner import plan_current_state
 from ._deep_dive_realtime_planner import REALTIME_BUDGET_SEC
@@ -52,6 +53,7 @@ from ._deep_dive_operation_frame import (
 )
 from ._deep_dive_runtime_events import BATTLES, REWARD, advance_context, create_context
 from ._deep_dive_node_rewards import ITEM_REPLACEMENT, fresh_discard_point
+from packages.aura_core.scheduler.run_control import InputNotSent, business_monotonic, business_sleep
 
 SCHEMA = 'resonance_pc.deep_dive_planned_run.v1'
 PROGRESS = 'task.resonance_pc_deep_dive_planned_run_progress'
@@ -66,6 +68,7 @@ PHASE_LIMITS = {'scan_turn': 90, 'accept_scan': 30, 'planning': 45,
                 'next_plane_wait': 90, 'shortage_settlement': 60, 'formation_shortage_settlement': 60,
                 'event_dispatch': 960}
 FORMATION_SETTLEMENT_STEPS = ('formation_leave', 'formation_quit', 'formation_finish')
+REST_SETTLEMENT_STEPS = ('rest_shortage', 'rest_finish')
 NODE_EVENT_RESTART_STEPS = {'restart_quit': 'quit', 'restart_finish': 'finish'}
 _RUN_OCR = ContextVar('deep_dive_planned_run_ocr', default=None)
 _RUN_DETECTOR = ContextVar('deep_dive_planned_run_detector', default=None)
@@ -205,7 +208,7 @@ async def _click_owned(state, app, x, y):
 def _phase(state, phase):
     if state.get('phase') != phase:
         state['phase'] = phase
-        state['phase_started'] = time.monotonic()
+        state['phase_started'] = business_monotonic(time.monotonic)
         state.pop('scene_signature', None)
         state['scene_stable'] = 0
 
@@ -374,12 +377,14 @@ def _stop(state, reason, image=None, *, status='blocked'):
 
 
 def _stable_scene(state, observation):
+    native = observation.get('native') or {}
     signature = (observation.get('scene'), observation.get('event_type'), observation.get('outcome'),
-                 observation.get('formation_level_id'))
+                 observation.get('formation_level_id'), native.get('kind'), native.get('subject_id'),
+                 native.get('revision'))
     if list(signature) == state.get('scene_signature'):
         state['scene_stable'] += 1
     else:
-        state.update(scene_signature=list(signature), scene_stable=1, scene_since=time.monotonic())
+        state.update(scene_signature=list(signature), scene_stable=1, scene_since=business_monotonic(time.monotonic))
     return state['scene_stable'] >= 2
 
 
@@ -463,6 +468,23 @@ def _last_action(hud, kind):
     move = int(kind == 'move')
     return (hud['moves_used'] + move >= hud['moves_total']
             and hud['rotations_used'] + (1 - move) >= hud['rotations_total'])
+
+
+def _round_delta(before, after):
+    previous, current = before.get('rounds_used'), after.get('rounds_used')
+    if type(previous) is int and type(current) is int:
+        return current - previous
+    return None
+
+
+def _next_round_confirmed(before, after, *, allow_remaining=True):
+    if after['moves_used'] != 0 or after['rotations_used'] != 0:
+        return False
+    delta = _round_delta(before, after)
+    if delta is not None:
+        return delta == 1
+    remaining = before.get('rounds_remaining')
+    return allow_remaining and type(remaining) is int and after['rounds_remaining'] < remaining
 
 
 def _adopt_plane(state, hud):
@@ -570,7 +592,8 @@ def _commit_action(state, evidence):
 
 def _enemy_wait(state, *, before=None, actions_exhausted=False, observed=False):
     # The client can debit the round before showing the enemy's action.
-    state['waiting_round'] = before['rounds_remaining'] if before is not None else state.get('rounds_remaining')
+    state['waiting_turn'] = (dict(rounds_remaining=state.get('rounds_remaining')) if before is None else
+                             {key: before[key] for key in ('rounds_used', 'rounds_remaining') if key in before})
     state['waiting_actions_exhausted'] = actions_exhausted
     state['enemy_seen'] = bool(observed)
     # Keep the map identity for a direct Boss encounter after discarding the scan.
@@ -583,6 +606,7 @@ def _next_player_round(state, hud, evidence):
     state['turns_completed'] += 1
     state['plane_turns'] += 1
     _log(state, 'new_player_round_observed', evidence=evidence, rounds_remaining=hud['rounds_remaining'])
+    state.pop('waiting_turn', None)
     state.pop('waiting_round', None)
     state.pop('waiting_actions_exhausted', None)
     state.pop('waiting_map_id', None)
@@ -634,7 +658,7 @@ async def _initialize_bridge_start(state, app):
         observation, _ = await _read_bridge_observation(state, app)
         scene = observation['scene']
         if observation.get('native_choice_kind') == 'item_feedback':
-            now = time.monotonic()
+            now = business_monotonic(time.monotonic)
             if reward_deadline is None:
                 reward_deadline = now + 30
             if now >= reward_deadline:
@@ -705,7 +729,7 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
                  battle_retry_limit=battle_retry_limit, shop_policy=shop_policy, event_option_policy=preferences,
                  planning_time_budget_sec=min(float(planning_time_budget_sec), REALTIME_BUDGET_SEC),
                  post_scan_recognition_elapsed_sec=0.,
-                 status='running', phase='scan_turn', phase_started=time.monotonic(), reason='',
+                 status='running', phase='scan_turn', phase_started=business_monotonic(time.monotonic), reason='',
                  plane_index=None, plane_epoch=uuid4().hex, planes_completed=0, completed_plane_indices=[],
                  plane_turns=0, turns_completed=0, rounds_remaining=None,
                  scan_epoch=0, map_revision=0, pose_epoch=0, known_cells=0,
@@ -855,8 +879,10 @@ async def _read_bridge_observation(state, app):
     context = stack[-1] if stack else {}
     move = state.get('pending_action') or {}
     rotating = move.get('kind') == 'rotate'
+    waiting_after_move_reward = (move.get('move_receipt') and context.get('phase') == 'entry_wait'
+                                 and context.get('reward'))
     observe_event = (rotating or move.get('phase') == 'move_selection_wait' or 'node_event_probe' in context
-                     or 'entry_event_check' in context)
+                     or 'entry_event_check' in context or waiting_after_move_reward)
     observe_interval = state['phase'] in {'rest_area', 'next_plane_wait'}
     bridge = app.controller.bridge
     args = (formation_policy,) if formation_policy else ()
@@ -1168,8 +1194,7 @@ async def _plan(state, state_store, event_bus):
         before = recovery['turn']
         same_plane = ((layout.get('native_board') or {}).get('map_id') == recovery['map_id']
                       and hud['plane_index'] == before['plane_index'])
-        if (same_plane and hud['rounds_remaining'] < before['rounds_remaining']
-                and hud['moves_used'] == hud['rotations_used'] == 0):
+        if same_plane and _next_round_confirmed(before, hud):
             state.pop('node_event_rotation')
             _next_player_round(state, hud, 'node_event_recovered_before_rotation')
             return
@@ -1357,7 +1382,7 @@ async def _begin_node(state, app, image, observation, action):
     elif not await _fresh_click(state, app, observation['click'], observation, image):
         return
 
-    context = create_context(kind, owner, time.monotonic(), source_action_id=action['action_id'],
+    context = create_context(kind, owner, business_monotonic(time.monotonic), source_action_id=action['action_id'],
                              resume='plane_transition' if boss_target else 'verify_move', observation=observation)
     context['last_player_action'] = _last_action(action['before_hud'], 'move')
     if native_layout:
@@ -1379,7 +1404,7 @@ async def _operate_native(state, app, image, observation, action):
     if action['snapshot_version'] != directed.snapshot_version(_snapshot(state)):
         _stop(state, 'stale_layout', image)
         return
-    if time.monotonic() - action['started'] > 90:
+    if business_monotonic(time.monotonic) - action['started'] > 90:
         _stop(state, 'directed_operation_timeout:' + action['phase'], image)
         return
     if not observation.get('valid'):
@@ -1480,55 +1505,43 @@ def _action_outcome(state, image, observation, hud):
     if hud['plane_index'] != before['plane_index']:
         _stop(state, 'unexpected_plane_during_action_outcome', image)
         return
-    battle = action.get('completed_move_battle')
-    if (battle and observation.get('scene') == 'board' and observation.get('player_turn')
-            and observation.get('map_id') == action['move_receipt']['map_id']):
-        if hud['moves_used'] > hud['moves_total'] or hud['rotations_used'] > hud['rotations_total']:
-            return  # The first readings after rewards can still contain transitional counters.
-        before_round = before.get('rounds_used')
-        current_round = hud.get('rounds_used')
-        if type(before_round) is int and current_round in (before_round, before_round + 1):
-            _commit_action(state, dict(move_receipt=action['move_receipt'], battle_context_id=battle, quota=hud))
-            _progress_ledger(state, hud)
-            if current_round > before_round:
-                _next_player_round(state, hud, 'battle_move_confirmed')
-            else:
-                _invalidate(state, 'battle_move_confirmed')
-                _phase(state, 'scan_turn')
+    player_board = observation.get('scene') == 'board' and observation.get('player_turn')
+    quota_changed = bool(action.get('event_quota_options'))
+    if quota_changed and 'rounds_used' not in before:
+        native_turn = ((state.get('layout') or {}).get('native_board') or {}).get('turn') or {}
+        before = dict(before, rounds_used=native_turn.get('rounds_used'))
+    receipt = action.get('move_receipt')
+    delta = _round_delta(before, hud)
+    # verify_move is reached when the node's event and rewards have closed.
+    move_returned = state.get('phase') == 'verify_move' and kind == 'move' and player_board and bool(receipt)
+    if move_returned and (observation.get('map_id') != receipt['map_id']
+                          or hud['moves_used'] > hud['moves_total']
+                          or hud['rotations_used'] > hud['rotations_total']):
+        return  # Require settled counters from the map that accepted the move.
+    next_round = (player_board and (move_returned or last_player_action or recovery_rotation or quota_changed)
+                  and _next_round_confirmed(before, hud, allow_remaining=not quota_changed))
+    if not (next_round or move_returned and delta == 0):
+        if hud[expected_spent] != before[expected_spent] + 1 or delta not in (None, 0):
             return
-    if hud[expected_spent] == before[expected_spent] + 1:
         if hud[other_spent] != before[other_spent]:
             _stop(state, 'action_quota_changed_unexpectedly', image)
             return
-        _commit_action(state, dict(quota=hud, registered_selection=True,
-                                   verified_preview=kind == 'rotate', node_completed=kind == 'move'))
-        _progress_ledger(state, hud)
-        if _quotas_exhausted(hud):
-            _enemy_wait(state, before=before, actions_exhausted=True)
-        else:
-            # A fresh scan also resolves the real player's contact cell after
-            # a node without any selected-cell marker in the client.
-            _invalidate(state, 'own_action_completed')
-            _phase(state, 'scan_turn')
-        return
-    # If the complete enemy animation was missed, a depleted actual round and
-    # replenished quotas are a result observation, not an assumed boss path.
-    if action.get('event_quota_options'):
-        # The catalog describes the award. Only the client's step counter proves
-        # a new turn when an option can independently change the remaining rounds.
-        native_turn = ((state.get('layout') or {}).get('native_board') or {}).get('turn') or {}
-        before_round = before.get('rounds_used', native_turn.get('rounds_used'))
-        next_round = type(before_round) is int and hud.get('rounds_used') == before_round + 1
+    evidence = dict(registered_selection=True, verified_preview=kind == 'rotate')
+    if next_round:
+        evidence['new_round'] = hud
     else:
-        next_round = (last_player_action or recovery_rotation) and hud['rounds_remaining'] < before['rounds_remaining']
-    if (observation.get('scene') == 'board' and observation.get('player_turn')
-            and hud['moves_used'] == hud['rotations_used'] == 0 and next_round):
-        _commit_action(state, dict(new_round=hud, registered_selection=True,
-                                   verified_preview=kind == 'rotate'))
-        if hud['rounds_remaining'] > 0:
-            _next_player_round(state, hud, 'action_outcome')
-        else:
-            _enemy_wait(state, before=before)
+        evidence.update(quota=hud, node_completed=kind == 'move')
+    if move_returned:
+        evidence['move_receipt'] = receipt
+    _commit_action(state, evidence)
+    _progress_ledger(state, hud)
+    if next_round and hud['rounds_remaining'] > 0:
+        _next_player_round(state, hud, 'action_outcome')
+    elif next_round or _quotas_exhausted(hud):
+        _enemy_wait(state, before=before, actions_exhausted=not next_round)
+    else:
+        _invalidate(state, 'own_action_completed')
+        _phase(state, 'scan_turn')
 
 
 async def _direct_boss_formation_cell(state, app, observation, *, map_id=None):
@@ -1567,10 +1580,15 @@ async def _boss_formation_after_reward(state, app, observation, context):
     return destination == await _direct_boss_formation_cell(state, app, observation)
 
 
-def _handoff_to_enemy_boss_formation(state, *, battle_level=None, **evidence):
+def _formation_level(observation):
+    return observation.get('formation_level_id') or (observation.get('native') or {}).get('subject_id')
+
+
+def _handoff_to_enemy_boss_formation(state, observation, **evidence):
+    battle_level = _formation_level(observation)
     _commit_action(state, dict(accepted_stage='enemy_boss_formation', **evidence))
     _invalidate(state, 'enemy_boss_formation')
-    now = time.monotonic()
+    now = business_monotonic(time.monotonic)
     context = create_context('boss_battle', 'enemy_move_encounter', now, resume='plane_transition')
     if battle_level is not None:
         context['battle_level'] = battle_level
@@ -1603,20 +1621,40 @@ async def _battle_node_consumed_after_reward(state, app, observation, context, n
     map_id = state['layout']['native_board']['map_id']
     if board['map_id'] != map_id or turn['plane_index'] != before['plane_index']:
         return False
-    same_round_move = (turn['rounds_remaining'] == before['rounds_remaining']
+    delta = _round_delta(before, turn)
+    same_round = delta == 0 or (delta is None and turn['rounds_remaining'] == before['rounds_remaining'])
+    same_round_move = (same_round
                        and turn['moves_used'] == before['moves_used'] + 1
                        and turn['rotations_used'] == before['rotations_used'])
-    next_round = (_last_action(before, 'move')
-                  and turn['rounds_remaining'] == before['rounds_remaining'] - 1
-                  and turn['moves_used'] == turn['rotations_used'] == 0)
+    next_round = _last_action(before, 'move') and _next_round_confirmed(before, turn)
     if not (same_round_move or next_round):
         return False
+    receipt = action.get('move_receipt') or {}
+    trace = observation.get('move_event_trace') or {}
+    trace_active = trace.get('status') == 'active'
+    if trace_active and not _event_trace_idle(trace):
+        return False
+    # The enemy turn can rearrange the cube after the last move. Use the move
+    # receipt and the settled new round before checking the old coordinates.
+    if (next_round and delta == 1 and turn['rounds_remaining'] > 0
+            and receipt.get('map_id') == map_id and receipt.get('native_cell') == destination
+            and trace_active and trace.get('map_id') == map_id
+            and trace.get('round') == turn['rounds_used']
+            and trace.get('moves') == trace.get('rotations') == 0):
+        return True
     face, row, col = (destination[key] for key in ('face', 'row', 'col'))
     node = board['faces'][face - 1]['rows'][row - 1][col - 1]
     return node['type'] == 'empty' and any(
         obj.get('type') == 'player' and all(obj.get(key) == value for key, value in destination.items())
         for obj in board['objects']
     )
+
+
+def _event_trace_idle(trace):
+    return (trace.get('pending_rewards') == 0
+            and all(trace.get(flag) is False for flag in ('network_busy', 'role_moving', 'option_panel_visible',
+                                                          'option_controls_visible', 'awaiting_reward_trigger',
+                                                          'need_start_round')))
 
 
 def _recover_missing_node_event(state, context, observation, hud, now):
@@ -1664,11 +1702,7 @@ def _recover_missing_node_event(state, context, observation, hud, now):
         probe['saw_event'] = True
     before = move['before_hud']
     map_id = ((state.get('layout') or {}).get('native_board') or {}).get('map_id')
-    idle = (observation['scene'] == 'board' and observation.get('player_turn') is True
-            and all(trace.get(flag) is False for flag in ('network_busy', 'role_moving', 'option_panel_visible',
-                                                          'option_controls_visible', 'awaiting_reward_trigger',
-                                                          'need_start_round'))
-            and trace.get('pending_rewards') == 0)
+    idle = observation['scene'] == 'board' and observation.get('player_turn') is True and _event_trace_idle(trace)
     if not (probe.get('move_finished') and probe.get('response') and probe.get('callback_finished')
             and not probe.get('saw_event') and idle
             and type(map_id) is int and map_id > 0 and observation.get('map_id') == map_id
@@ -1690,7 +1724,7 @@ def _recover_missing_node_event(state, context, observation, hud, now):
     rotate = hud['rotations_used'] < hud['rotations_total']
     _log(state, 'node_event_missing', native_cell=destination, request=probe['request'],
          recovery='rotate' if rotate else 'restart')
-    turn = {key: hud[key] for key in TURN_FIELDS}
+    turn = {key: hud[key] for key in (*TURN_FIELDS, 'rounds_used') if key in hud}
     if rotate:
         state['node_event_rotation'] = dict(map_id=map_id, turn=turn)
         _invalidate(state, 'node_event_missing')
@@ -1726,15 +1760,14 @@ def _apply_entered_node_event(state, context, resolved, now):
 async def _events(state, app, image, observation, hud=None):
     context = state['event_stack'][-1]
     desktop_choice.observe(state, context, {})
-    now = time.monotonic()
+    now = business_monotonic(time.monotonic)
     if 'entry_event_check' in context and observation.get('resolved_node_event'):
         context = _apply_entered_node_event(state, context, observation['resolved_node_event'], now)
     if _recover_missing_node_event(state, context, observation, hud or {}, now):
         return
     flow = context['flow']
     pending = flow.get('vortex_pending') or {}
-    formation = observation.get('native') or {}
-    formation_level = observation.get('formation_level_id', formation.get('subject_id'))
+    formation_level = _formation_level(observation)
     formation_seen = is_formation_page(observation)
     move = state.get('pending_action') or {}
     if (context['event_type'] == 'vortex' and pending.get('kind') == 'option_submit'
@@ -1762,7 +1795,7 @@ async def _events(state, app, image, observation, hud=None):
             and move.get('kind') == 'move' and move['action_id'] == context.get('source_action_id')):
         if _stable_scene(state, observation):
             state['event_stack'].pop()
-            _handoff_to_enemy_boss_formation(state, battle_level=formation_level, node_completed=True)
+            _handoff_to_enemy_boss_formation(state, observation, node_completed=True)
         return
     if (context.get('battle_level') and context['phase'] == 'entry_wait' and formation_seen
             and formation_level is not None and formation_level != context['battle_level']):
@@ -1775,7 +1808,7 @@ async def _events(state, app, image, observation, hud=None):
     if (context['event_type'] in {'battle', 'elite_battle', 'boss_battle'}
             and context['phase'] == 'entry_wait'
             and (observation.get('native') or {}).get('kind') == 'formation_leave'):
-        await _settle_for_formation_shortage(state, app, image, observation)
+        await _settle_shortage(state, app, image, observation, phase='formation_shortage_settlement')
         return
     working = deepcopy(context)
     if state.get('battle_retry_limit'):
@@ -1783,11 +1816,9 @@ async def _events(state, app, image, observation, hud=None):
     if working['event_type'] == 'shop':
         working['shop_policy'] = state.get('shop_policy') or normalize_shop_policy()
     direct_boss = await _boss_formation_after_reward(state, app, observation, context)
-    consumed_node = await _battle_node_consumed_after_reward(state, app, observation, context, now)
-    if consumed_node:
-        working['trace'].append(dict(action='battle_node_consumed_after_reward', at=now))
-        _log(state, 'battle_node_consumed_after_reward', event_type=context['event_type'])
-    step = ({'status': 'completed'} if direct_boss or consumed_node else
+    if await _battle_node_consumed_after_reward(state, app, observation, context, now):
+        observation = dict(observation, move_node_returned=True)
+    step = ({'status': 'completed'} if direct_boss else
             advance_context(working, observation, now, event_option_policy=state.get('event_option_policy')))
     desktop_choice.accepted(state, context, working, observation)
     desktop_choice.observe(state, working, observation)
@@ -1803,7 +1834,7 @@ async def _events(state, app, image, observation, hud=None):
                 desktop_choice.submitted(state, working, target)
                 if status == 'submitted' and target['kind'] == 'options':
                     _record_quota_option(state, working, observation, target)
-                if step['action'] == 'battle_retry_confirm':
+                if step['action'] in {'battle_start', 'battle_retry_confirm'}:
                     state['phase_started'] = now
                 if (step['action'] == 'battle_start' and status == 'submitted'
                         and state.get('interval_policy', {}).get('fixed_party') and not state.get('initial_party')):
@@ -1827,6 +1858,9 @@ async def _events(state, app, image, observation, hud=None):
     if step['status'] != 'completed':
         return
     desktop_choice.finish(state, working, step.get('evidence'))
+    if observation.get('move_node_returned'):
+        working['trace'].append(dict(action='battle_node_consumed_after_reward', at=now))
+        _log(state, 'battle_node_consumed_after_reward', event_type=context['event_type'])
     state['event_stack'].pop()
     state['event_history'].append({key: deepcopy(working.get(key)) for key in (
         'context_id', 'event_type', 'owner', 'source_action_id', 'victory', 'trace', 'battle_retries', 'shop_purchases')})
@@ -1847,12 +1881,9 @@ async def _events(state, app, image, observation, hud=None):
         _phase(state, 'plane_transition')
     elif working['owner'] == 'player_move_node':
         if direct_boss:
-            _handoff_to_enemy_boss_formation(state, node_completed=True)
+            _handoff_to_enemy_boss_formation(state, observation, node_completed=True)
         else:
-            if (working['event_type'] in {'battle', 'elite_battle'} and working.get('victory')
-                    and move.get('move_receipt') and move['action_id'] == working['source_action_id']):
-                move['completed_move_battle'] = working['context_id']
-                state['hud_stable'] = 0
+            state['hud_stable'] = 0
             _phase(state, 'verify_move')
     else:
         if state['event_stack']:
@@ -1864,7 +1895,7 @@ async def _events(state, app, image, observation, hud=None):
 async def _boss_from_enemy(state, app, image, observation):
     if not _stable_scene(state, observation):
         return
-    context = create_context('boss_battle', 'enemy_move_encounter', time.monotonic(),
+    context = create_context('boss_battle', 'enemy_move_encounter', business_monotonic(time.monotonic),
                              resume='plane_transition', observation=observation)
     if observation.get('native'):
         submitted = await _execute_native_choice(app, dict(observation['native'], command='confirm')) == 'submitted'
@@ -1887,14 +1918,14 @@ async def _rest(state, app, image, observation):
             await _manage_interval(state, app, image, observation['interval'])
         return
     if (observation.get('native') or {}).get('kind') == 'rest_shortage':
-        await _settle_for_shortage(state, app, image, observation)
+        await _settle_shortage(state, app, image, observation, phase='shortage_settlement')
         return
     if state.get('interval_policy') or observation.get('source') == 'bridge':
         return
     if not _stable_scene(state, observation):
         return
     pending = state.get('rest_pending')
-    now = time.monotonic()
+    now = business_monotonic(time.monotonic)
     if pending and now - pending['at'] < 2:
         return
     if pending and pending['tries'] >= 3:
@@ -1902,37 +1933,43 @@ async def _rest(state, app, image, observation):
         return
     if await _fresh_click(state, app, observation['next_point'], observation, image):
         state['rest_pending'] = dict(at=now, tries=1 if pending is None else pending['tries'] + 1)
-        state['expected_next_plane'] = (state['plane_index'] + 1) if state.get('plane_index') else None
-        _invalidate(state, 'rest_continue_requested')
-        _phase(state, 'next_plane_wait')
+        _wait_for_next_plane(state)
 
 
 def _wait_for_next_plane(state):
+    (state.get('interval_work') or {}).pop('continue_retry', None)
     state['expected_next_plane'] = state['plane_index'] + 1 if state.get('plane_index') else None
     _invalidate(state, 'rest_continue_requested')
     _phase(state, 'next_plane_wait')
 
 
-async def _retry_interval_continue(state, app, image, work, snapshot, control):
-    retry = work['continue_retry']
-    target = retry['target']
-    now = time.monotonic()
-    if now < retry['at'] or not control:
+async def _continue_interval(state, app, image, work, snapshot, control):
+    if not control:
         return
-    if (snapshot['revision'] != target['revision'] or control['index'] != target['index']
-            or control['id'] != target['id']):
-        _stop(state, 'interval_continue_panel_changed', image)
-        return
-    status = await _execute_native_choice(app, dict(target, retry_continue=True))
-    _log(state, 'interval_continue_retried', revision=target['revision'], status=status,
+    retry = work.get('continue_retry')
+    target = dict(native_control(snapshot, control), command='confirm')
+    now = business_monotonic(time.monotonic)
+    if retry:
+        if now < retry['at']:
+            return
+        if native_key(target) != native_key(retry['target']):
+            _stop(state, 'interval_continue_panel_changed', image)
+            return
+    status = await _execute_native_choice(app, dict(target, retry_continue=True) if retry else target)
+    _log(state, 'interval_continue_retried' if retry else 'interval_continue_result',
+         revision=target['revision'], status=status,
          available_count=snapshot.get('available_count'), bridge_available_count=snapshot.get('bridge_available_count'))
     if status in {'submitted', 'applied'}:
-        del work['continue_retry']
+        if not retry:
+            _log(state, 'interval_action', operation=None, action='continue', id=target['id'], status=status)
         _wait_for_next_plane(state)
-    elif status == 'not_started':
+    elif status == 'not_started' and retry:
         _stop(state, 'interval_continue_no_progress', image)
-    else:
-        retry['at'] = now + INTERVAL_CONTINUE_RETRY_DELAY
+    elif retry or status == 'not_started':
+        now = business_monotonic(time.monotonic)
+        if not retry:
+            state['phase_started'] = now
+        work['continue_retry'] = dict(target=target, at=now + INTERVAL_CONTINUE_RETRY_DELAY)
 
 
 async def _manage_interval(state, app, image, snapshot):
@@ -1975,7 +2012,7 @@ async def _manage_interval(state, app, image, snapshot):
         enough_roles = available_count >= required_count
         if work.get('continue_retry'):
             if enough_roles and not missing:
-                await _retry_interval_continue(state, app, image, work, snapshot, controls.get('continue'))
+                await _continue_interval(state, app, image, work, snapshot, controls.get('continue'))
                 return
             work.pop('continue_retry')
         revive_limit = policy['revive']['limit']
@@ -2014,7 +2051,7 @@ async def _manage_interval(state, app, image, snapshot):
             work.pop('pending')
             _log(state, 'interval_purchase_confirmed', operation=operation, id=pending['id'],
                  price=pending['price'], balance=snapshot['balance'])
-            state['phase_started'] = time.monotonic()
+            state['phase_started'] = business_monotonic(time.monotonic)
         options = policy[operation]
         if not options['limit'] or work['purchases'].get(operation, 0) < options['limit']:
             row = interval_candidate(operation, options, rows, work.get('focused'), initial)
@@ -2029,18 +2066,13 @@ async def _manage_interval(state, app, image, snapshot):
     if row is None:
         return
     action = row['action']
-    target = dict(kind=kind, revision=snapshot['revision'], subject_id=subject,
-                  index=row['index'], id=row['id'], command='confirm')
-    status = await _execute_native_choice(app, target)
     if action == 'continue':
-        _log(state, 'interval_continue_result', status=status, revision=target['revision'],
-             available_count=snapshot.get('available_count'), bridge_available_count=snapshot.get('bridge_available_count'))
-        if status == 'not_started':
-            state['phase_started'] = time.monotonic()
-            work['continue_retry'] = dict(target=target, at=state['phase_started'] + INTERVAL_CONTINUE_RETRY_DELAY)
+        await _continue_interval(state, app, image, work, snapshot, row)
+        return
+    status = await _execute_native_choice(app, dict(native_control(snapshot, row), command='confirm'))
     if status not in {'submitted', 'applied'}:
         return
-    state['phase_started'] = time.monotonic()
+    state['phase_started'] = business_monotonic(time.monotonic)
     _log(state, 'interval_action', operation=operation, action=action, id=row['id'], status=status)
     if action in policy['order']:
         work['operation'] = action
@@ -2055,51 +2087,34 @@ async def _manage_interval(state, app, image, snapshot):
         state['shortage_settlement'] = dict(rest_id=subject, submitted=['rest_shortage'],
                                            reason=work['restart_reason'])
         _phase(state, 'shortage_settlement')
-    elif action == 'continue':
-        _wait_for_next_plane(state)
 
 
-async def _settle_for_shortage(state, app, image, observation):
+async def _settle_shortage(state, app, image, observation, *, phase):
+    formation = phase == 'formation_shortage_settlement'
+    steps = FORMATION_SETTLEMENT_STEPS if formation else REST_SETTLEMENT_STEPS
+    subject_key = 'level_id' if formation else 'rest_id'
     target = observation.get('native') or {}
     kind = target.get('kind')
-    if kind not in {'rest_shortage', 'rest_finish'} or not _stable_scene(state, observation):
-        return
-    settlement = state.setdefault('shortage_settlement', dict(rest_id=target['subject_id'], submitted=[]))
-    if settlement['rest_id'] != target['subject_id']:
-        _stop(state, 'rest_changed_before_settlement', image)
-        return
-    if kind in settlement['submitted'] or 'rest_finish' in settlement['submitted']:
-        return
-    if state['phase'] != 'shortage_settlement':
-        _phase(state, 'shortage_settlement')
-    status = await _execute_native_choice(app, dict(target, command='confirm'))
-    if status == 'submitted':
-        settlement['submitted'].append(kind)
-        _log(state, 'rest_shortage_settlement', step=kind, rest_id=settlement['rest_id'])
-
-
-async def _settle_for_formation_shortage(state, app, image, observation):
-    target = observation.get('native') or {}
-    kind = target.get('kind')
-    settlement = state.get('formation_shortage_settlement')
+    settlement = state.get(phase)
     submitted = settlement['submitted'] if settlement else []
-    remaining = FORMATION_SETTLEMENT_STEPS[len(submitted):]
-    if not remaining or kind != remaining[0] or not _stable_scene(state, observation):
+    # The host can also verify a rest finish page that was opened manually.
+    expected = steps[len(submitted):len(submitted) + 1] if formation or submitted else steps
+    if kind not in expected or steps[-1] in submitted or not _stable_scene(state, observation):
         return
-    level_id = target['subject_id']
-    if settlement and level_id != settlement['level_id']:
-        _stop(state, 'formation_changed_before_settlement', image)
+    subject = target['subject_id']
+    if settlement and subject != settlement[subject_key]:
+        _stop(state, 'formation_changed_before_settlement' if formation else 'rest_changed_before_settlement', image)
         return
-    status = await _execute_native_choice(app, dict(target, command='confirm'))
-    if status != 'submitted':
+    if await _execute_native_choice(app, dict(target, command='confirm')) != 'submitted':
         return
     if settlement is None:
-        settlement = dict(level_id=level_id, submitted=submitted)
-        state['formation_shortage_settlement'] = settlement
-        _phase(state, 'formation_shortage_settlement')
+        state[phase] = {subject_key: subject, 'submitted': submitted}
     submitted.append(kind)
-    _log(state, 'formation_shortage_settlement', step=kind, level_id=level_id,
-         **observation.get('formation', {}))
+    _phase(state, phase)
+    evidence = {subject_key: subject}
+    if formation:
+        evidence.update(observation.get('formation', {}))
+    _log(state, phase if formation else 'rest_shortage_settlement', step=kind, **evidence)
 
 
 async def _settle_for_node_event_restart(state, app, observation, hud):
@@ -2141,8 +2156,8 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
     if _terminal(state, image, observation):
         return
     if scene == 'uncertain_settlement':
-        state.setdefault('uncertain_terminal_since', time.monotonic())
-        if time.monotonic() - state['uncertain_terminal_since'] >= 20:
+        state.setdefault('uncertain_terminal_since', business_monotonic(time.monotonic))
+        if business_monotonic(time.monotonic) - state['uncertain_terminal_since'] >= 20:
             _stop(state, 'settlement_layout_unconfirmed', image)
         return
     state.pop('uncertain_terminal_since', None)
@@ -2150,18 +2165,18 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
         state['hud_stable'] = 0
         state['scene_stable'] = 0
         return
-    if observation.get('interval_continue_sent') and (state.get('interval_work') or {}).pop('continue_retry', None):
+    if observation.get('interval_continue_sent') and (state.get('interval_work') or {}).get('continue_retry'):
         _wait_for_next_plane(state)
     if state['phase'] == 'node_event_restart':
         await _settle_for_node_event_restart(state, app, observation, raw_hud)
         return
-    if state['phase'] == 'formation_shortage_settlement':
-        await _settle_for_formation_shortage(state, app, image, observation)
+    phase = state['phase']
+    if phase in {'formation_shortage_settlement', 'shortage_settlement'}:
+        await _settle_shortage(state, app, image, observation, phase=phase)
         return
-    if (state['phase'] == 'shortage_settlement'
-            or scene == 'rest_finish' and not state.get('event_stack')
-            and state['phase'] in {'rest_area', 'next_plane_wait', 'plane_transition'}):
-        await _settle_for_shortage(state, app, image, observation)
+    if (scene == 'rest_finish' and not state.get('event_stack')
+            and phase in {'rest_area', 'next_plane_wait', 'plane_transition'}):
+        await _settle_shortage(state, app, image, observation, phase='shortage_settlement')
         return
     if scene == 'insufficient_battle_roles':
         if state['phase'] in {'rest_area', 'next_plane_wait', 'plane_transition'}:
@@ -2185,7 +2200,7 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
             source = action['action_id']
             owner_name = 'recovery_rotation' if action.get('node_event_recovery') else 'rotation_node'
             kind = landing.get('event_type', 'healing')
-            owner = create_context(kind, owner_name, time.monotonic(), source_action_id=source,
+            owner = create_context(kind, owner_name, business_monotonic(time.monotonic), source_action_id=source,
                                    resume='operation_outcome', observation={'native_entry_submitted': True})
             # A seen reward finishes through its normal stable-page check, then
             # returns to this node. A popup that already vanished has no pending input.
@@ -2215,7 +2230,7 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
         if resume == 'operation' and (state.get('pending_action') or {}).get('submitted'):
             resume = 'operation_outcome'
         context = create_context('passive_reward', 'plane_entry' if state['phase'] in {
-            'plane_transition', 'next_plane_wait'} else 'passive_reward', time.monotonic(), resume=resume)
+            'plane_transition', 'next_plane_wait'} else 'passive_reward', business_monotonic(time.monotonic), resume=resume)
         state['event_stack'].append(context)
         _phase(state, 'event_dispatch')
         return
@@ -2235,7 +2250,7 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
                     and (_last_action(action['before_hud'], 'rotate') or action.get('node_event_recovery'))
                     and (action.get('preview_evidence') or {}).get('status') == 'matched'
                     and await _direct_boss_formation_cell(state, app, observation)):
-                _handoff_to_enemy_boss_formation(state, verified_preview=True)
+                _handoff_to_enemy_boss_formation(state, observation, verified_preview=True)
                 return
         _action_outcome(state, image, observation, hud)
         # A boss card reached immediately after the last action is handled on
@@ -2252,10 +2267,9 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
             _stop(state, 'event_owner_unknown', image)
         return
     if waiting_for_player and state.get('waiting_map_id') is not None and is_formation_page(observation):
-        level = observation.get('formation_level_id')
-        if level is not None and await _direct_boss_formation_cell(
+        if _formation_level(observation) is not None and await _direct_boss_formation_cell(
                 state, app, observation, map_id=state['waiting_map_id']):
-            _handoff_to_enemy_boss_formation(state, battle_level=level)
+            _handoff_to_enemy_boss_formation(state, observation)
         return
     if scene in {'battle_formation', 'battle_victory'}:
         _stop(state, 'battle_owner_unknown', image)
@@ -2269,16 +2283,19 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
     if state['phase'] == 'enemy_wait':
         if (player_board and hud and hud['plane_index'] == state['plane_index']
                 and hud['rounds_remaining'] > 0 and hud['moves_used'] == hud['rotations_used'] == 0):
-            previous = state.get('waiting_round')
-            if state.get('enemy_seen'):
+            before = state.get('waiting_turn') or {'rounds_remaining': state.get('waiting_round')}
+            if _round_delta(before, hud) is not None:
+                if _next_round_confirmed(before, hud):
+                    _next_player_round(state, hud, 'round_counter_advanced')
+            elif state.get('enemy_seen'):
                 _next_player_round(state, hud, 'enemy_phase_seen')
-            elif previous is not None and hud['rounds_remaining'] < previous:
+            elif _next_round_confirmed(before, hud):
                 _next_player_round(state, hud, 'round_count_decreased')
             elif state.get('waiting_actions_exhausted'):
                 _next_player_round(state, hud, 'action_quota_reset')
         return
     if state['phase'] in {'next_plane_wait', 'plane_transition'}:
-        if scene == 'board' and hud:
+        if player_board and hud:
             expected = state.get('expected_next_plane')
             old = state.get('plane_index')
             if expected is not None and hud['plane_index'] != expected:
@@ -2507,7 +2524,7 @@ def _check_phase_timeout(state, image=None):
         limit = max(limit, resolve_scan_budget(state.get('scan_route', 'cells'), state['scan_time_budget_sec']) + 30)
     elif state['phase'] == 'planning':
         limit = max(limit, state['planning_time_budget_sec'] + 15)
-    if time.monotonic() - state['phase_started'] >= limit:
+    if business_monotonic(time.monotonic) - state['phase_started'] >= limit:
         details = (state.get('last_hud_unknown') or state.get('last_mapping_reason')
                    or (state.get('pending_action') or {}).get('last_mapping_reason')
                    or (state.get('last_formation_wait') or {}).get('reason')
@@ -2538,11 +2555,14 @@ async def advance_deep_dive_planned_run(session_key: str, app: Any = None,
             await _advance_state(state, app, state_store, event_bus, None, observation, turn)
             _check_phase_timeout(state)
         if state['status'] == 'running':
-            await asyncio.sleep(POLL)
+            await business_sleep(POLL)
         elif state['terminal_reached']:
             state['final_frame'] = await _capture_run_evidence(state, app, 'settlement')
         else:
             await _capture_run_evidence(state, app, state['status'])
+    except InputNotSent:
+        # The next advance reads a new native snapshot before choosing input.
+        await business_sleep(POLL)
     except (asyncio.CancelledError, StopTaskException):
         _stop(state, 'cancel_requested', status='cancelled')
     except Exception as exc:

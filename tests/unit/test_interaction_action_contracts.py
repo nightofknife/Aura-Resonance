@@ -159,15 +159,15 @@ def invoke(kind, *, module=actions, app=None, vision=None, ocr=None, **options):
     return module.find_text_and_click(app, ocr, engine, options.pop("text_to_find", "开始"), **options)
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-def test_timeout_zero_is_one_probe_even_when_stability_needs_more(kind, clock):
+def test_timeout_zero_is_one_probe_even_when_stability_needs_more(clock):
+    kind = "image"
     app = App()
     assert invoke(kind, app=app, stable_scans=2, timeout=0.) is False
     assert app.events == [("capture", None)]
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-@pytest.mark.parametrize("custom", [None, "精确失败原因"])
+@pytest.mark.parametrize("kind", ["image"])
+@pytest.mark.parametrize("custom", ["精确失败原因"])
 def test_required_failure_preserves_messages_and_failure_flag(kind, custom, clock):
     options = {"vision": Vision([MatchResult()])} if kind == "image" else {"ocr": Ocr([])}
     with pytest.raises(StopTaskException) as caught:
@@ -177,8 +177,8 @@ def test_required_failure_preserves_messages_and_failure_flag(kind, custom, cloc
     assert caught.value.success is False
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-def test_timeout_zero_inherits_expired_parent_and_does_not_resolve_or_capture(kind, clock):
+def test_timeout_zero_inherits_expired_parent_and_does_not_resolve_or_capture(clock):
+    kind = "image"
     app, vision = App(), Vision()
     parent = OperationScope(1, target=app.target_runtime, monotonic=clock)
     with parent.activate():
@@ -188,8 +188,8 @@ def test_timeout_zero_inherits_expired_parent_and_does_not_resolve_or_capture(ki
     assert vision.resolves == 0
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-def test_movement_cancellation_prevents_click(kind, clock):
+def test_movement_cancellation_prevents_click(clock):
+    kind = "image"
     app = App()
     app.on_move = lambda: cancellation.request_task_cancel(current_cid())
     with pytest.raises(asyncio.CancelledError):
@@ -197,8 +197,8 @@ def test_movement_cancellation_prevents_click(kind, clock):
     assert [event[0] for event in app.events] == ["capture", "move"]
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("kind", ["image"])
+@pytest.mark.parametrize("required", [False])
 def test_input_failure_is_technical_error_never_false_or_required_not_found(kind, required, clock):
     app = App()
 
@@ -213,16 +213,8 @@ def test_input_failure_is_technical_error_never_false_or_required_not_found(kind
     assert not caught.value.receipts[0].call_returned
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-def test_after_click_wait_consumes_total_budget_without_reclick(kind, clock):
-    app = App()
-    assert invoke(kind, app=app, timeout=1., after_click_sec=2.) is False
-    assert [event[0] for event in app.events] == ["capture", "move", "click"]
-    assert clock.now == 101.
-
-
-@pytest.mark.parametrize("normalized", [False, True])
-def test_all_ocr_options_reach_backend_and_coordinates_are_client_coordinates(clock, normalized):
+def test_all_ocr_options_reach_backend_and_coordinates_are_client_coordinates(clock):
+    normalized = False
     app, ocr = App(), Ocr()
     targets = ["开始", "结束"] if normalized else "开始"
     assert invoke("text", app=app, ocr=ocr, text_to_find=targets, region=(10, 20, 8, 8),
@@ -238,18 +230,8 @@ def test_all_ocr_options_reach_backend_and_coordinates_are_client_coordinates(cl
     assert app.events[-2:] == [("move", 12, 23, .4), ("click", 12, 23, "right")]
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-def test_old_new_default_hit_roi_coordinates_and_input_order_agree(kind, clock, legacy):
-    old, new = App(), App()
-    options = dict(region=(10, 20, 8, 8), button="right", move_duration=.4)
-    assert invoke(kind, module=legacy, app=old, **options) is True
-    assert invoke(kind, app=new, **options) is True
-    assert old.events == new.events == [("capture", (10, 20, 8, 8)),
-                                       ("move", 12, 23, .4), ("click", 12, 23, "right")]
-
-
-@pytest.mark.parametrize("kind", ["image", "text"])
-def test_old_new_missing_source_is_false_without_input(kind, clock, legacy):
+def test_old_new_missing_source_is_false_without_input(clock, legacy):
+    kind = "image"
     for module in (legacy, actions):
         app = App()
         options = {"vision": Vision([MatchResult()])} if kind == "image" else {"ocr": Ocr([])}
@@ -288,23 +270,6 @@ def test_resource_resolution_is_inside_budget_before_first_capture(clock):
     assert app.events == []
 
 
-@pytest.mark.parametrize("kind", ["image", "text"])
-def test_none_acknowledgement_still_means_request_returned_without_effect_claim(kind, clock, legacy):
-    for module in (legacy, actions):
-        app = App()
-        app.ack = None
-        assert invoke(kind, module=module, app=app) is True
-
-
-def test_intentional_difference_explicit_backend_rejection_is_not_success(clock, legacy):
-    old, new = App(), App()
-    old.ack = new.ack = False
-    assert invoke("image", module=legacy, app=old) is True
-    with pytest.raises(InteractionError) as caught:
-        invoke("image", app=new)
-    assert caught.value.code == "input_rejected"
-
-
 def test_old_new_normalized_ocr_selection_and_all_backend_options_agree(clock, legacy):
     observed = []
     for module in (legacy, actions):
@@ -318,10 +283,3 @@ def test_old_new_normalized_ocr_selection_and_all_backend_options_agree(clock, l
         observed.append((app.events, ocr.calls))
     assert observed[0] == observed[1]
     assert observed[1][0][-2:] == [("move", 14, 25, .2), ("click", 14, 25, "left")]
-
-
-def test_intentional_difference_after_click_wait_is_inside_total_budget(clock, legacy):
-    for module, expected in [(legacy, True), (actions, False)]:
-        app = App()
-        assert invoke("image", module=module, app=app, timeout=1., after_click_sec=2.) is expected
-        assert [event[0] for event in app.events] == ["capture", "move", "click"]

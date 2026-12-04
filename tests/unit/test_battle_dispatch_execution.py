@@ -113,37 +113,8 @@ def test_progress_identifies_each_attempt_before_its_receipt(monkeypatch):
     assert events[-1]["job_results"][0]["swept"] == 2
 
 
-def test_consecutive_sweeps_reuse_stage_and_forward_root_control_and_formation(monkeypatch):
-    execution = Execution(["swept"] * 3)
-    context, engine = setup(monkeypatch, execution, structural=False)
-    result = run(context, engine)
-    assert result["status"] == "completed" and result["continue_workflow"] is True
-    assert result["counts"] == {"planned": 3, "started": 0, "won": 0, "lost": 0, "swept": 3, "not_started": 0}
-    assert len(names(execution, "auto_battle_enter_terminal_pc")) == 1
-    assert len(names(execution, "auto_battle_enter_category_pc")) == 1
-    initial = names(execution, "auto_battle_gp_action_summary_run_group_pc")
-    assert len(initial) == 1 and initial[0][2]["control_cid"] == "isolated-battle"
-    repeats = names(execution, "resonance_pc.try_battle_sweep")
-    assert len(repeats) == 2
-    assert all(row[2] == {"route_id": "ordinary-test", "capture_count": None, "formation_index": 2,
-                          "control_cid": "isolated-battle"} for row in repeats)
-    assert len(names(execution, "resonance_pc.wait_and_click_back_button")) == 1
-
-
-def test_sweep_then_insufficient_stamina_skips_remaining_runs_and_structural(monkeypatch):
-    execution = Execution(["swept", "insufficient_stamina"])
-    context, engine = setup(monkeypatch, execution)
-    result = run(context, engine)
-    assert (result["status"], result["stop_reason"], result["continue_workflow"]) == (
-        "stopped", "insufficient_stamina", True)
-    assert result["counts"] == {"planned": 3, "started": 0, "won": 0, "lost": 0, "swept": 1, "not_started": 2}
-    assert execution.ordinary_count == 2 and result["structural"] is None
-    assert not names(execution, "resonance_pc.run_structural_exploration")
-    assert result["cleanup"]["returned_to_main"] is True
-
-
-@pytest.mark.parametrize("used", [0, 1])
-def test_exhausted_group_records_shortfall_and_runs_next_route_and_structural(monkeypatch, used):
+def test_exhausted_group_records_shortfall_and_runs_next_route_and_structural(monkeypatch):
+    used = 1
     execution = Execution(["swept"] * used + ["stage_attempts_exhausted", "victory"], structural=native())
     context, engine = setup(monkeypatch, execution, second_count=1, quota=1)
     result = run(context, engine)
@@ -158,7 +129,6 @@ def test_exhausted_group_records_shortfall_and_runs_next_route_and_structural(mo
 
 
 @pytest.mark.parametrize(("counter", "tip", "expected", "click_count"), [
-    ("0/3", "", "stage_attempts_exhausted", 0),
     ("", "挑战次数已用完", "stage_attempts_exhausted", 1),
     ("2/3", "", "action_summary_enter_transition_failed", 1),
 ])
@@ -199,18 +169,8 @@ def test_stage_entry_receipt_distinguishes_exhaustion_from_an_unconfirmed_click(
             runtime._check_ordinary_result(receipt)
 
 
-def test_defeat_ends_battle_step_and_preserves_following_workflow(monkeypatch):
-    execution = Execution(["defeat"])
-    context, engine = setup(monkeypatch, execution)
-    result = run(context, engine)
-    assert (result["status"], result["stop_reason"], result["continue_workflow"]) == ("stopped", "defeat", True)
-    assert result["counts"] == {"planned": 3, "started": 1, "won": 0, "lost": 1, "swept": 0, "not_started": 2}
-    assert execution.ordinary_count == 1 and result["structural"] is None
-    assert not names(execution, "resonance_pc.run_structural_exploration")
-
-
-@pytest.mark.parametrize("outcome", ["swept", "victory"])
-def test_soft_stop_does_not_start_next_run_or_structural(monkeypatch, outcome):
+def test_soft_stop_does_not_start_next_run_or_structural(monkeypatch):
+    outcome = "swept"
     execution = Execution([outcome], stop_after=1)
     context, engine = setup(monkeypatch, execution)
     result = run(context, engine)

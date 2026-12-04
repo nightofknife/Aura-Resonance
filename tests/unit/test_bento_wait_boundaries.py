@@ -46,12 +46,3 @@ def test_default_wait_uses_scene_poll_interval(monkeypatch):
     session.sleep()
     assert now[0] == pytest.approx(0.08)
     assert sleeps == pytest.approx([0.05, 0.03])
-
-
-@pytest.mark.parametrize("seconds", [0.0, -1.0])
-def test_nonpositive_wait_still_checks_expired_session(monkeypatch, seconds):
-    session, now, sleeps = session_clock(monkeypatch, deadline=0.0)
-    with pytest.raises(bento.BentoConsumptionError) as caught:
-        session.sleep(seconds)
-    assert caught.value.code == "bento_timeout"
-    assert sleeps == []

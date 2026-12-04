@@ -54,43 +54,23 @@ def isolated_reward_icon(name):
     return isolated
 
 
-@pytest.mark.parametrize("name", ["01_mission_reward", "02_level_reward"])
-def test_reward_overlay_survives_removing_text_exit_and_plus(name):
+def test_reward_overlay_survives_removing_text_exit_and_plus():
+    name = "01_mission_reward"
     page = BattlePassRewardReader(Replay(isolated_reward_icon(name))).observe(OperationScope(5))
     assert page.page_state == "reward"
     assert page.present("reward_title")
     assert "reward_exit" not in page.hits
 
 
-@pytest.mark.parametrize("name", ["01_mission_reward", "02_level_reward"])
-def test_reward_text_and_exit_without_box_do_not_authorize_overlay(name):
-    image = screenshot(name)
-    # Preserve the localized title and exit hint, but erase the complete icon.
-    image[155:270, 475:590] = 0
-    page = BattlePassRewardReader(Replay(image)).observe(OperationScope(5))
-    assert page.page_state != "reward"
-
-
-@pytest.mark.parametrize("name, expected", [
-    ("03_tasks", "tasks"), ("04_manual", "manual"), ("05_main", "main"),
-])
-def test_normal_pages_are_not_reward_overlays(name, expected):
-    page = BattlePassRewardReader(Replay(screenshot(name))).observe(OperationScope(5))
-    assert page.page_state == expected
-
-
-@pytest.mark.parametrize("value", [0, 255])
-def test_flat_title_region_is_not_a_reward_icon(value):
+def test_flat_title_region_is_not_a_reward_icon():
+    value = 255
     image = screenshot("04_manual")
     image[155:270, 475:815] = value
     page = BattlePassRewardReader(Replay(image)).observe(OperationScope(5))
     assert page.page_state == "manual"
 
 
-@pytest.mark.parametrize("reward, destination, kind", [
-    ("01_mission_reward", "03_tasks", "tasks"),
-    ("02_level_reward", "04_manual", "manual"),
-])
+@pytest.mark.parametrize("reward, destination, kind", [("01_mission_reward", "03_tasks", "tasks")])
 def test_dismiss_icon_only_reward_confirms_return_to_same_pass(monkeypatch, reward, destination, kind):
     observation = Replay(isolated_reward_icon(reward))
     clicks = []

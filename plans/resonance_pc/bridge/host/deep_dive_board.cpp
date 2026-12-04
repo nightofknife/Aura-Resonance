@@ -503,11 +503,13 @@ Json read_event_trace(LuaState *state, const std::string &mode) {
   if (trace["status"] != "active")
     return trace;
 
-  for (auto key : {"map_id", "round", "moves", "rotations", "option_event_id", "option_state", "pending_rewards"})
+  for (auto key : {"map_id", "round", "moves", "rotations", "option_event_id", "option_state", "pending_rewards",
+                   "rest_id"})
     if (auto value = lua.number(result, key))
       trace[key] = *value;
   for (auto key : {"need_start_round", "need_trigger_round_end", "role_moving", "awaiting_reward_trigger",
-                   "option_panel_visible", "option_controls_visible", "network_busy", "response_tracking"}) {
+                   "option_panel_visible", "option_controls_visible", "network_busy", "response_tracking",
+                   "has_rest", "rest_visible"}) {
     const int value = lua.field(result, key);
     if (lua.type(value) == lua_boolean)
       trace[key] = lua.api.boolean(state, value) != 0;
@@ -536,7 +538,7 @@ Json read_event_trace(LuaState *state, const std::string &mode) {
       const int row = lua.at(records, i);
       if (lua.type(row) == lua_table) {
         Json record = Json::object();
-        for (auto key : {"sequence", "request", "event_id", "level_id"})
+        for (auto key : {"sequence", "request", "event_id", "level_id", "reply_rest_id"})
           if (auto value = lua.number(row, key))
             record[key] = *value;
         if (auto type_id = lua.number(row, "type_id"))
@@ -544,6 +546,9 @@ Json read_event_trace(LuaState *state, const std::string &mode) {
         for (auto key : {"stage", "protocol", "coord", "response_code"})
           if (auto value = lua.text(row, key); !value.empty())
             record[key] = std::move(value);
+        const int rest_flag = lua.field(row, "reply_has_rest");
+        if (lua.type(rest_flag) == lua_boolean)
+          record["reply_has_rest"] = lua.api.boolean(state, rest_flag) != 0;
         trace["records"].push_back(std::move(record));
       }
       lua.restore(records);

@@ -271,11 +271,31 @@ internal sealed partial class FreightProgress
                 if (previous[i].Index != Cities[i].Index || previous[i].Name != Cities[i].Name) break;
                 retained.Add(VisitId(Cities[i]));
                 if (i > 0) retained.Add(LegId(i - 1, Cities[i - 1].Name, Cities[i].Name));
+                if (i == through && Cities[i].Phases.Any(p => p.Key == "sell") &&
+                    previous[i].Phases.Any(p => p.Key == "final_sale" && p.State == "completed"))
+                    TransferBoundarySale(VisitId(Cities[i]));
             }
         }
         foreach (var id in treeFacts.Keys.Where(id => !Below(id, PreparationId) &&
             !retained.Any(owner => Below(id, owner))).ToArray()) treeFacts.Remove(id);
         if (!retained.Any(owner => Below(treeFocus, owner))) treeFocus = PreparationId;
+    }
+
+    private void TransferBoundarySale(string station)
+    {
+        var terminal = station + "/final_sale";
+        var sale = station + "/sell";
+        foreach (var id in treeFacts.Keys.Where(id => Below(id, terminal)).ToArray())
+        {
+            var fact = treeFacts[id];
+            treeFacts.Remove(id);
+            var next = sale + id[terminal.Length..];
+            var parent = Below(fact.Parent, terminal) ? sale + fact.Parent[terminal.Length..] : fact.Parent;
+            treeFacts.TryAdd(next, fact with { Id = next, Parent = parent,
+                Label = id == terminal ? StageLabel("sell") : fact.Label,
+                State = id == terminal ? "completed" : fact.State });
+        }
+        if (Below(treeFocus, terminal)) treeFocus = sale + treeFocus[terminal.Length..];
     }
 
     private void WriteFact(string parent, string key, string label, string state, string detail = "", string? branch = null)
@@ -328,6 +348,15 @@ internal sealed partial class FreightProgress
         if (stage is "target" or "city" or "market" or "planning" or "passenger_planning" or "passenger_startup"
             or "startup_profile" or "carriages")
         {
+            if (stage == "passenger_startup" && Integer(payload["city_index"]) is long visitIndex && visitIndex > 0 &&
+                Cities.FirstOrDefault(c => c.Index == visitIndex) is { } visit)
+            {
+                var station = VisitId(visit);
+                var reason = PassengerReason(Text(Object(data["passenger"])["stop_reason"]));
+                WriteFact(station, stage, StageLabel(stage), state, First(reason, TreeDescription(data, detail)));
+                if (state == "running" || Failure(state)) treeFocus = station + "/" + stage;
+                return;
+            }
             if (HasPlan && (stage == "passenger_planning" || stage == "planning" && Revision > 1) &&
                 Cities.FirstOrDefault(c => c.Index == RuntimeVisit) is { } current)
             {

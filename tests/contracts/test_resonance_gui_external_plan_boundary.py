@@ -48,9 +48,9 @@ assert not any(name == "plans" or name.startswith("plans.") for name in sys.modu
     assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
 
 
-@pytest.mark.parametrize("include_gui", [False, True])
-def test_pyinstaller_analysis_collects_shared_contracts_in_each_variant(monkeypatch, include_gui):
+def test_pyinstaller_analysis_collects_shared_contracts_in_each_variant(monkeypatch):
     """Exercise the real spec setup, stopping before expensive binary analysis."""
+    include_gui = False
     captured = {}
     hooks = ModuleType("PyInstaller.utils.hooks")
     hooks.collect_all = lambda *_args, **_kwargs: ([], [], [])

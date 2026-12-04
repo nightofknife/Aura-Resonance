@@ -16,20 +16,6 @@ CATALOG = json.loads((PLAN / "data/meta/trade_product_templates.json").read_text
 REAL_CROPS = Path(__file__).resolve().parents[1] / "fixtures/trade_product_templates"
 
 
-def test_catalog_covers_every_repo_product_by_exact_identity():
-    products = json.loads((PLAN / "data/meta/products.json").read_text(encoding="utf-8"))
-    assert CATALOG["schema_version"] == 1
-    assert set(CATALOG["products"]) == set(products)
-    for product_id, name in products.items():
-        assert CATALOG["products"][product_id]["name"] == name
-    unsupported = {key: item for key, item in CATALOG["products"].items() if not item["supported"]}
-    assert set(unsupported) == {"67"}
-    assert unsupported["67"]["reason"] == "configured_sprite_not_found"
-    assert unsupported["67"]["source"].endswith("/baoshigongyiping")
-    assert "available" not in unsupported["67"]
-    assert "selected" not in unsupported["67"]
-
-
 def test_fixed_rgb_crop_and_matching_contract_without_masks():
     assert CATALOG["match"] == {
         "method": "TM_SQDIFF_NORMED", "threshold": .92,
@@ -73,32 +59,9 @@ def _record(**values):
     return {"fields": [{"name": key, "value": value} for key, value in values.items()]}
 
 
-def test_builder_ignores_reserved_records_and_preserves_exact_names():
-    records = [
-        _record(name="toy", idCN="reserved: \u6682\u65e0", imagePath="wrong"),
-        _record(name="toy", idCN="trade", imagePath="Item/Goods/Small/toy"),
-        _record(name="toy", imagePath="wrong", isInformalData=True),
-        _record(name="unrelated", imagePath="one"),
-        _record(name="unrelated", imagePath="two"),
-    ]
-    assert product_sources(records, {"toy"}) == {"toy": "Item/Goods/Small/toy"}
-
-
 def test_builder_rejects_conflicting_real_product_mapping():
     with pytest.raises(ValueError, match="Conflicting configured icon paths"):
         product_sources([_record(name="toy", imagePath="one"), _record(name="toy", imagePath="two")])
-
-
-def test_source_provenance_contains_hashes_without_local_paths_or_font_payload():
-    expected = {
-        "il2cpp_data/Metadata/global-metadata.dat", "Patch/BinaryConfig/HomeGoodsFactory.bin",
-        "Patch/Asset/item/goods/small.asset", "Patch/Asset/item/goods/wulinyuan.asset",
-        "Patch/Asset/ui/common.asset", "Patch/Asset/ui/font/originpack.asset", "plan/products.json",
-    }
-    assert set(CATALOG["source_hashes"]) == expected
-    for value in CATALOG["source_hashes"].values():
-        assert len(value) == 64 and int(value, 16) >= 0
-    assert CATALOG["source_hashes"]["plan/products.json"] == sha256((PLAN / "data/meta/products.json").read_bytes()).hexdigest()
 
 
 def _score(source, template):

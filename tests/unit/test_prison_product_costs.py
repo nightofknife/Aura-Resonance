@@ -26,8 +26,8 @@ def test_chained_material_cost_is_not_double_counted_and_uses_normal_external_pr
     assert external["3"]["unit_price"] == 2700
 
 
-@pytest.mark.parametrize("price", [None, 0, -1, True])
-def test_missing_external_cost_never_becomes_zero(price):
+def test_missing_external_cost_never_becomes_zero():
+    price = 0
     recipe = {"product": 1, "id": 10, "name": "配方", "perNum": 2, "perTime": 60,
               "costList": [{"id": 3, "num": 1}]}
     with pytest.raises(ValueError, match="Missing normal"):

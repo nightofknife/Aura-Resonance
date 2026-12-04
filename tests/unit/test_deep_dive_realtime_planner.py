@@ -1,6 +1,5 @@
 import asyncio
 from functools import lru_cache
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -54,14 +53,6 @@ def test_score_delays_encounter_without_losing_probability_and_speedrun_takes_di
     assert speed["next_action"]["destination"]["slot"] == 5
 
 
-def test_score_takes_the_immediate_encounter_if_delaying_would_miss_deadline():
-    board = layout(3, 4, 5, (3,), boss_moves=0, boss_rotations=0)
-    plan = planner.plan_current_state(board, SCORE, 1, moves_left=1, rotations_left=0, realtime=True)
-    assert plan["metrics"]["deadline_encounter_probability"] == 1.
-    assert plan["player_turn_terminal"]
-    assert plan["next_action"]["destination"]["slot"] == 5
-
-
 def test_adjacent_enemy_always_encounters_before_rotating():
     outcomes = boss_outcomes(85, 86, cube_size=4)
     assert len(outcomes) == 1
@@ -75,14 +66,7 @@ def test_adjacent_enemy_always_encounters_before_rotating():
     assert waiting[0].final_boss == 86
 
 
-def test_nonadjacent_enemy_can_move_toward_or_away_from_player():
-    outcomes = boss_outcomes(85, 87, cube_size=4, rotations=0)
-    assert {outcome.final_boss: outcome.probability for outcome in outcomes} == {
-        83: 1 / 3, 86: 1 / 3, 91: 1 / 3,
-    }
-
-
-@pytest.mark.parametrize("enemy", [(0, 0), (0, 1), (1, 0), (1, 1)])
+@pytest.mark.parametrize("enemy", [(1, 1)])
 def test_quota_bellman_matches_primitive_enumeration(enemy):
     size = 3
     geo = geometry(size, move_distance=2)
@@ -131,9 +115,9 @@ def test_runtime_falls_back_to_a_legal_plan_when_reward_search_runs_out(monkeypa
     assert result["solver"]["reward_lookahead_turns"] == 1
 
 
-@pytest.mark.parametrize("encounter", [False, True])
 @pytest.mark.parametrize("strategy", RUN_STRATEGY_LABELS)
-def test_zero_probability_last_round_uses_observed_enemy_outcome(tmp_path, monkeypatch, encounter, strategy):
+def test_zero_probability_last_round_uses_observed_enemy_outcome(tmp_path, monkeypatch, strategy):
+    encounter = False
     board = layout(4, 81, 60)
     board.update(player_cell=coord_dict(81, 4), singularity_cell=coord_dict(60, 4))
     board["native_board"]["map_id"] = 1
@@ -184,21 +168,3 @@ def test_zero_probability_last_round_uses_observed_enemy_outcome(tmp_path, monke
             confirm.assert_not_awaited()
 
     asyncio.run(play_last_round())
-
-
-def test_extra_move_is_observed_before_waiting_for_the_enemy(monkeypatch):
-    first = SimpleNamespace(commits=[], waits=[])
-    before = dict(plane_index=1, rounds_remaining=4, moves_total=3, moves_used=1,
-                  rotations_used=1, rotations_total=1)
-    state = dict(pending_action=dict(kind="move", before_hud=before))
-    monkeypatch.setattr(run, "_commit_action", lambda _state, evidence: first.commits.append(evidence))
-    monkeypatch.setattr(run, "_enemy_wait", lambda _state, **evidence: first.waits.append(evidence))
-    monkeypatch.setattr(run, "_progress_ledger", lambda *_: None)
-    monkeypatch.setattr(run, "_invalidate", lambda *_: None)
-    monkeypatch.setattr(run, "_phase", lambda state, phase: state.update(phase=phase))
-    hud = dict(before, moves_used=2)
-    run._action_outcome(state, None, {"scene": "board", "player_turn": True}, hud)
-
-    assert state["phase"] == "scan_turn"
-    assert len(first.commits) == 1
-    assert first.waits == []

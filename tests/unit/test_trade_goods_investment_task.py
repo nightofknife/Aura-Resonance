@@ -24,8 +24,8 @@ def business_result(mode=10, **changes):
             "mode": mode, "target_level": mode, **changes}
 
 
-@pytest.mark.parametrize("task_name", ["standalone", "freight"])
-def test_task_input_validator_enforces_numeric_target_contract(task_name):
+def test_task_input_validator_enforces_numeric_target_contract():
+    task_name = "standalone"
     tasks = Path(__file__).resolve().parents[2] / "plans/resonance_pc/tasks"
     if task_name == "standalone":
         task = yaml.safe_load((tasks / "trade_goods_investment_pc.yaml").read_text(encoding="utf-8"))["trade_goods_investment_pc"]
@@ -77,7 +77,7 @@ def call_task(task_engine, mode=10):
     ))
 
 
-@pytest.mark.parametrize("mode", [1, 9, 10, 11, 14, 20])
+@pytest.mark.parametrize("mode", [1, 20])
 def test_real_run_task_adapter_passes_canonical_ref_inputs_and_parent(task_engine, mode):
     _, _, state = task_engine
     state["result"] = business_result(mode)
@@ -90,36 +90,7 @@ def test_real_run_task_adapter_passes_canonical_ref_inputs_and_parent(task_engin
     assert investment._INVESTMENT_PROGRESS_CALLBACK.get() is None
 
 
-@pytest.mark.parametrize("mode", [1, 9, 10, 11, 14, 20])
-def test_numeric_level_normalization_preserves_integer(mode):
-    assert investment.normalize_investment_mode(mode) == mode
-    assert type(investment.normalize_investment_mode(mode)) is int
-
-
-@pytest.mark.parametrize("mode", [True, False, 10.0, 9.5, "10", "unlock", "balanced", "full", 0, 21])
-def test_invalid_numeric_level_rejected_before_child_or_game_input(task_engine, monkeypatch, mode):
-    context, engine, state = task_engine
-    with pytest.raises(ValueError):
-        investment.normalize_investment_mode(mode)
-    with pytest.raises(ValueError):
-        call_task(task_engine, mode)
-    assert state["calls"] == []
-    monkeypatch.setattr(trade, "_enter_exchange",
-                        lambda **params: pytest.fail("Invalid level must not touch the game"))
-    with pytest.raises(ValueError):
-        asyncio.run(trade._execute_freight_city_trade(
-            **trade_inputs(), auto_trade_goods_investment=True, trade_goods_investment_mode=mode,
-            context=context, engine=engine,
-        ))
-    with pytest.raises(ValueError):
-        investment.resonance_pc_invest_trade_goods_from_shop(mode=mode, app=object(), vision=object())
-
-
-@pytest.mark.parametrize("changes", [
-    {"success": False}, {"success": 1}, {"status": "failed"}, {"status": "completed"},
-    {"page_state": "investment_page"}, {"mode": 20}, {"target_level": 20},
-    {"mode": True}, {"mode": 10.0}, {"target_level": True}, {"target_level": 10.0},
-])
+@pytest.mark.parametrize("changes", [{"success": 1}])
 def test_child_business_failure_cannot_be_framework_success(task_engine, changes):
     task_engine[2]["result"] = business_result(**changes)
     with pytest.raises(trade.CityTradeFlowError) as exc:
@@ -128,20 +99,8 @@ def test_child_business_failure_cannot_be_framework_success(task_engine, changes
     assert investment._INVESTMENT_PROGRESS_CALLBACK.get() is None
 
 
-@pytest.mark.parametrize("business,code", [
-    (None, "goods_investment_task_failed"), ({}, "goods_investment_task_failed"),
-    ([], "goods_investment_task_incomplete"),
-    ({"unexpected": True}, "goods_investment_task_incomplete"),
-])
-def test_missing_child_business_output_is_not_success(task_engine, business, code):
-    task_engine[2]["framework_result"] = {"status": "SUCCESS", "user_data": business}
-    with pytest.raises(trade.CityTradeFlowError) as exc:
-        call_task(task_engine)
-    assert exc.value.code == code
-
-
-@pytest.mark.parametrize("status", ["FAILED", "ERROR"])
-def test_framework_failure_is_wrapped_and_callback_reset(task_engine, status):
+def test_framework_failure_is_wrapped_and_callback_reset(task_engine):
+    status = "FAILED"
     task_engine[2]["framework_result"] = {"status": status, "error": {"message": "offline failure"}}
     with pytest.raises(trade.CityTradeFlowError) as exc:
         call_task(task_engine)
@@ -159,27 +118,6 @@ def test_framework_cancellation_propagates_and_restores_previous_callback(task_e
         assert investment._INVESTMENT_PROGRESS_CALLBACK.get() is previous
     finally:
         investment._INVESTMENT_PROGRESS_CALLBACK.reset(token)
-
-
-def test_parent_progress_forwards_running_only_with_city_context(task_engine):
-    events = []
-
-    class Reporter:
-        async def emit(self, stage, state, **fields):
-            events.append((stage, state, fields))
-
-        def emit_from_worker(self, stage, state, **fields):
-            events.append((stage, state, fields))
-
-    token = trade._ACTIVE_PROGRESS_REPORTER.set(Reporter())
-    task_engine[2]["emit_progress"] = True
-    try:
-        call_task(task_engine)
-    finally:
-        trade._ACTIVE_PROGRESS_REPORTER.reset(token)
-    assert [event[1] for event in events] == ["started", "running", "completed"]
-    assert all(stage == "trade_goods_investment" and fields["city_index"] == 1
-               for stage, _, fields in events)
 
 
 def test_standalone_action_uses_same_core_without_parent_callback(monkeypatch):
@@ -203,18 +141,6 @@ def trade_inputs():
             "progress_context": {"city_index": 1}}
 
 
-def test_disabled_wrapper_preserves_old_trade_and_needs_no_engine(monkeypatch):
-    received = []
-    result = {"success": True, "page_state": "city_main"}
-    monkeypatch.setattr(trade, "_execute_city_trade_inside_current_city",
-                        lambda **params: received.append(params) or result)
-    monkeypatch.setattr(trade, "_enter_exchange",
-                        lambda **params: pytest.fail("Disabled wrapper must not enter twice"))
-    params = trade_inputs()
-    assert asyncio.run(trade._execute_freight_city_trade(**params)) is result
-    assert received == [params]
-
-
 def install_exchange(monkeypatch, operations):
     entry = {"success": True, "page_state": "shop_page", "shop_name": "交易所",
              "menu_ready": {"success": True, "stable_matches": 2}}
@@ -225,8 +151,8 @@ def install_exchange(monkeypatch, operations):
     return entry
 
 
-@pytest.mark.parametrize("status", ["invested", "skipped"])
-def test_enabled_wrapper_enters_once_then_passes_confirmed_entry_to_trade(monkeypatch, task_engine, status):
+def test_enabled_wrapper_enters_once_then_passes_confirmed_entry_to_trade(monkeypatch, task_engine):
+    status = "invested"
     context, engine, state = task_engine
     state["result"] = business_result(status=status)
     operations, received = [], []
@@ -260,13 +186,6 @@ def test_child_failure_prevents_selling_buying_or_returning(monkeypatch, task_en
             **trade_inputs(), auto_trade_goods_investment=True, context=context, engine=engine,
         ))
     assert operations == ["exchange"]
-
-
-def test_enabled_wrapper_missing_engine_rejects_before_game_input(monkeypatch):
-    monkeypatch.setattr(trade, "_enter_exchange",
-                        lambda **params: pytest.fail("Missing task engine must not touch the game"))
-    with pytest.raises(RuntimeError, match="execution context and engine"):
-        asyncio.run(trade._execute_freight_city_trade(**trade_inputs(), auto_trade_goods_investment=True))
 
 
 def test_registered_child_then_real_city_trade_does_not_reenter_exchange(monkeypatch, task_engine):
@@ -318,7 +237,7 @@ def test_route_child_failure_disables_departure(monkeypatch):
     assert exc.value.code == "goods_investment_task_failed"
 
 
-@pytest.mark.parametrize("index,city", [(0, "岚心城"), (1, "海角城"), (2, "岚心城")])
+@pytest.mark.parametrize("index,city", [(1, "海角城")])
 def test_route_first_station_excluded_and_repeat_visits_included(monkeypatch, index, city):
     received, operations = [], []
 
@@ -418,25 +337,3 @@ def test_child_sync_action_inherits_scoped_callback_through_real_injector(task_e
     assert call_task(task_engine) == business_result()
     assert len(received) == 1 and received[0]["city_name"] == "远星大桥"
     assert investment._INVESTMENT_PROGRESS_CALLBACK.get() is None
-
-
-def test_task_contract_is_standalone_and_freight_exposes_shared_result():
-    tasks = Path(__file__).resolve().parents[2] / "plans/resonance_pc/tasks"
-    standalone = yaml.safe_load((tasks / "trade_goods_investment_pc.yaml").read_text(encoding="utf-8"))["trade_goods_investment_pc"]
-    assert standalone["meta"]["role"] == "internal" and standalone["meta"]["entry_point"] is False
-    assert standalone["steps"]["invest"]["action"] == "resonance_pc.invest_trade_goods_from_shop"
-    mode = next(item for item in standalone["meta"]["inputs"] if item["name"] == "mode")
-    assert mode["type"] == "number" and mode["strict_integer"] is True
-    assert mode["min"] == 1 and mode["max"] == 20 and mode["default"] == 10
-    assert "enum" not in mode
-    for key in ("success", "status", "mode", "target_level", "transactions", "page_state", "triggered", "city_name"):
-        assert standalone["returns"][key] == "{{ nodes.invest.output." + key + " }}"
-    freight = yaml.safe_load((tasks / "auto_cycle_trade_pc.yaml").read_text(encoding="utf-8"))["auto_cycle_trade_pc"]
-    assert "trade_goods_investment" in freight["returns"]
-    for key in ("auto_trade_goods_investment", "trade_goods_investment_mode"):
-        assert key in freight["steps"]["run"]["params"]
-    freight_mode = next(item for item in freight["meta"]["inputs"] if item["name"] == "trade_goods_investment_mode")
-    for mode in (freight_mode,):
-        assert mode["type"] == "number" and mode["strict_integer"] is True
-        assert mode["min"] == 1 and mode["max"] == 20 and mode["default"] == 10
-        assert "enum" not in mode

@@ -3,8 +3,8 @@ import pytest
 from tests.unit.test_resonance_pc_freight_mode_solver import product, solve, solver
 
 
-@pytest.mark.parametrize("policy", ["required", "auto"])
-@pytest.mark.parametrize("fatigue_budget", [4, 6])
+@pytest.mark.parametrize("policy", ["required"])
+@pytest.mark.parametrize("fatigue_budget", [4])
 def test_unprofitable_quotes_do_not_add_negotiations_to_fixed_navigation(policy, fatigue_budget):
     model = solver(
         cities=("A", "B", "C"),

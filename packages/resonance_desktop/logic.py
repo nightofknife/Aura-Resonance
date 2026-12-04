@@ -10,7 +10,7 @@ UNSUPPORTED_TRADE_CURRENCY_MESSAGE = "武林源等异币城市尚不支持统一
 import copy
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA
@@ -298,6 +298,10 @@ PASSENGER_REASON_LABELS = {
     "live_data_required": "正式运行时读取客舱和传单库存，再安排附加客运",
     "max_flyers_zero": "本趟传单上限为 0 张，已跳过附加客运",
     "no_recruitment_cities": "未选择揽客站点，已跳过附加客运",
+    "passenger_entry_unavailable": "客运待识别，本站入口不可用",
+    "passenger_entry_unconfirmed": "客运待识别，本站入口未确认",
+    "passenger_startup_unreadable": "客运待识别，本站数据未读齐",
+    "passenger_startup_not_read": "货运已结束，本趟未读取客运信息",
     "max_flyers_reached": "本趟传单额度已用完",
     "passenger_max_flyers_exceeded": "本批预计净扣券量超出剩余额度，已跳过",
     "passenger_actual_flyers_exceeded": "实际扣券超过本趟上限，停止新的揽客",
@@ -317,6 +321,7 @@ PASSENGER_REASON_LABELS = {
 FREIGHT_PREPARATION_STAGES = {"target", "startup_profile", "carriages", "passenger_startup", "city", "market", "planning"}
 
 FREIGHT_PHASE_LABELS = {
+    "passenger_startup": "识别客运信息",
     "passenger_recruit": "传单揽客",
     "passenger_settlement": "客运结算",
     "arrival": "到达城市",
@@ -741,7 +746,8 @@ def reduce_workflow_freight_progress(
         state.state = _freight_view_state(event_state) if event_state in {"blocked", "failed", "error", "timeout", "cancelled"} else "running"
         return state
 
-    if stage in FREIGHT_PREPARATION_STAGES:
+    late_passenger_startup = stage == "passenger_startup" and _int_or(payload.get("city_index"), 0) > 0
+    if stage in FREIGHT_PREPARATION_STAGES and not late_passenger_startup:
         state.active_city_index = None
         state.active_phase = ""
         preparation_failed = event_state in {"blocked", "failed", "error", "timeout", "cancelled"}
@@ -793,7 +799,12 @@ def reduce_workflow_freight_progress(
                         city.phases = previous.phases
                     else:
                         confirmed = {phase.key: phase for phase in previous.phases if phase.state == "completed"}
+                        if "sell" not in confirmed and "final_sale" in confirmed:
+                            confirmed["sell"] = replace(confirmed["final_sale"], key="sell", label=FREIGHT_PHASE_LABELS["sell"])
                         city.phases = [confirmed.get(phase.key, phase) for phase in city.phases]
+                        if startup_phase := next((phase for phase in previous.phases
+                                                  if phase.key == "passenger_startup"), None):
+                            _insert_passenger_startup_phase(city, startup_phase)
             reposition = data.get("reposition", state.summary.get("reposition"))
             if isinstance(reposition, Mapping):
                 state.reposition = copy.deepcopy(dict(reposition))
@@ -840,6 +851,9 @@ def reduce_workflow_freight_progress(
         return state
     city = state.cities[city_index]
     phase = next((item for item in city.phases if item.key == phase_key), None)
+    if phase is None and late_passenger_startup:
+        phase = FreightBusinessPhase(key=phase_key, label=FREIGHT_PHASE_LABELS[phase_key])
+        _insert_passenger_startup_phase(city, phase)
     if phase is None and not state.explicit_phase_plan and phase_key == "bento" and city_index == len(state.cities) - 1:
         phase = FreightBusinessPhase(key="bento", label=FREIGHT_PHASE_LABELS["bento"])
         city.phases.append(phase)
@@ -877,6 +891,10 @@ def reduce_workflow_freight_progress(
     elif stage == "trade_goods_investment":
         phase.state = view_state
         phase.detail = trade_goods_investment_detail(data, event_state)
+    elif stage == "passenger_startup":
+        phase.state = view_state
+        reason = str((state.summary.get("passenger") or {}).get("stop_reason") or "") if view_state == "skipped" else ""
+        phase.detail = str(data.get("message") or PASSENGER_REASON_LABELS.get(reason, phase.label))
     elif stage in {"passenger_recruit", "passenger_settlement"}:
         phase.state = view_state
         passenger = data.get("passenger") if isinstance(data.get("passenger"), Mapping) else {}
@@ -915,6 +933,11 @@ def reduce_workflow_freight_progress(
     state.active_phase = phase_key
     state.state = view_state if view_state in {"failed", "blocked", "cancelled", "stopping", "stopped"} else "running"
     return state
+
+
+def _insert_passenger_startup_phase(city: FreightCityStage, phase: FreightBusinessPhase) -> None:
+    position = next((i + 1 for i, item in enumerate(city.phases) if item.key == "arrival"), 0)
+    city.phases.insert(position, phase)
 
 
 def _freight_city_stages_from_visits(visits: list[Any]) -> list[FreightCityStage]:
@@ -1841,7 +1864,8 @@ def freight_passenger_summary_text(passenger: Any, summary: Mapping[str, Any] | 
         occupied = startup.get("occupied_seats")
         capacity = startup.get("seat_capacity")
         if occupied is not None and capacity is not None:
-            lines.append(f"开局客舱 {number(occupied)} / {number(capacity)} 座已占用")
+            label = "到站客舱" if _int_or(passenger.get("startup_visit_index"), 0) > 0 else "开局客舱"
+            lines.append(f"{label} {number(occupied)} / {number(capacity)} 座已占用")
         if inventory is None:
             inventory = startup.get("flyers_remaining")
     if "max_flyers" in passenger:

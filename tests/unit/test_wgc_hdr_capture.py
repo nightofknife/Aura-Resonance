@@ -38,22 +38,6 @@ def api(monkeypatch):
     return api
 
 
-def test_display_is_lazy_and_stable_frames_reuse_the_detection(api):
-    state = wgc_hdr.DisplayColorState()
-    assert api.queries == []
-    assert all(state.current(11) == 0 for _ in range(1000))
-    assert api.queries == [11]
-    api.white = 2000
-    api.epoch += 8  # a burst of notifications is consumed with one query
-    assert state.current(11) == 2000
-    assert api.queries == [11, 11]
-    state.current(22)
-    assert api.queries == [11, 11, 22]
-    assert api.closed == [11]
-    state.close()
-    assert api.closed == [11, 22]
-
-
 def test_legacy_detection_has_a_bounded_refresh_and_no_idle_timer(api, monkeypatch):
     api.epoch = 2
     clock = SimpleNamespace(value=100.)

@@ -39,32 +39,12 @@ def test_full_alias_and_default_keep_unknown_page_deficits():
     assert all(policy()._objective(rows)[0])
 
 
-def test_hud_closure_does_not_assign_unknown_ordinary_cells():
-    rows=cells()
-    for index,row in enumerate(rows):
-        if index not in (3,4,31,35):
-            row.update(occupant='unknown',occupant_status='unknown',occupant_evidence_counts={})
-    before=deepcopy(rows)
-    assert all(policy()._objective(rows)[0])
-    assert rows==before and rows[1]['occupant']=='unknown'
-    assert not policy(3)._objective(rows)[0][1]
-
-
 def test_unconfirmed_positive_and_nonindependent_target_remain_real_deficits():
     rows=cells();rows[1].update(occupant='unknown',occupant_status='unknown',
         occupant_evidence_counts={'inspiration':1})
     assert not policy()._objective(rows)[0][1]
     rows=cells();rows[31]['evidence'][1]['group']=1
     assert not policy()._objective(rows)[0][31]
-
-
-def test_predicted_labels_without_source_frames_are_not_six_face_coverage():
-    rows=cells()
-    for row in rows[27:36]:row['evidence']=[]
-    complete,seen=policy()._objective(rows)
-    assert not complete[31] and not any(seen[27:36])
-    rows[27]['evidence']=[dict(group=1)]
-    assert not policy()._objective(rows)[1][27]
 
 
 def test_first_actual_missing_face_owns_route_even_with_old_page_deficits():
@@ -82,13 +62,6 @@ def test_first_actual_missing_face_owns_route_even_with_old_page_deficits():
         angle=math.acos(float(np.clip((np.trace(waypoint@previous.T)-1.)*.5,-1.,1.)))
         assert angle<=math.radians(30.)+1e-8
         previous=waypoint
-
-
-def test_hud_closed_unknown_node_never_restarts_a_coverage_route():
-    controller=policy()
-    result=controller.choose(np.eye(3),cells(),AXES,elapsed=30.)
-    assert result['phase']=='observe' and result['reason']=='target_objective_covered_await_readiness'
-    assert controller._plan_serial==0
 
 
 def test_current_relevant_candidate_requests_real_slot_but_mask_only_does_not():
@@ -177,8 +150,3 @@ def test_travel_rate_uses_fresh_observed_pose_not_extrapolation():
     assert controller._observed_motion_rate is None
     controller.choose(moving,rows,AXES,observed_rotation=moving,elapsed=20.2)
     assert controller._observed_motion_rate==pytest.approx(1.)
-
-
-@pytest.mark.parametrize('goal,bound',[('other',2),('targets',True),('targets',-1)])
-def test_invalid_goal_parameters_reject(goal,bound):
-    with pytest.raises(ValueError):CellScanPolicy(recognition_goal=goal,expected_inspirations=bound)

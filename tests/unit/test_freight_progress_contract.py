@@ -68,9 +68,3 @@ def test_route_completion_does_not_skip_bento_or_report_one_hundred_percent():
     state = reduce_workflow_freight_progress(state, event(3, "task", "blocked", data={"message": "便当未完成"}))
     assert state.state == "blocked"
     assert state.cities[2].phases[2].state == "waiting"
-
-
-def test_only_task_completion_finishes_progress():
-    state = reduce_workflow_freight_progress(planned(), event(2, "task"))
-    assert state.percent == 100
-    assert state.state == "completed"

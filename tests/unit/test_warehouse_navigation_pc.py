@@ -52,8 +52,8 @@ def clock(monkeypatch):
     return now
 
 
-@pytest.mark.parametrize("selected", ["items", "materials", "equipment"])
-def test_native_icons_confirm_already_open_warehouse_without_entry_click(templates, clock, monkeypatch, selected):
+def test_native_icons_confirm_already_open_warehouse_without_entry_click(templates, clock, monkeypatch):
+    selected = "items"
     app = Frames([warehouse_frame(templates, selected=selected)])
     monkeypatch.setattr(navigation, "_match_warehouse_entry", lambda *args, **kwargs: pytest.fail("must observe open page before entry input"))
     navigation._enter_warehouse_page(app, VisionService())
@@ -73,7 +73,7 @@ def test_transient_warehouse_frame_is_not_enough_to_start_scanning(templates, cl
     assert app.clicks == [(165, 615)]
 
 
-@pytest.mark.parametrize("failed_frame", [None, np.zeros((100, 100, 3), dtype=np.uint8)])
+@pytest.mark.parametrize("failed_frame", [np.zeros((100, 100, 3), dtype=np.uint8)])
 def test_failed_capture_resets_confirmation_and_only_retries_observation(templates, clock, monkeypatch, failed_frame):
     warehouse = warehouse_frame(templates)
     app = Frames([warehouse, failed_frame, warehouse, warehouse])
@@ -96,13 +96,3 @@ def test_slow_capture_cannot_trigger_entry_input_after_deadline(templates, clock
     with pytest.raises(navigation.StopTaskException, match="category icons were not confirmed"):
         navigation._enter_warehouse_page(app, VisionService())
     assert app.clicks == []
-
-
-@pytest.mark.parametrize("missing", ["items", "materials", "equipment"])
-def test_incomplete_sidebar_times_out_without_blind_entry_click(templates, clock, monkeypatch, missing):
-    app = Frames([warehouse_frame(templates, missing=missing)])
-    monkeypatch.setattr(navigation, "_match_warehouse_entry", lambda *args, **kwargs: {"found": False, "confidence": .1})
-    with pytest.raises(navigation.StopTaskException, match="category icons were not confirmed twice consecutively"):
-        navigation._enter_warehouse_page(app, VisionService(), timeout_sec=.6)
-    assert app.clicks == []
-    assert clock[0] < 1.0

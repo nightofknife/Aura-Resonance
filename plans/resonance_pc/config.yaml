@@ -52,7 +52,14 @@ runtime:
     error_codes:
       - window_target_lost
 
+execution:
+  run_observer_service: "plans/resonance_pc/resonance_pc_status_observation"
+
 resonance_pc:
+  observation:
+    fallback_capture_interval_sec: 30
+    # Override fallback_capture_interval_sec under the root task's canonical task_ref.
+    tasks: {}
   input:
     mode: system
     stop_inertia: true

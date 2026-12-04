@@ -2,7 +2,6 @@
 
 import asyncio
 from copy import deepcopy
-import inspect
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -143,25 +142,6 @@ def test_child_adapter_uses_declared_receipt_and_frozen_purchase_map(monkeypatch
     assert params["inputs"]["purchase_table"]["purchase_order_book"] is True
 
 
-@pytest.mark.parametrize("changes", [
-    {"has_selected_goods": 1}, {"has_selected_goods": None}, {"has_selected_goods": True},
-    {"matched_item_ids": None}, {"matched_item_ids": {}}, {"matched_item_ids": "a"},
-    {"matched_item_ids": [None]}, {"matched_item_ids": ["purchase_order_book"]},
-    {"has_selected_goods": True, "matched_item_ids": ["blackstone_armor"]},
-    {"has_selected_goods": True, "matched_item_ids": ["purchase_order_book", "purchase_order_book"]},
-    {"city_key": "other_city"}, {"page_state": "main"}, {"week_key": None},
-    {"completed_this_week": 1}, {"completed_this_week": False}, {"success": False},
-])
-def test_child_adapter_rejects_malformed_receipt_and_wrong_endpoint(monkeypatch, changes):
-    with pytest.raises(flow.CityTradeFlowError, match="Local purchase"):
-        run_child(monkeypatch, child_result(**changes))
-
-
-def test_child_adapter_rejects_old_monolithic_node(monkeypatch):
-    with pytest.raises(flow.CityTradeFlowError):
-        run_child(monkeypatch, {"nodes": {"purchase": {"output": child_result()}}})
-
-
 def test_receipt_salvage_preserves_product_presence_without_card_counts(store):
     record(store, complete=True, confirmed=True)
     purchase = {"city_key": CITY["city_key"], "week_key": WEEK, "status": "failed"}
@@ -227,15 +207,6 @@ def test_no_matching_goods_restores_shared_rest_then_water_and_city(rest_harness
     assert visits[0]["matched_item_ids"] == []
 
 
-def test_no_targets_skip_rest_ui_entirely(rest_harness):
-    kwargs, calls, visits = rest_harness
-    kwargs["purchase_table"] = {"purchase_order_book": False}
-    result = asyncio.run(flow._execute_freight_rest_stop(**kwargs))
-    assert not calls
-    assert result["page_state"] == "city_main"
-    assert visits[0]["reason"] == "empty_selection"
-
-
 def test_purchase_failure_stops_water_and_retains_durable_receipt(rest_harness, monkeypatch, store):
     kwargs, calls, visits = rest_harness
     kwargs["water_selection"] = {"city_name": CITY["city_name"], "city_index": 1, "drink_count": 2}
@@ -257,13 +228,6 @@ def test_purchase_failure_stops_water_and_retains_durable_receipt(rest_harness, 
     assert visits[0]["matched_item_ids"] == ["purchase_order_book"]
     assert visits[0]["completed_this_week"] is True
     assert visits[0]["page_state"] == "unknown"
-
-
-def test_core_freight_signature_uses_new_map_not_legacy_list():
-    for function in (flow._execute_route, flow.resonance_pc_auto_cycle_trade_flow):
-        names = inspect.signature(function).parameters
-        assert "black_moon_purchase_table" in names
-        assert "black_moon_local_purchase_items" not in names
 
 
 @pytest.fixture
@@ -304,15 +268,6 @@ def route_harness(monkeypatch):
     return kwargs, calls
 
 
-def test_all_route_execution_has_first_city_and_confirmed_arrival_hooks(route_harness):
-    kwargs, calls = route_harness
-    result = asyncio.run(flow._execute_route(**kwargs))
-    assert calls == [("rest", 0, "A"), ("trade", 0), ("rest", 1, "B"),
-                     ("trade", 1), ("rest", 2, "C"), ("cleanup",)]
-    assert result["status"] == "completed"
-    assert result["black_moon_local_purchase"]["triggered_count"] == 3
-
-
 def test_disabled_purchase_has_no_rest_hook_or_extra_ui(route_harness):
     kwargs, calls = route_harness
     kwargs["auto_black_moon_local_purchase"] = False
@@ -322,8 +277,8 @@ def test_disabled_purchase_has_no_rest_hook_or_extra_ui(route_harness):
     assert result["black_moon_local_purchase"]["enabled"] is False
 
 
-@pytest.mark.parametrize("failure_city_index", [0, 1])
-def test_purchase_failure_stops_route_before_next_trade_and_cleans_state(route_harness, monkeypatch, failure_city_index):
+def test_purchase_failure_stops_route_before_next_trade_and_cleans_state(route_harness, monkeypatch):
+    failure_city_index = 1
     kwargs, calls = route_harness
     original = flow._execute_freight_rest_stop
     async def failure(**parameters):

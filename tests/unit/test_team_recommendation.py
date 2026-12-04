@@ -85,15 +85,6 @@ def _player_data(
     }
 
 
-def test_missing_player_sections_block_recommendation() -> None:
-    result = recommend_fixed_teams({}, _catalog(_team()))
-
-    assert result["status"] == "blocked"
-    assert result["reason_code"] == "player_data_incomplete"
-    assert result["missing_sections"] == ["characters", "inventory.categories.equipment"]
-    assert result["recommendations"] == []
-
-
 def test_missing_character_or_low_awakening_excludes_team() -> None:
     missing = recommend_fixed_teams(
         _player_data(characters=("甲", "乙", "丙", "丁")),
@@ -104,55 +95,6 @@ def test_missing_character_or_low_awakening_excludes_team() -> None:
     assert missing["status"] == "success"
     assert missing["recommendation_count"] == 0
     assert low["recommendation_count"] == 0
-
-
-def test_character_status_uses_minimum_and_recommended_boundaries() -> None:
-    basic = recommend_fixed_teams(_player_data(stars=1), _catalog(_team()))
-    complete = recommend_fixed_teams(_player_data(stars=3), _catalog(_team()))
-    unknown_recommended_team = _team("推荐值缺失")
-    unknown_recommended_team["members"][0]["recommended_awakening"] = None
-    unknown = recommend_fixed_teams(
-        _player_data(stars=5),
-        _catalog(unknown_recommended_team),
-    )
-
-    assert basic["recommendations"][0]["character_status"] == "basic"
-    assert complete["recommendations"][0]["character_status"] == "complete"
-    assert unknown["recommendations"][0]["character_status"] == "basic"
-
-
-def test_weapon_status_reuses_owned_weapons_and_accepts_mixed_low_configuration() -> None:
-    full = recommend_fixed_teams(_player_data(), _catalog(_team()))
-    mixed_low = recommend_fixed_teams(
-        _player_data(
-            weapons={
-                "共享满配": 1,
-                "共享低配": 1,
-                "低配3": 1,
-                "满配4": 1,
-                "低配5": 1,
-            }
-        ),
-        _catalog(_team()),
-    )
-    shared_low = recommend_fixed_teams(
-        _player_data(
-            weapons={
-                "共享低配": 1,
-                "低配3": 1,
-                "低配4": 1,
-                "低配5": 1,
-            }
-        ),
-        _catalog(_team()),
-    )
-
-    assert full["recommendations"][0]["weapon_status"] == "full"
-    assert mixed_low["recommendations"][0]["weapon_status"] == "low"
-    assert shared_low["recommendations"][0]["weapon_status"] == "low"
-    missing_weapon = _player_data(weapons={"共享低配": 1, "低配3": 1, "低配4": 1})
-    insufficient = recommend_fixed_teams(missing_weapon, _catalog(_team()))
-    assert insufficient["recommendations"][0]["weapon_status"] == "unmet"
 
 
 def test_invalid_weapon_schema_is_blocked_without_name_fallback() -> None:

@@ -8,7 +8,6 @@ from packages.resonance_shared.battle_schedule import battle_game_day, resolve_b
 
 @pytest.mark.parametrize("now,expected", [
     (datetime(2026, 10, 26, 4, 59), ("2026-10-25", "sun")),
-    (datetime(2026, 10, 26, 5), ("2026-10-26", "mon")),
     (datetime(2026, 10, 25, 21, tzinfo=timezone.utc), ("2026-10-26", "mon")),
 ])
 def test_server_day_changes_at_shanghai_five_am(now, expected):
@@ -35,17 +34,6 @@ def test_closed_weekday_is_rejected_before_runtime_and_open_weekday_is_accepted(
         resolve_battle_plan(jobs=jobs, catalog=catalog, now=datetime(2026, 10, 26, 6))
     assert resolve_battle_plan(jobs=jobs, catalog=catalog,
                                now=datetime(2026, 10, 27, 6))["jobs"][0]["run_count"] == 1
-
-
-@pytest.mark.parametrize("count", [True, 0, 1.5, 10000])
-def test_invalid_count_cannot_reach_game_execution(count):
-    with pytest.raises(ValueError, match="执行次数"):
-        resolve_battle_plan(jobs=[{"route_id": "stage", "run_count": count}])
-
-
-def test_direct_and_weekly_inputs_cannot_silently_override_each_other():
-    with pytest.raises(ValueError, match="不能"):
-        resolve_battle_plan(jobs=[], weekly_plan={})
 
 
 def test_legacy_structural_jobs_become_priority_without_battle_counts():

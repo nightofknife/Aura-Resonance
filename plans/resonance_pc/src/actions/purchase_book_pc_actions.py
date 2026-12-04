@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from packages.aura_core.scheduler.run_control import business_monotonic
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.logging.core_logger import logger
 from ._cancellable_wait import sleep_until_deadline
@@ -63,7 +64,7 @@ def _check_cancelled() -> None:
 
 
 def _cancelable_sleep(seconds: float) -> None:
-    sleep_until_deadline(seconds, sleep=time.sleep, monotonic=time.monotonic,
+    sleep_until_deadline(seconds, sleep=time.sleep, monotonic=lambda: business_monotonic(time.monotonic),
                          check_cancelled=_check_cancelled)
 
 
@@ -250,7 +251,7 @@ def _wait_for_template_state(
     required_stable = max(int(stable_count), 1)
     timeout = max(float(timeout_sec), 0.0)
     interval = max(float(interval_sec), 0.05)
-    started_at = time.monotonic()
+    started_at = business_monotonic(time.monotonic)
     deadline = started_at + timeout
     attempts = 0
     consecutive = 0
@@ -276,7 +277,7 @@ def _wait_for_template_state(
         if present_ok and absent_ok:
             consecutive += 1
             if consecutive >= required_stable:
-                elapsed = time.monotonic() - started_at
+                elapsed = business_monotonic(time.monotonic) - started_at
                 logger.info(
                     "模板状态已稳定: %s (attempts=%d, stable=%d, elapsed=%.2fs)",
                     state_name,
@@ -297,9 +298,9 @@ def _wait_for_template_state(
         else:
             consecutive = 0
 
-        remaining = deadline - time.monotonic()
+        remaining = deadline - business_monotonic(time.monotonic)
         if remaining <= 0:
-            elapsed = time.monotonic() - started_at
+            elapsed = business_monotonic(time.monotonic) - started_at
             logger.warning(
                 "等待模板状态超时: %s (attempts=%d, elapsed=%.2fs, observations=%s)",
                 state_name,
@@ -334,7 +335,7 @@ def _click_template(
 ) -> Dict[str, Any]:
     timeout = max(float(timeout_sec or 0.0), 0.0)
     retry_interval = max(float(retry_interval_sec or 0.0), 0.05)
-    deadline = time.monotonic() + timeout
+    deadline = business_monotonic(time.monotonic) + timeout
     attempts = 0
     confidence = 0.0
     best_confidence = 0.0
@@ -369,7 +370,7 @@ def _click_template(
                 "y": int(y),
             }
 
-        remaining = deadline - time.monotonic()
+        remaining = deadline - business_monotonic(time.monotonic)
         if remaining <= 0:
             break
         _cancelable_sleep(min(retry_interval, remaining))

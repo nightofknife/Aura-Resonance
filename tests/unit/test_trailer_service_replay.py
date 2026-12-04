@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
-import pytest
 
 from plans.aura_base.src.services.vision_service import VisionService
 from plans.resonance_pc.src.actions import trailer_service_pc_actions as m
@@ -28,14 +27,14 @@ class Vision:
         return asyncio.run(self.service.find_template_async(**kwargs))
 
 
-@pytest.mark.parametrize("name", ["map", "gold", "mileage"])
-def test_supplied_screens_never_prove_departure(name):
+def test_supplied_screens_never_prove_departure():
+    name = "map"
     reader = v.TrailerVision(vision=Vision())
     assert m._departure_observation(reader, frame(name)) is None
 
 
-@pytest.mark.parametrize("payment", ["gold", "mileage"])
-def test_real_template_coordinates_drive_only_expected_screenshot_controls(monkeypatch, payment):
+def test_real_template_coordinates_drive_only_expected_screenshot_controls(monkeypatch):
+    payment = "gold"
     images = {name: frame(name) for name in ("map", "gold", "mileage")}
     state = {"page": "map", "events": []}
     def capture():

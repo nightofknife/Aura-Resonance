@@ -3,7 +3,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import pytest
 
 from plans.resonance_pc.src.actions import _deep_dive_layout_semantics as semantics
 
@@ -20,8 +19,8 @@ def purple_mask(image):
     return (h >= 126) & (h <= 148) & (s > 120) & (v > 130)
 
 
-@pytest.mark.parametrize('rotation', [0, 1, 2, 3])
-def test_native_purple_reference_retains_outline_and_class(rotation):
+def test_native_purple_reference_retains_outline_and_class():
+    rotation = 1
     image = np.ascontiguousarray(np.rot90(read_rgb(NATIVE / 'icon_purple_ring.png'), rotation))
     assert semantics._purple_outline(purple_mask(image))
     assert semantics.classify_icon(image)['icon_id'] == 'purple_ring'

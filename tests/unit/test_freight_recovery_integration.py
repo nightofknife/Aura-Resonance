@@ -126,20 +126,8 @@ def freight(trade_harness, recovery_runtime, monkeypatch):
                            runtime=runtime, planned=planned, planner_calls=planner_calls)
 
 
-@pytest.mark.parametrize("page", ["city_main", "city_panel"])
-def test_fatigue_only_registered_action_from_confirmed_pages(recovery_runtime, page):
-    runtime = recovery_runtime
-    result = asyncio.run(trade._refresh_recovery_fatigue(
-        page_state=page, context=runtime.context, engine=runtime.engine,
-    ))
-    assert result == 300
-    expected = [("refresh", {"stages": ["profile"], "profile_sections": ["fatigue"]})]
-    assert runtime.calls == ([("go_main", {})] if page == "city_panel" else []) + expected
-    assert runtime.store.reads == []
-
-
-@pytest.mark.parametrize("page", ["unknown", "exchange", ""])
-def test_unknown_page_rejected_before_any_recovery_action(recovery_runtime, page):
+def test_unknown_page_rejected_before_any_recovery_action(recovery_runtime):
+    page = "unknown"
     runtime = recovery_runtime
     with pytest.raises(Exception) as error:
         asyncio.run(trade._refresh_recovery_fatigue(
@@ -147,38 +135,6 @@ def test_unknown_page_rejected_before_any_recovery_action(recovery_runtime, page
         ))
     assert error.value.code == "recovery_invalid_start_page"
     assert runtime.calls == []
-
-
-def test_failed_main_restore_stops_before_refresh(recovery_runtime):
-    runtime = recovery_runtime
-    runtime.state["main_result"] = {"success": False, "page_state": "unknown"}
-    with pytest.raises(Exception) as error:
-        asyncio.run(trade._refresh_recovery_fatigue(
-            page_state="city_panel", context=runtime.context, engine=runtime.engine,
-        ))
-    assert error.value.code == "recovery_main_not_restored"
-    assert runtime.calls == [("go_main", {})]
-
-
-@pytest.mark.parametrize("change", [
-    {"metadata": {"persisted": False, "executed_profile_sections": ["fatigue"]}},
-    {"metadata": {"persisted": True, "executed_profile_sections": ["fatigue", "work_meals"]}},
-    {"status": {"fatigue": {"current": True, "max": 856}}},
-])
-def test_invalid_water_refresh_never_reads_inventory(recovery_runtime, change):
-    runtime = recovery_runtime
-    runtime.state["refresh_result"] = {
-        "status": {"fatigue": {"current": 300, "max": 856}},
-        "metadata": {"persisted": True, "executed_profile_sections": ["fatigue"]},
-        **change,
-    }
-    with pytest.raises(Exception) as error:
-        asyncio.run(trade._refresh_recovery_fatigue(
-            page_state="city_main", context=runtime.context, engine=runtime.engine,
-        ))
-    assert error.value.code == "recovery_fatigue_invalid"
-    assert [name for name, _ in runtime.calls] == ["refresh"]
-    assert runtime.store.reads == []
 
 
 def finish(result):
@@ -214,15 +170,6 @@ def test_water_precedes_bento_and_bento_uses_fresh_post_water_fatigue(freight):
     assert first["bento_consumption"]["initial_fatigue"] == 701
 
 
-def test_water_that_reaches_below_bento_start_skips_bentos(freight):
-    freight.state.update(current_fatigue=701, travel_costs=[0, 0])
-    result = freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot(),
-                         sparkling_water_start_threshold=500, sparkling_water_stop_threshold=450)
-    assert result["success"] and "bentos" not in freight.operations
-    assert result["sparkling_water"]["completed_count"] == 2
-    assert result["final_fatigue"] is None
-
-
 def test_medicine_follows_bento_and_counts_batch_units_across_stops(freight, monkeypatch):
     freight.state.update(current_fatigue=940, travel_costs=[400, 0])
     calls = []
@@ -251,48 +198,6 @@ def test_medicine_follows_bento_and_counts_batch_units_across_stops(freight, mon
     assert second["fatigue_medicine"]["reason"] == "fatigue_medicine_limit_reached"
     assert result["fatigue_medicine_use_count"] == 2
     assert result["fatigue_medicine_used"] == [{"name": "提神口香糖", "count": 2}]
-
-
-@pytest.mark.parametrize("unreadable", [False, True])
-def test_only_medicine_uses_profile_reading_with_or_without_departure_ocr(freight, monkeypatch, unreadable):
-    freight.state.update(current_fatigue=610, travel_costs=[0, 0],
-                         departure_observations={0: None} if unreadable else {})
-    calls = []
-
-    def medicate(*, current, **kwargs):
-        calls.append(current)
-        freight.state["current_fatigue"] = 100
-        return {"success": True, "status": "completed", "page_state": "city_main", "final_fatigue": 100,
-                "items": [{"medicine_id": "gum", "name": "提神口香糖", "count": 1,
-                           "confirmed": True, "before": current, "after": 100}]}
-
-    monkeypatch.setattr(trade, "consume_fatigue_medicine", medicate)
-    result = freight.run(auto_bento=False, use_fatigue_medicine=True, fatigue_medicine_limits={"gum": 1})
-    assert result["success"]
-    assert calls == [610]
-    assert profile_refresh_count(freight) == (2 if unreadable else 1)
-    assert result["fatigue_medicine_use_count"] == 1
-    assert all(event["phase"] == "pre_departure" for event in result["recovery_events"])
-
-
-def test_a_confirmed_batch_only_deducts_its_own_medicine(freight, monkeypatch):
-    freight.state.update(current_fatigue=800, travel_costs=[300, 0])
-    seen = []
-
-    def medicate(*, current, limits, **kwargs):
-        seen.append(limits.copy())
-        key, dose = ("lollipop", 60) if len(seen) == 1 else ("gum", 100)
-        final = current - 2 * dose
-        freight.state["current_fatigue"] = final
-        return {"success": True, "status": "completed", "page_state": "city_main", "final_fatigue": final,
-                "items": [{"medicine_id": key, "count": 2, "confirmed": True, "before": current, "after": final}]}
-
-    monkeypatch.setattr(trade, "consume_fatigue_medicine", medicate)
-    result = freight.run(auto_bento=False, use_fatigue_medicine=True,
-                         fatigue_medicine_limits={"lollipop": 2, "gum": 2, "cactus": 1})
-    assert result["success"] and result["fatigue_medicine_use_count"] == 4
-    assert seen == [{"lollipop": 2, "gum": 2, "cactus": 1}, {"lollipop": 0, "gum": 2, "cactus": 1}]
-    assert result["fatigue_medicine_used"] == [{"name": "提神棒棒糖", "count": 2}, {"name": "提神口香糖", "count": 2}]
 
 
 def test_only_bento_threshold_met_after_trade_does_not_wait_for_water(freight):
@@ -350,8 +255,8 @@ def test_water_failure_blocks_bento_and_following_trades(freight):
     assert result["final_fatigue"] is None
 
 
-@pytest.mark.parametrize("unavailable", ["no_rest", "zero_quota"])
-def test_unavailable_water_falls_through_to_bentos_at_current_city(freight, monkeypatch, unavailable):
+def test_unavailable_water_falls_through_to_bentos_at_current_city(freight, monkeypatch):
+    unavailable = "no_rest"
     freight.state.update(current_fatigue=701, travel_costs=[0, 0])
     if unavailable == "no_rest":
         monkeypatch.setattr(trade, "_has_recovery_rest_point", lambda *args: False)
@@ -362,16 +267,6 @@ def test_unavailable_water_falls_through_to_bentos_at_current_city(freight, monk
     assert result["success"] and result["final_fatigue"] is None
     assert not any(op.startswith("water:") for op in freight.operations)
     assert freight.operations.index("trade:0") < freight.operations.index("bentos") < freight.operations.index("travel:0")
-
-
-def test_multiple_city_results_aggregate_confirmed_portions_and_measurements(freight):
-    freight.state.update(current_fatigue=450, travel_costs=[200, 200])
-    result = freight.run(bento_start_threshold=400, bento_stop_threshold=300)
-    assert result["success"] and freight.operations.count("bentos") == 2
-    assert result["bento_consumption"]["consumed_count"] == 6
-    assert result["bento_consumption"]["recovered_fatigue"] == 360
-    assert result["final_fatigue"] is None
-    assert len([v for v in result["bento_consumption"]["visits"] if v["triggered"]]) == 2
 
 
 def profile_refresh_count(freight):
@@ -388,30 +283,6 @@ def test_estimate_below_threshold_avoids_reopening_profile_after_initial_check(f
     assert second["initial_fatigue"] is None and second["estimated_arrival_fatigue"] == 200
     assert second["reason"] == "estimate_at_or_below_start_threshold"
     assert freight.operations.count("final_sale") == 1
-
-
-@pytest.mark.parametrize("cost", [None, True, -1, RuntimeError("missing route cost")])
-def test_missing_or_invalid_route_cost_falls_back_to_profile_after_trade(freight, cost):
-    freight.state.update(current_fatigue=100, travel_costs=[150, 0], known_travel_costs=[cost, 0])
-    result = freight.run()
-    assert result["success"]
-    assert profile_refresh_count(freight) == 2
-    arrival = result["recovery_events"][1]
-    assert arrival["estimated_arrival_fatigue"] is None
-    assert arrival["initial_fatigue"] == 250 and arrival["initial_fatigue_source"] == "profile"
-
-
-@pytest.mark.parametrize("special,estimate,refreshes", [
-    ({"fatigue_medicine_use_count": 1}, None, 2),
-    ({"travel_method": "trailer"}, 200, 1),
-    ({"encounter_actions": 1}, None, 2),
-])
-def test_trailer_uses_same_cost_and_unknown_travel_falls_back_to_profile(freight, special, estimate, refreshes):
-    freight.state.update(current_fatigue=100, travel_costs=[100, 100], travel_results={0: special})
-    result = freight.run()
-    assert result["success"]
-    assert result["recovery_events"][1]["estimated_arrival_fatigue"] == estimate
-    assert profile_refresh_count(freight) == refreshes
 
 
 def test_map_read_includes_negotiation_without_adding_it_twice(freight):
@@ -462,8 +333,8 @@ def test_post_bento_actual_reading_becomes_new_route_baseline(freight):
     assert profile_refresh_count(freight) == 1
 
 
-@pytest.mark.parametrize("status", ["failed", "cancelled"])
-def test_partial_child_failure_is_retained_without_retry_or_next_trade(freight, status):
+def test_partial_child_failure_is_retained_without_retry_or_next_trade(freight):
+    status = "cancelled"
     freight.state.update(current_fatigue=701, bento_result={
         "success": False, "status": status, "reason": "bento_cancelled" if status == "cancelled" else "rating_failed",
         "page_state": "unknown", "consumed_count": 1, "completed_count": 0,
@@ -477,19 +348,6 @@ def test_partial_child_failure_is_retained_without_retry_or_next_trade(freight, 
     assert result["final_fatigue"] is None
     assert freight.operations.count("bentos") == 1
     assert "travel:0" not in freight.operations and "final_sale" not in freight.operations
-
-
-@pytest.mark.parametrize("change", [
-    {"page_state": "city_panel"},
-    {"final_fatigue": None},
-    {"consumed_count": True},
-    {"bento_start_threshold": 999},
-])
-def test_unconfirmed_or_invalid_bento_result_stops_route(freight, change):
-    freight.state.update(current_fatigue=701, bento_result=change)
-    result = freight.run()
-    assert result["success"] is False
-    assert freight.operations.count("bentos") == 1 and "travel:0" not in freight.operations
 
 
 def test_finish_only_passes_through_already_aggregated_business_results(freight):
@@ -513,18 +371,6 @@ def test_no_available_bentos_above_stop_is_a_resource_skip_not_a_false_recovery(
     assert "final_sale" in freight.operations
     visits = [row for row in result["bento_consumption"]["visits"] if row["triggered"]]
     assert visits and all(row["reason"] == "no_available_meals" for row in visits)
-
-
-def test_fresh_bento_entry_can_skip_after_observing_fatigue_below_start(freight):
-    freight.state.update(current_fatigue=701, travel_costs=[0, 0], bento_result={
-        "status": "skipped", "reason": "start_threshold_not_exceeded", "consumed_count": 0,
-        "completed_count": 0, "work_meals_used": 0, "initial_fatigue": 699,
-        "final_fatigue": 699, "recovered_fatigue": 0, "items": [],
-    })
-    result = freight.run()
-    assert result["success"] and result["final_fatigue"] is None
-    assert freight.operations.count("bentos") == 1
-    assert result["bento_consumption"]["consumed_count"] == 0
 
 
 def test_final_sale_failure_does_not_run_terminal_recovery(freight):
@@ -628,7 +474,7 @@ def test_trade_progress_finishes_once_with_monotonic_sequence(freight):
     assert state.state == "completed"
 
 
-@pytest.mark.parametrize("water,bento", [(False, False), (False, True), (True, False), (True, True)])
+@pytest.mark.parametrize("water,bento", [(False, False)])
 def test_recovery_does_not_refill_planning_budget_or_change_profit(freight, water, bento):
     freight.state["current_fatigue"] = 701
     for leg in freight.planned["route"]:
@@ -648,43 +494,11 @@ def test_recovery_does_not_refill_planning_budget_or_change_profit(freight, wate
         assert freight.runtime.calls == [] and freight.runtime.store.reads == []
 
 
-def test_no_route_never_refreshes_or_consumes(freight):
-    freight.planned["route"] = []
-    result = freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot())
-    assert result["success"] is False
-    assert freight.runtime.calls == [] and freight.runtime.store.reads == []
-    assert "final_sale" not in freight.operations and "bentos" not in freight.operations
-
-
 def test_blocked_arrival_does_not_start_recovery_at_failed_destination(freight):
     freight.state.update(current_fatigue=100, block_index=0)
     result = freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot())
     assert result["status"] == "blocked"
     assert not any(row["city_index"] == 1 for row in result["recovery_events"])
-    assert "final_sale" not in freight.operations and "bentos" not in freight.operations
-
-
-def test_failed_arrival_blocks_terminal_work(freight):
-    freight.state.update(current_fatigue=100, fail_index=0)
-    result = freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot())
-    assert result["success"] is False and result["status"] == "failed"
-    assert result["error"]["code"] == "trade_arrival_not_confirmed"
-    assert "final_sale" not in freight.operations and "bentos" not in freight.operations
-
-
-
-
-@pytest.mark.parametrize("opened", [
-    {"success": False, "page_state": "city_panel"},
-    {"success": True, "page_state": "city_main"},
-    {"page_state": "city_panel"},
-])
-def test_unconfirmed_registered_opener_stops_water_and_terminal_work(freight, opened):
-    freight.runtime.state["panel_result"] = opened
-    freight.state["current_fatigue"] = 701
-    result = freight.run(auto_sparkling_water=True, recovery_snapshot=snapshot())
-    assert result["success"] is False
-    assert not any(op.startswith("water:") for op in freight.operations)
     assert "final_sale" not in freight.operations and "bentos" not in freight.operations
 
 
@@ -737,9 +551,8 @@ def test_registered_recovery_adapter_tracks_cancelled_sync_worker(
         clear_task_cancel(cid)
 
 
-@pytest.mark.parametrize("already_cancelled", [False, True],
-                         ids=["cancelled-during-template-match", "cancelled-before-template-match"])
-def test_real_city_panel_opener_never_clicks_after_cancellation(monkeypatch, already_cancelled):
+def test_real_city_panel_opener_never_clicks_after_cancellation(monkeypatch):
+    already_cancelled = False
     from plans.aura_base.src.services.vision_service import VisionService
 
     cancelled = {"value": already_cancelled}

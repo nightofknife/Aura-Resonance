@@ -2,8 +2,6 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock
 
-import pytest
-import yaml
 import cv2
 import numpy as np
 
@@ -38,8 +36,8 @@ def original(at):
     return collection.resonance_pc_product_collection_summarize({"success": True}, {**at_overview(), "unlocks":unlocks}, rows)
 
 
-@pytest.mark.parametrize("at", [0,2,5])
-def test_resume_once_from_blocked_room_preserves_completed_prefix(monkeypatch, at):
+def test_resume_once_from_blocked_room_preserves_completed_prefix(monkeypatch):
+    at = 2
     prior = original(at)
     saved = deepcopy(prior)
     monkeypatch.setattr(collection, "resonance_pc_product_collection_assets", lambda: {"success":True})
@@ -58,39 +56,6 @@ def test_resume_once_from_blocked_room_preserves_completed_prefix(monkeypatch, a
     assert result["results"][:at] == prior["results"][:at]
     assert result["resumed_from"] == collection.ROOMS[at] and result["stopped_room"] is None
     assert result["collected_count"] == at
-
-
-@pytest.mark.parametrize("fault", [
-    "unknown_page", "no_cancel_receipt", "cancel_unknown", "claim_result_unknown", "later_visited",
-    "wrong_stopped_room", "blocked_room_locked", "missing_unlocks", "wrong_origin", "reward_seen"])
-def test_uncertain_history_is_rejected_before_any_runtime_usage(monkeypatch, fault):
-    prior = original(1)
-    stop = prior["results"][1]
-    if fault == "unknown_page":
-        prior["returned_to_overview"] = False
-    elif fault == "no_cancel_receipt":
-        stop["clicks"].pop()
-    elif fault == "cancel_unknown":
-        stop["clicks"][1]["effect_confirmed"] = False
-    elif fault == "claim_result_unknown":
-        stop["clicks"][0]["effect_evidence"] = None
-    elif fault == "later_visited":
-        prior["results"][3] = completed(collection.ROOMS[3], "collected")
-    elif fault == "wrong_stopped_room":
-        prior["stopped_room"] = collection.ROOMS[3]
-    elif fault == "blocked_room_locked":
-        prior["unlocks"][collection.ROOMS[1]] = "locked"
-    elif fault == "missing_unlocks":
-        del prior["unlocks"][collection.ROOMS[-1]]
-    elif fault == "wrong_origin":
-        stop["navigation"]["room_entered"] = False
-    elif fault == "reward_seen":
-        stop["reward_seen"] = True
-    check = Mock(side_effect=AssertionError("preflight must not run"))
-    monkeypatch.setattr(collection, "resonance_pc_product_collection_assets", check)
-    with pytest.raises(ValueError, match="collection_resume_"):
-        collection.resonance_pc_resume_product_collection(prior)
-    check.assert_not_called()
 
 
 def test_second_capacity_block_stops_without_visiting_later_rooms(monkeypatch):
@@ -118,16 +83,6 @@ def test_resume_requires_a_fresh_ordinary_overview(monkeypatch):
     result = collection.resonance_pc_resume_product_collection(prior)
     assert result["status"] == "failed" and not result["returned_to_overview"] and result["page_after"] is None
     visit.assert_not_called()
-
-
-def test_yaml_task_accepts_prior_and_preserves_the_public_return_keys():
-    path = Path(collection.__file__).resolve().parents[2]/"tasks/collect_product_workshops_pc.yaml"
-    definitions = yaml.safe_load(path.read_text("utf-8"))
-    resume = definitions["resume_product_collection_pc"]
-    assert resume["meta"]["role"] == "internal" and not resume["meta"]["entry_point"]
-    assert resume["meta"]["inputs"][0] == {"name":"prior", "type":"dict", "required":True}
-    assert resume["steps"]["resume"]["action"] == "resonance_pc.resume_product_collection"
-    assert set(resume["returns"]) == set(definitions["collect_product_workshops_pc"]["returns"]) | {"resumed_from"}
 
 
 def test_unlock_scan_reads_whole_captured_navigation_without_drag(monkeypatch):

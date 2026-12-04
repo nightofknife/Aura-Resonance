@@ -108,6 +108,7 @@ class ActionInjector:
                     result = await self._run_task_values(dict(values), scope=operation)
                 else:
                     result = await self._execute_typed_action(action_name, dict(values), operation)
+                await operation.wait_if_paused_async()
                 operation.checkpoint()
                 return result
             except asyncio.CancelledError as exc:

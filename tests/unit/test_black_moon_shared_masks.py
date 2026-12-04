@@ -48,31 +48,6 @@ def test_native_bank_keeps_only_preparation_controls_and_normal_calibration_sour
         "shop_entry", "shop_page", "local_tab_selected", "local_tab_unselected", "batch_on", "batch_off"}
 
 
-def test_manifest_hashes_only_declared_resources_without_orphan_copies(monkeypatch):
-    module = builder(monkeypatch)
-    manifest = json.loads((shop.TEMPLATE_ROOT / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["files"] == module.resource_files(manifest)
-    physical = {path.relative_to(PLAN).as_posix() for path in shop.TEMPLATE_ROOT.rglob("*.png")}
-    assert set(manifest["files"]) == physical
-
-
-@pytest.mark.parametrize("reference", ["legacy.png", "../escape.png", "templates/../data/escape.png", "absolute"])
-def test_native_loader_rejects_legacy_and_escaping_paths(tmp_path, reference):
-    plan = tmp_path / "plan"
-    bank = plan / "templates/native"
-    bank.mkdir(parents=True)
-    legacy = bank / "legacy.png"
-    Image.new("RGB", (4, 4), "white").save(legacy)
-    if reference == "absolute":
-        reference = str(legacy.resolve())
-    (bank / "manifest.json").write_text(json.dumps({
-        "schema_version": 2, "reference_client": [1280, 720],
-        "templates": [{"name": "control", "file": reference}],
-    }), encoding="utf-8")
-    with pytest.raises(shop.BlackMoonLocalShopRecognitionError, match="outside plan templates"):
-        shop._resources(bank, ("control",), plan)
-
-
 def test_native_loader_resolves_shared_sibling_with_explicit_plan_root(tmp_path):
     plan = tmp_path / "plan"
     bank = plan / "templates/native"

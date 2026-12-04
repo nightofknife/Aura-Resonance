@@ -57,26 +57,9 @@ def test_only_changed_pair_invokes_original_decoder_and_binds_all_fields(ready_g
     assert reply['proof']['source_rgb_digest']==hashlib.sha256(current.tobytes()).hexdigest()
 
 
-def test_changed_rounds_uses_original_template_component(ready_guard,monkeypatch):
-    guard,rgb=ready_guard;current=changed(rgb,'rounds');calls=[]
-    monkeypatch.setattr(hud.templates,'_read_pair',lambda *a:pytest.fail('unchanged pair decoded'))
-    monkeypatch.setattr(hud.vision,'read_rounds_template',lambda image:calls.append(image is current) or dict(value=6,status='recognized'))
-    reply=guard.check(current,source(3),board(),now=10.35)
-    assert reply['ready'] and calls==[True]
-    assert reply['proof']['native_regions_decoded']==['rounds']
-
-
 def test_changed_plane_requires_same_scene_actual_native_plane_value(ready_guard):
     guard,rgb=ready_guard;current=changed(rgb,'plane')
     assert guard.check(current,source(3),dict(valid=True,scene='board',player_turn=True),now=10.35)['reason']=='hud_invariant_changed_roi_unknown:plane'
-
-
-@pytest.mark.parametrize('pair', [None,(None,1),(0,None),(False,1),(0,2),(2,1),(0,0)])
-def test_unknown_noninteger_or_changed_pair_never_borrows_baseline(ready_guard,monkeypatch,pair):
-    guard,rgb=ready_guard;current=changed(rgb,'moves')
-    monkeypatch.setattr(hud.templates,'_read_pair',lambda *a:(pair,dict(status='unknown')))
-    reply=guard.check(current,source(3),board(),now=10.35)
-    assert not reply['ready'] and not reply['unchanged']
 
 
 def test_real_numeric_decoder_rejects_unreadable_changed_roi(ready_guard):

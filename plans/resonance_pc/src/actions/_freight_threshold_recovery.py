@@ -5,10 +5,10 @@ from copy import deepcopy
 from asyncio import CancelledError
 from typing import Any
 
-from packages.resonance_shared.freight_parameters import FATIGUE_MEDICINES, normalize_fatigue_medicine_limits
+from packages.resonance_shared.freight_parameters import FATIGUE_MEDICINES
 from packages.aura_core.observability.logging.core_logger import logger
 
-from ._freight_recovery_policy import plan_threshold_water_use, planned_water_cups, validate_recovery_thresholds
+from ._freight_recovery_policy import plan_threshold_water_use, planned_water_cups
 from ._freight_fatigue_ledger import FreightFatigueLedger
 
 
@@ -19,19 +19,13 @@ class RecoveryStopError(RuntimeError):
 
 
 class FreightRecoverySession:
+    """Execute recovery with the options validated by the freight action."""
+
     def __init__(self, *, water_enabled, bento_enabled, water_start, water_stop,
                  bento_start, bento_stop, priority, refresh_fatigue, water_counts,
                  has_rest, drink_water, consume_bentos, emit=None, travel_cost=None,
                  medicine_enabled=False, medicine_start=600, medicine_stop=100,
                  medicine_limits=None, consume_medicine=None, planned_water=None, replan_water=None):
-        if type(water_enabled) is not bool or type(bento_enabled) is not bool:
-            raise ValueError("Recovery switches must be booleans")
-        if water_enabled:
-            validate_recovery_thresholds(water_start, water_stop, resource="sparkling_water")
-        if bento_enabled:
-            validate_recovery_thresholds(bento_start, bento_stop, resource="bento")
-        if medicine_enabled:
-            validate_recovery_thresholds(medicine_start, medicine_stop, resource="fatigue_medicine")
         self.water_enabled, self.bento_enabled = water_enabled, bento_enabled
         self.planned_water = planned_water
         self.replan_water = replan_water
@@ -48,7 +42,7 @@ class FreightRecoverySession:
         self.travel_cost = travel_cost
         self.medicine_enabled = medicine_enabled
         self.medicine_start, self.medicine_stop = medicine_start, medicine_stop
-        self.medicine_limits = normalize_fatigue_medicine_limits(medicine_limits)
+        self.medicine_limits = dict(medicine_limits or {})
         self.consume_medicine = consume_medicine
         self.medicine_usage: dict[str, int] = {}
 

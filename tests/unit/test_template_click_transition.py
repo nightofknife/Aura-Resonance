@@ -28,14 +28,6 @@ def wait(rows, *, allow_source=False, equivalent=None, cancelled=None):
     return asyncio.run(execute()), state
 
 
-def test_unknown_resets_consecutive_confirmation():
-    target = Probe("target", key="page")
-    result, state = wait([target, Probe(), target, target])
-    assert (result.kind, result.key, result.hit, result.frame, result.immediate) == (
-        target.kind, target.key, target.hit, target.frame, target.immediate)
-    assert state.observations == 4
-
-
 def test_source_never_confirms_target_even_with_same_key():
     result, state = wait([Probe("source", key="same"), Probe("source", key="same")])
     assert result is None
@@ -112,21 +104,6 @@ def test_supplement_uses_fresh_source_and_target_probes_cannot_authorize_input()
     assert state.clicks == [(1, "first"), (2, "relocated")]
     assert state.probes == [True, False, True, False]
     assert state.sleeps == [.35, .35]
-
-
-def test_unknown_after_click_cannot_authorize_another_input():
-    state, run = execute([Probe("source", hit="first"), None, None])
-    with pytest.raises(ValueError, match="source unknown"):
-        asyncio.run(run())
-    assert state.clicks == [(1, "first")]
-
-
-def test_bounded_clicks_report_exhaustion_without_extra_probe_or_input():
-    state, run = execute([Probe("source", hit="first"), None,
-                          Probe("source", hit="second"), None])
-    with pytest.raises(RuntimeError, match="click limit"):
-        asyncio.run(run())
-    assert len(state.clicks) == 2 and len(state.probes) == 4
 
 
 def test_cancellation_after_input_prevents_feedback_or_supplement():

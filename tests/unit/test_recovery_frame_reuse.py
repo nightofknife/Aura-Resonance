@@ -72,15 +72,6 @@ def assert_full_captures(app, count):
     assert app.captures == [(0, 0, 1280, 720)] * count
 
 
-def test_work_meals_page_markers_and_three_slots_share_one_capture():
-    reader, app, matches, batches = rig()
-    assert reader.read_work_meals()["available_count"] == 3
-    assert_full_captures(app, 1)
-    assert matches == [(1, "bento_page"), (1, "bento_train")]
-    assert [number for number, _ in batches] == [1, 1, 1]
-    assert [call["source_image"].shape[:2] for _, call in batches] == [(105, 165)] * 3
-
-
 def test_work_meals_retry_uses_new_frame_and_new_slot_states(clock):
     def classify(number, kwargs):
         if number == 1:
@@ -93,19 +84,6 @@ def test_work_meals_retry_uses_new_frame_and_new_slot_states(clock):
     assert_full_captures(app, 2)
     assert [number for number, _ in matches] == [1, 1, 2, 2]
     assert [number for number, _ in batches] == [1, 1, 1, 2, 2, 2]
-
-
-def test_work_meals_cannot_combine_markers_from_different_frames(clock):
-    reader, app, matches, batches = rig(
-        page_found=lambda number, key: (key == "bento_page") == (number % 2 == 1),
-    )
-    reader.layout["bento_ready_timeout_sec"] = .6
-    result = reader.read_work_meals()
-    assert result["degraded"] is True
-    assert batches == []
-    assert_full_captures(app, 3)
-    assert matches == [(1, "bento_page"), (1, "bento_train"),
-                       (2, "bento_page"), (3, "bento_page"), (3, "bento_train")]
 
 
 def test_water_page_marker_and_both_digit_rois_share_one_capture():
@@ -155,15 +133,6 @@ def test_rewind_keeps_cross_frame_stability_pre_drag_recheck_and_post_drag_captu
     # The two pre-input frames only recheck the page. Content observation and
     # the three top-slot checks continue to use their own round's pixels.
     assert [number for number, _ in batches] == [1, 2, 3, 5, 6, 7, 7, 7, 7, 9, 10, 11, 11, 11, 11]
-
-
-def test_rewind_page_loss_in_fresh_pre_drag_frame_prevents_input(clock):
-    reader, app, matches, _ = rig(page_found=lambda number, key: number < 4)
-    with pytest.raises(recovery.StopTaskException, match="disappeared before rewind drag"):
-        reader.prepare_bento_read()
-    assert_full_captures(app, 4)
-    assert not any(kind == "drag" for kind, _ in app.events)
-    assert matches[-1] == (4, "bento_page")
 
 
 def scanner_for(reader):

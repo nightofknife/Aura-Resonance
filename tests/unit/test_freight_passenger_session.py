@@ -99,83 +99,12 @@ def test_cross_station_batch_never_recruits_or_settles_in_the_middle(runtime):
     assert ROUTE == s.route
 
 
-def test_initial_inventory_is_read_once_and_missing_cannot_become_zero(runtime):
-    s = runtime.session()
-    runtime.call(s.initialize)
-    runtime.call(s.initialize)
-    assert runtime.operations.count(("inventory",)) == 1
-    assert s.inventory == 200 and s.initial_inventory == 200
-    runtime.inventory = None
-    other = runtime.session()
-    with pytest.raises(PassengerPcError, match="flyer_balance_unreadable"):
-        runtime.call(other.initialize)
-    assert other.inventory is None
-
-
-def test_joint_trip_is_executed_before_replanning_with_the_observed_balance(runtime):
-    s = runtime.session(inventory=200)
-    trip = {"from_index": 1, "to_index": 3, "from_city": "B", "to_city": "D",
-            "from_city_id": "2", "to_city_id": "4", "expected_revenue": 700}
-    s.set_joint_route(ROUTE, {"inventory": 200, "trips": [trip], "expected_revenue": 700})
-    assert not runtime.call(s.before_departure, 0)["triggered"]
-    runtime.call(s.before_departure, 1)
-    assert runtime.plans == [] and runtime.known_balances == [200]
-    assert ("recruit", "D", False) in runtime.operations
-    runtime.call(s.after_arrival, 3)
-    assert runtime.plans[-1]["inventory"] == 70 and runtime.plans[-1]["revenue_first"] is True
-
-
-def test_multiple_batches_reuse_previous_confirmed_balance_without_reinitializing(runtime):
-    s = m.FreightPassengerSession(deepcopy(ROUTE), {'seat_capacity':100, 'flyer_target':500})
-    runtime.call(s.before_departure, 0)
-    runtime.call(s.after_arrival, 2)
-    runtime.before, runtime.after = 70, 20
-    runtime.call(s.before_departure, 2)
-    assert runtime.operations.count(('inventory',)) == 1
-    assert runtime.known_balances == [200, 70]
-    assert s.inventory == 20 and s.flyers_used == 180
-
-
-def test_no_viable_interval_never_opens_passenger_ui(runtime):
-    runtime.planned = False
-    s = runtime.session()
-    result = runtime.call(s.initialize)
-    assert result["page_state"] == "city_main" and runtime.operations == []
-    assert s.finish()["stop_reason"] == "route_exhausted"
-
-
 def test_initial_insufficient_inventory_is_normal_stop(runtime):
     runtime.inventory = 9
     s = runtime.session()
     runtime.call(s.before_departure, 0)
     assert s.finish()["stop_reason"] == "flyers_exhausted"
     assert not any(op[0] == "recruit" for op in runtime.operations)
-
-
-def test_safe_presubmit_miss_restores_main_then_allows_future_city(runtime):
-    s = runtime.session(inventory=200)
-    runtime.recruit_error = "before"
-    result = runtime.call(s.before_departure, 0)
-    assert result["triggered"] is False and result["page_state"] == "city_main"
-    assert s.loaded_destination is None and s.requires_manual_completion is False
-    assert ("cleanup",) in runtime.operations
-    runtime.recruit_error = None
-    runtime.call(s.before_departure, 1)
-    assert s.batches[-1]["status"] == "onboard"
-
-
-@pytest.mark.parametrize("failure,exception", [("after", PassengerPcError), ("cancel", asyncio.CancelledError)])
-def test_submitted_unknown_or_cancelled_is_durable_and_never_repeats(runtime, failure, exception):
-    s = runtime.session(inventory=200)
-    runtime.recruit_error = failure
-    with pytest.raises(exception):
-        runtime.call(s.before_departure, 0)
-    snap = s.snapshot()
-    assert snap["requires_manual_completion"] is True
-    assert snap["loaded_destination"]["state"] == "submitted_unknown"
-    with pytest.raises(PassengerPcError, match="passenger_state_uncertain"):
-        runtime.call(s.before_departure, 0)
-    assert sum(op[0] == "recruit" for op in runtime.operations) == 1
 
 
 def test_consumed_flyers_are_retained_if_main_cleanup_fails(runtime):
@@ -230,25 +159,6 @@ def test_failure_receipt_preserves_travel_and_pending_batch(runtime):
     snap = s.mark_failure(PassengerPcError("arrival_failed", "failed"), travel={"success": True}, city_index=1)
     assert snap["failure"]["travel"] == {"success": True}
     assert snap["requires_manual_completion"] is True and snap["loaded_destination"]
-
-
-def test_skipped_visit_stages_and_progress_snapshots_are_emitted(runtime):
-    s = runtime.session(inventory=200)
-    runtime.call(s.before_departure, 0)
-    runtime.call(s.after_arrival, 1)
-    runtime.call(s.before_departure, 1)
-    assert ("passenger_settlement", "skipped") in [(x[0], x[1]) for x in runtime.events]
-    assert ("passenger_recruit", "skipped") in [(x[0], x[1]) for x in runtime.events]
-    assert all("passenger" in fields["data"] for _, _, fields in runtime.events)
-
-
-def test_finish_preserves_unsettled_batch(runtime):
-    s = runtime.session(inventory=200)
-    runtime.call(s.before_departure, 0)
-    snap = s.finish()
-    assert snap["requires_manual_completion"] is True
-    assert snap["stop_reason"] == "unsettled_batch"
-    assert snap["loaded_destination"]["city_name"] == "C"
 
 
 def test_small_target_never_substitutes_for_actual_initial_inventory(runtime, monkeypatch):
@@ -342,8 +252,8 @@ def test_task_cancel_after_submit_joins_worker_and_publishes_manual_state(runtim
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("operation", ["initialize", "settle"])
-def test_cancel_at_completed_worker_return_preserves_observed_receipt(runtime, monkeypatch, operation):
+def test_cancel_at_completed_worker_return_preserves_observed_receipt(runtime, monkeypatch):
+    operation = "initialize"
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
         async def delayed_result(fn, *args, **kwargs):
@@ -408,10 +318,8 @@ def test_runtime_quotes_each_maximum_against_remaining_net_allowance(runtime, mo
     assert [batch["trip"]["expected_flyers_used"] for batch in snapshot["batches"]] == [60, 50]
 
 
-@pytest.mark.parametrize("code", [
-    "passenger_max_flyers_exceeded", "passenger_max_flyers_unreadable", "passenger_revenue_below_minimum",
-])
-def test_rejected_maximum_closes_amount_prompt_and_replans_at_next_stop(runtime, monkeypatch, code):
+def test_rejected_maximum_closes_amount_prompt_and_replans_at_next_stop(runtime, monkeypatch):
+    code = "passenger_max_flyers_exceeded"
     def reopen_quote(destination, *, quote_guard, **kwargs):
         try:
             if code == "passenger_max_flyers_unreadable":

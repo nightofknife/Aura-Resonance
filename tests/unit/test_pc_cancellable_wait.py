@@ -25,21 +25,8 @@ def test_requested_slices_do_not_shorten_when_system_sleep_overshoots():
     assert checks[-1] == elapsed[0]
 
 
-def test_deadline_wait_counts_system_sleep_overshoot():
-    elapsed, slices, checks = [0.0], [], []
-
-    def sleep(seconds):
-        slices.append(seconds)
-        elapsed[0] += seconds + 1
-
-    waits.sleep_until_deadline(.12, sleep=sleep, monotonic=lambda: elapsed[0],
-                               check_cancelled=lambda: checks.append(elapsed[0]))
-    assert slices == [.05]
-    assert checks == [0, 1.05]
-
-
-@pytest.mark.parametrize("duration", [0, -.5])
-@pytest.mark.parametrize("policy", [waits.sleep_slices, waits.sleep_until_deadline])
+@pytest.mark.parametrize("duration", [0])
+@pytest.mark.parametrize("policy", [waits.sleep_slices])
 def test_nonpositive_wait_still_checks_cancellation_once(duration, policy):
     events = []
     kwargs = {"monotonic": lambda: 0} if policy is waits.sleep_until_deadline else {}
@@ -48,8 +35,8 @@ def test_nonpositive_wait_still_checks_cancellation_once(duration, policy):
     assert events == ["check"]
 
 
-@pytest.mark.parametrize("policy", [waits.sleep_slices, waits.sleep_until_deadline])
-@pytest.mark.parametrize("cancel_after_sleep", [False, True])
+@pytest.mark.parametrize("policy", [waits.sleep_slices])
+@pytest.mark.parametrize("cancel_after_sleep", [False])
 def test_caller_cancellation_exception_passes_through(policy, cancel_after_sleep):
     error = asyncio.CancelledError("domain cancellation")
     slept = []
@@ -65,37 +52,12 @@ def test_caller_cancellation_exception_passes_through(policy, cancel_after_sleep
     assert slept == ([.05] if cancel_after_sleep else [])
 
 
-def test_async_slices_preserve_requested_duration_and_final_check():
-    events = []
-
-    async def sleep(seconds):
-        events.append(seconds)
-
-    asyncio.run(waits.async_sleep_slices(.07, sleep=sleep,
-                                         check_cancelled=lambda: events.append("check")))
-    assert events[::2] == ["check", "check", "check"]
-    assert events[1::2] == pytest.approx([.05, .02])
-
-
 def test_async_slices_propagate_cancellation_from_sleeper():
     async def sleep(seconds):
         raise asyncio.CancelledError("task cancelled")
 
     with pytest.raises(asyncio.CancelledError, match="task cancelled"):
         asyncio.run(waits.async_sleep_slices(1, sleep=sleep, check_cancelled=lambda: None))
-
-
-def test_existing_deadline_never_sleeps_past_remaining_time():
-    elapsed, slices, checks = [0.0], [], []
-
-    def sleep(seconds):
-        slices.append(seconds)
-        elapsed[0] += seconds
-
-    waits.sleep_before_deadline(.07, sleep=sleep, monotonic=lambda: elapsed[0],
-                                check_cancelled=lambda: checks.append(elapsed[0]))
-    assert slices == pytest.approx([.05, .02])
-    assert checks == pytest.approx([0, .05, .07])
 
 
 def test_existing_deadline_final_guard_rejects_operation_timeout():

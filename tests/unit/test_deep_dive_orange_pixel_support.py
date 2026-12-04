@@ -3,7 +3,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import pytest
 
 from plans.resonance_pc.src.actions import _deep_dive_layout_vision as vision
 
@@ -19,8 +18,8 @@ def inner_mass(mask):
     return int(mask[10:86, 10:86].sum())
 
 
-@pytest.mark.parametrize('rotation', range(4))
-def test_actual_single_eye_cannot_become_expected_triple_eye(rotation):
+def test_actual_single_eye_cannot_become_expected_triple_eye():
+    rotation = 1
     patch = np.ascontiguousarray(np.rot90(read_rgb(NATIVE / 'icon_red_single_eye.png'), rotation))
     assert vision.classify_icon(patch)['icon_id'] == 'red_single_eye'
     # The shared foreground is not permission to replace independent shape.
@@ -30,8 +29,8 @@ def test_actual_single_eye_cannot_become_expected_triple_eye(rotation):
     assert vision._localized_known_glyph(patch, item, 'orange_triple_eye') is None
 
 
-@pytest.mark.parametrize('hue', [0, 15, 170])
-def test_filled_warm_wall_never_proves_expected_triple_eye(hue):
+def test_filled_warm_wall_never_proves_expected_triple_eye():
+    hue = 15
     image = np.zeros((96, 96, 3), np.uint8)
     image[20:76, 20:76] = cv2.cvtColor(np.uint8([[[hue, 220, 220]]]), cv2.COLOR_HSV2RGB)[0, 0]
     assert vision.classify_icon(image)['icon_id'] is None

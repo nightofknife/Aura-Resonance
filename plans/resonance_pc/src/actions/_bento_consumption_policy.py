@@ -45,7 +45,14 @@ def _name(value: Any, field: str) -> str:
 
 
 def meal_identity(candidate: Mapping) -> tuple:
-    """Stable observed identity, excluding names, effect metadata and UI state."""
+    """Read the stable identity from a validated request or inventory candidate."""
+    kind = candidate["kind"]
+    if kind == "work_meals":
+        return kind, candidate["issue_time"]
+    return kind, candidate["role_id"], candidate["food_id"], candidate["remaining_days"]
+
+
+def _validate_meal_identity(candidate: Mapping) -> tuple:
     candidate = _mapping(candidate, "candidate")
     kind = candidate.get("kind")
     if type(kind) is not str:
@@ -72,7 +79,7 @@ def validate_meals(meals: list) -> list[dict]:
     for request in _list(meals, "meals"):
         if not isinstance(request, dict):
             raise ValueError("meals entries must be dicts")
-        identity = meal_identity(request)
+        identity = _validate_meal_identity(request)
         expected = ({"kind", "issue_time"} if identity[0] == "work_meals" else
                     {"kind", "role_id", "food_id", "remaining_days"})
         if set(request) != expected:
@@ -102,7 +109,7 @@ def _work_candidates(section: Mapping) -> list[dict]:
         slot = _mapping(raw, "work_meals.slot")
         candidate = {"kind": "work_meals", "issue_time": slot.get("issue_time"),
                      "fatigue_recovery": WORK_MEAL_RECOVERY, "rating_stars": None}
-        identity = meal_identity(candidate)
+        identity = _validate_meal_identity(candidate)
         if identity in seen:
             raise ValueError("work_meals.slots contains a duplicate issue_time")
         seen.add(identity)
@@ -144,7 +151,7 @@ def _love_candidates(section: Mapping, catalog: Mapping) -> list[dict]:
         candidate = {"kind": "love_bentos", **{key: row.get(key) for key in (
             "role_id", "role_name", "food_id", "food_name", "remaining_days"
         )}}
-        identity = meal_identity(candidate)
+        identity = _validate_meal_identity(candidate)
         if identity in seen:
             raise ValueError("love_bentos.items contains a duplicate identity")
         seen.add(identity)
@@ -163,15 +170,10 @@ def _love_candidates(section: Mapping, catalog: Mapping) -> list[dict]:
 def validate_inventory(kinds: list[str], inventory: Mapping, catalog: Mapping) -> list[dict]:
     """Return canonical cached candidates in saved order, without ranking.
 
-    Only requested kinds are inspected. Names come from validated cached rows;
-    recovery and ratings come from the catalog (or the fixed work-meal contract).
-    No requested kinds means no inventory or catalog is needed.
+    The caller supplies ordered, validated kinds. Names come from validated
+    cached rows; recovery and ratings come from the catalog or work-meal rule.
+    An empty selection needs no inventory or catalog.
     """
-    kinds = _list(kinds, "kinds")
-    if any(type(kind) is not str or kind not in MEAL_KINDS for kind in kinds):
-        raise ValueError("kinds must contain only work_meals/love_bentos")
-    if len(set(kinds)) != len(kinds):
-        raise ValueError("kinds must not contain duplicates")
     if not kinds:
         return []
     inventory = _mapping(inventory, "inventory")
@@ -184,11 +186,15 @@ def validate_inventory(kinds: list[str], inventory: Mapping, catalog: Mapping) -
 
 
 def resolve_meal(request: dict, inventory: Mapping, catalog: Mapping) -> dict:
-    """Resolve exactly one explicit identity; missing/ambiguous data is an error."""
-    request = validate_meals([request])[0]
-    identity = meal_identity(request)
+    """Resolve a validated request from a new inventory snapshot."""
     candidates = validate_inventory([request["kind"]], inventory, catalog)
-    matches = [candidate for candidate in candidates if meal_identity(candidate) == identity]
-    if len(matches) != 1:
-        raise ValueError(f"requested meal identity must exist exactly once: {identity!r}")
-    return matches[0]
+    return find_meal(request, candidates)
+
+
+def find_meal(request: Mapping, candidates: list[dict]) -> dict:
+    """Find an explicit identity among already validated, unique candidates."""
+    identity = meal_identity(request)
+    for candidate in candidates:
+        if meal_identity(candidate) == identity:
+            return candidate
+    raise ValueError(f"requested meal identity must exist exactly once: {identity!r}")

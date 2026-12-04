@@ -23,8 +23,8 @@ if mode == 'stop' then
     detach()
     return {status='stopped'}
 end
-if trace and not trace.tracks_end_rest then
-    -- A hot-loaded bridge can inherit an observer without rest request tracking.
+if trace and not trace.tracks_rest_reply then
+    -- A hot-loaded bridge can inherit a wrapper that only tracks request sequences.
     detach()
     trace = nil
 end
@@ -34,7 +34,7 @@ if type(net) ~= 'table' or type(net.SendProto) ~= 'function' then
     return {status='unsupported_net'}
 end
 if not trace then
-    trace = {net=net, original=net.SendProto, records={}, sequence=0, tracks_end_rest=true,
+    trace = {net=net, original=net.SendProto, records={}, sequence=0, tracks_rest_reply=true,
              pending=setmetatable({}, {__mode='k'})}
     local function record(stage, request, proto, coord, event_id, response_code)
         trace.sequence = trace.sequence + 1
@@ -42,7 +42,7 @@ if not trace then
         if #records == 24 then table.remove(records, 1) end
         records[#records + 1] = {sequence=trace.sequence, stage=stage, request=request,
                                   protocol=proto, coord=coord, event_id=event_id, response_code=response_code}
-        return trace.sequence
+        return trace.sequence, records[#records]
     end
     if type(net.Callback) == 'function' then
         trace.original_callback = net.Callback
@@ -80,7 +80,15 @@ if not trace then
         local function observe_reply(...)
             local reply = ...
             local event_id = type(reply) == 'table' and tonumber(rawget(reply, 'event_id'))
-            if registry[key] == trace then record('reply', request, proto, coord, event_id) end
+            if registry[key] == trace then
+                local _, entry = record('reply', request, proto, coord, event_id)
+                local cube = proto == 'cube.end_rest' and type(reply) == 'table' and rawget(reply, 'cube')
+                if type(cube) == 'table' then
+                    local rest_id = rawget(cube, 'rest_id')
+                    entry.reply_has_rest = rest_id ~= nil and rest_id ~= ''
+                    entry.reply_rest_id = tonumber(rest_id)
+                end
+            end
             local result = table.pack(callback(...))
             if registry[key] == trace then record('callback_returned', request, proto, coord, event_id) end
             return table.unpack(result, 1, result.n)
@@ -109,6 +117,11 @@ local panel = controller and controller.curOptionEvent
 local result = {status='active', records=trace.records,
                 response_tracking=trace.callback_wrapper ~= nil and net.Callback == trace.callback_wrapper}
 trace.records = {}
+local run = PlayerData and PlayerData.TempCache and PlayerData.TempCache.CubeRogueData
+if type(run) == 'table' then
+    result.rest_id = tonumber(run.rest_id)
+    result.has_rest = run.rest_id ~= nil and run.rest_id ~= ''
+end
 if model then
     result.map_id = tonumber(model.mapID)
     result.player = cell_snapshot(model.playerCube)
@@ -135,6 +148,7 @@ end
 pcall(function()
     local view = package.loaded['UICubeRogueMain/UICubeRogueMainView']
     if view then
+        result.rest_visible = visible(view.Group_RestArea)
         result.option_panel_visible = visible(view.Group_EventOptions)
         result.option_controls_visible = visible(view.Group_EventOptions and view.Group_EventOptions.Group_Options)
     end

@@ -10,12 +10,14 @@ import re
 import unicodedata
 
 import cv2
+import numpy as np
 
 from packages.aura_core.scheduler.operation_scope import OperationScope, current_operation_scope
 from packages.aura_core.utils.task_errors import recognition_failure
 from packages.resonance_shared.passenger_parameters import SCORE_NAMES
 from ....aura_base.src.services.interaction_service import InteractionError
 from ....aura_base.src.services.observation_service import CaptureError, Observation, ObservationService
+from ._depart_button_vision import DepartButtonError, wait_depart_button
 from ._navigation_templates import NavigationTemplateProfile
 from .passenger_pc_actions import PassengerPcError, _check_cancelled, _click_blank_and_confirm_main, _wait_main_stable
 from .station_main_navigation_pc_actions import StationMainNavigationError, _Destination, open_station_page
@@ -54,6 +56,42 @@ def _match(observer, frame, scope, profile):
     return observer.match_template(frame, _PLAN_ROOT / profile.path, scope=scope, roi=profile.roi,
                                    mask=_PLAN_ROOT / profile.mask if profile.mask else None,
                                    **profile.match_kwargs())
+
+
+def _entry_availability(observer, parent, entry):
+    scope = parent.child(2.0)
+    template = observer.vision.load_template_image(_PLAN_ROOT / entry.path)
+    mask = observer.vision.load_template_image(_PLAN_ROOT / entry.mask)
+    height, width = template.shape[:2]
+    glyph = (cv2.cvtColor(template, cv2.COLOR_RGB2GRAY) >= 200) & (mask > 0)
+
+    def observe():
+        frame = observer.capture_regions((entry.roi,), scope=scope)
+        hit = _match(observer, frame, scope, entry)
+        if hit.state != "present" or hit.client_center is None:
+            return Observation("unknown", frame.id, reason=hit.reason or "passenger_entry_not_matched")
+        x, y = hit.client_center
+        image = frame.crop((x - width // 2, y - height // 2, width, height)).rgb_image()
+        level = np.median(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)[glyph])
+        if level >= 200:
+            return Observation("present", frame.id, "enabled", "enabled", hit.client_center)
+        if level <= 160:
+            return Observation("present", frame.id, "disabled", "disabled", hit.client_center)
+        return Observation("unknown", frame.id, reason="passenger_entry_brightness_ambiguous")
+
+    return observer.wait(observe, lambda hit: True, scope=scope,
+                         stable_scans=2, center_tolerance=3, interval=0.15)
+
+
+def _deferred(app, vision, parent, reason, detail=None):
+    try:
+        main = wait_depart_button(app=app, vision=vision, check_cancelled=parent.checkpoint, timeout_sec=2.0)
+    except DepartButtonError as exc:
+        main = exc.to_dict()
+    if not main.get("confirmed"):
+        raise PassengerPcError("passenger_startup_main_not_restored", "客运识别后未确认返回站场主界面",
+                               {"reason": reason, "detail": detail, "main": main})
+    return {"page_state": "city_main", "deferred_reason": reason, "detail": detail}
 
 
 def _template_detail(profile, label, *, reason, timeout_sec, **detail):
@@ -259,7 +297,7 @@ def _return_to_main(app, vision, observer, parent, score, notes, back):
         ) from exc
 
 
-def read_passenger_startup(app, ocr, vision, interaction=None) -> dict:
+def read_passenger_startup(app, ocr, vision, interaction=None, *, defer_unreadable=False) -> dict:
     """Read live scores and seat occupancy, then confirm a return to station main."""
     entry = _profile("management_entry", 0.84, mask=True)
     score = _profile("score_marker", 0.83)
@@ -271,6 +309,12 @@ def read_passenger_startup(app, ocr, vision, interaction=None) -> dict:
     parent = OperationScope(parent=current_operation_scope(), target=getattr(app, "target_runtime", None),
                             cancel_check=_check_cancelled)
     with parent.activate():
+        if defer_unreadable:
+            availability = _entry_availability(observer, parent, entry)
+            if not availability.matched:
+                return _deferred(app, vision, parent, "passenger_entry_unconfirmed", availability.observation.reason)
+            if availability.value == "disabled":
+                return _deferred(app, vision, parent, "passenger_entry_unavailable")
         try:
             try:
                 opened = open_station_page(
@@ -304,8 +348,12 @@ def read_passenger_startup(app, ocr, vision, interaction=None) -> dict:
             except PassengerPcError as cleanup_error:
                 cleanup_error.detail["original_error"] = str(error)
                 raise cleanup_error from error
+            if defer_unreadable and isinstance(error, PassengerPcError):
+                return _deferred(app, vision, parent, "passenger_startup_unreadable", error.to_dict())
             raise
         _return_to_main(app, vision, observer, parent, score, notes, back)
+        if defer_unreadable and occupied == 0 and missing:
+            return _deferred(app, vision, parent, "passenger_startup_unreadable", {"fields": missing})
 
     if occupied == 0 and missing:
         labels = [_PANEL_FIELDS[name] for name in missing]

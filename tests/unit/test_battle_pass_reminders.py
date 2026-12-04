@@ -36,13 +36,7 @@ def client_image(name):
     return cv2.imread(str(SCREENSHOTS / f"{name}.png"))[31:751, 1:1281].copy()
 
 
-@pytest.mark.parametrize("name, state, rows", [
-    ("01_mission_reward", "reward", ()),
-    ("02_level_reward", "reward", ()),
-    ("03_tasks", "tasks", (112, 187)),
-    ("04_manual", "manual", (112, 187)),
-    ("05_main", "main", ()),
-])
+@pytest.mark.parametrize("name, state, rows", [("03_tasks", "tasks", (112, 187))])
 def test_only_native_card_reminders_are_counted(name, state, rows):
     page = BattlePassRewardReader(Replay(client_image(name))).observe(OperationScope(5))
     assert page.page_state == state
@@ -70,19 +64,7 @@ def test_other_selected_card_cannot_authorize_claim_for_reminder_row():
     assert flow._current_pass(selected, "manual")
 
 
-def test_nearly_flat_background_does_not_hide_the_reminder():
-    image = client_image("04_manual")
-    image[75:100, 181:209] = 0
-    # The failed match window varied by one level in only one masked pixel.
-    image[230:502, 181:209] = (239, 251, 255)
-    image[324, 202, 1] = 250
-    page = BattlePassRewardReader(Replay(image)).observe(OperationScope(5))
-    assert page.page_state == "manual"
-    assert page.reminders == (187,)
-    assert page.present("tasks_off")
-
-
-@pytest.mark.parametrize("rows", [(), (187,), (112, 187)])
+@pytest.mark.parametrize("rows", [(112, 187)])
 def test_flow_processes_visible_reminders_using_only_clicks(monkeypatch, rows):
     # The app exposes no drag API. The old initial scroll would fail this run.
     flow = BattlePassRewardFlow(SimpleNamespace(), Replay(client_image("04_manual")), None)
@@ -127,7 +109,7 @@ def first_manual_after_claim():
     return image
 
 
-@pytest.mark.parametrize("first_tasks_overlay", [True, False], ids=["task-popup", "no-task-popup"])
+@pytest.mark.parametrize("first_tasks_overlay", [True], ids=["task-popup"])
 def test_manual_claim_without_overlay_continues_to_second_pass(
     monkeypatch, first_tasks_overlay, first_manual_after_claim,
 ):

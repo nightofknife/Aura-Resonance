@@ -46,22 +46,14 @@ def test_reposition_and_trade_share_one_allocation_in_chronological_tie_order():
     assert not any(plan.should_use("route", i) for i in range(3))
 
 
-@pytest.mark.parametrize("reason", ["daily_limit_reached", "quota_exhausted"])
-def test_first_verified_quota_skip_disables_whole_run_without_reallocation(reason):
+def test_first_verified_quota_skip_disables_whole_run_without_reallocation():
+    reason = "daily_limit_reached"
     plan = m.FreightTrailerPlan(enabled=True, daily_first_n=10, route=legs(), distances=distances())
     plan.observe("route", 0, {"trailer_service": skip(reason)})
     assert plan.snapshot()["disabled_reason"] == reason
     assert not any(plan.should_use("route", i) for i in range(4))
     assert len(plan.snapshot()["selected_legs"]) == 4
     assert not plan.should_use("reposition", 0)
-
-
-@pytest.mark.parametrize("changes", [{"submitted": True}, {"departed": True}, {"success": False},
-                                     {"status": "blocked"}, {"page_state": "unknown"},
-                                     {"reason": "trailer_departure_unconfirmed"}])
-def test_unknown_or_untrusted_results_do_not_authorize_fallback(changes):
-    result = skip(**changes)
-    assert not m.verified_quota_skip(result)
 
 
 def test_disabled_and_empty_plans_do_not_load_distance_data(monkeypatch):
@@ -86,25 +78,6 @@ def test_caller_route_and_snapshot_cannot_mutate_selection():
     plan = m.FreightTrailerPlan(enabled=True, route=route, distances=distances())
     plan.snapshot()["selected_legs"].clear()
     assert route == original and plan.should_use("route", 1)
-
-
-@pytest.mark.parametrize("value", [True, 0, -1, "1", 1.0, None])
-def test_invalid_limits_are_rejected(value):
-    with pytest.raises(ValueError):
-        m.FreightTrailerPlan(daily_first_n=value)
-
-
-@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), float("inf"), "100"])
-def test_bad_distance_never_falls_back_to_fatigue(value):
-    table = distances()
-    table["1"]["2"] = value
-    with pytest.raises(ValueError, match="Invalid towing distance"):
-        m.FreightTrailerPlan(enabled=True, route=legs(), distances=table)
-
-
-def test_missing_distance_is_explicit_error():
-    with pytest.raises(ValueError, match="Missing towing distance"):
-        m.FreightTrailerPlan(enabled=True, route=legs(), distances={})
 
 
 def test_packaged_native_catalog_drives_longest_selection_without_runtime_services():

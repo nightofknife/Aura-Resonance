@@ -7,12 +7,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from packages.aura_core.scheduler.run_control import current_run_control
 
 
 class ObservationBudget:
     def __init__(self, timeout_seconds, *, monotonic, check_cancelled,
                  immediate_first_probe=False, deadline_limit=None):
         seconds = max(float(timeout_seconds), 0.0)
+        control = current_run_control()
+        if control is not None:
+            monotonic = control.now
         self.monotonic = monotonic
         self.check_cancelled = check_cancelled
         self.deadline = monotonic() + seconds

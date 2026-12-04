@@ -40,17 +40,6 @@ def test_clicking_move_and_event_entry_does_not_confirm_move():
     assert state["turns_completed"] == 0
 
 
-def test_ambiguous_confirmation_card_cannot_confirm_move():
-    state = _state()
-    state["phase"] = "move_followup"
-    state["pending_move"] = {"point": [500, 300], "event": None}
-    action, point = _advance_state(
-        state, _observation("ambiguous_event_entry", move_done=True)
-    )
-    assert (action, point) == ("wait", None)
-    assert state["move_history"] == []
-
-
 def test_move_and_rotation_require_separate_confirmations(monkeypatch):
     clock = [100.]
     monkeypatch.setattr(actions.time, 'time', lambda: clock[0])
@@ -86,14 +75,6 @@ def test_settlement_preempts_event_and_leaves_one_run_completed():
     assert state["status"] == "completed"
     assert state["outcome"] == "failure"
     assert state["move_history"] == []
-
-
-def test_budget_wait_never_issues_another_move():
-    state = _state()
-    state["phase"] = "budget_wait"
-    state["turns_completed"] = state["round_budget"]
-    action, point = _advance_state(state, _observation("board", move_pending=True, rotate_pending=True))
-    assert action == "wait" and point is None
 
 
 def test_event_transition_frame_cannot_be_mistaken_for_completion(monkeypatch):

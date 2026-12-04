@@ -92,16 +92,115 @@ def test_confirmed_quota_option_replans_from_real_turn(tmp_path, monkeypatch, ev
     asyncio.run(play())
 
 
-def test_losing_a_round_cannot_confirm_a_move_from_reset_counters():
+@pytest.mark.parametrize('guard', [None, 'wrong_move_receipt', 'reward_still_queued',
+                                   'round_not_advanced', 'round_counters_not_reset'])
+def test_battle_entry_rewards_resume_from_verified_next_round(tmp_path, monkeypatch, guard):
+    now = 6.
+    monkeypatch.setattr(run, 'time', SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    send = AsyncMock(return_value='submitted')
+    monkeypatch.setattr(run, '_execute_native_choice', send)
+    map_id = 123
+    destination = dict(face=1, row=1, col=1)
+    action = dict(action_id='move', kind='move', phase='node_entered', before_hud=BEFORE,
+                  binding={'native_cell': destination})
+    context = create_context('battle', 'player_move_node', 0., source_action_id='move')
+    context.update(native_entry_submitted=True, entry_event_check={},
+                   reward=dict(seen=True, between=True, progress_at=0., stable=0))
+    state = dict(status='running', phase='event_dispatch', event_stack=[context], pending_action=action,
+                 observation_backend='bridge', layout={'native_board': {'map_id': map_id}}, plan={'old': True},
+                 output_dir=str(tmp_path), event_history=[], actions=[], reward_ledger={}, map_revision=1,
+                 pose_epoch=1, turns_completed=2, plane_turns=2)
+    run._read_entered_node_event(state, context, dict(status='active', map_id=map_id, player=destination, records=[
+        dict(protocol='cube.move', coord='1:1:1', stage='send', sequence=97),
+        dict(protocol='cube.move', coord='1:1:1', stage='callback_returned',
+             request=96 if guard == 'wrong_move_receipt' else 97),
+    ]))
+    trace = dict(status='active', map_id=map_id, round=3, moves=0, rotations=0,
+                 pending_rewards=1 if guard == 'reward_still_queued' else 0, network_busy=False,
+                 role_moving=False, option_panel_visible=False, option_controls_visible=False,
+                 awaiting_reward_trigger=False, need_start_round=False)
+    turn = dict(BEFORE, rounds_remaining=3, rotations_used=0, collected_count=1,
+                rounds_used=2 if guard == 'round_not_advanced' else 3)
+    board = dict(map_id=map_id, turn=turn, faces=[{'rows': [[{'type': 'healing'}]]}],
+                 objects=[dict(type='player', face=1, row=1, col=2)])
+    if guard == 'round_counters_not_reset':
+        turn.update(rounds_remaining=4, moves_used=1, rotations_used=1)
+        trace.update(moves=1, rotations=1)
+    if guard in {'reward_still_queued', 'round_counters_not_reset'}:
+        board.update(faces=[{'rows': [[{'type': 'empty'}]]}], objects=[dict(type='player', **destination)])
+    snapshot = dict(kind='none', status='absent', scene='board', player_turn=True, map_id=map_id,
+                    event_trace=trace, turn=turn)
+
+    def read_screen(*_, observe_event=False):
+        if observe_event:
+            return snapshot
+        return {key: value for key, value in snapshot.items() if key != 'event_trace'}
+
+    bridge = SimpleNamespace(read_deep_dive_screen=read_screen, read_deep_dive_board=lambda: board)
+    app = SimpleNamespace(controller=SimpleNamespace(bridge=bridge))
+
+    async def play():
+        nonlocal now
+        if guard != 'wrong_move_receipt':
+            context.pop('entry_event_check')
+        for _ in range(4):
+            now += .5
+            # After the event closes, normal board reads no longer subscribe to the event trace.
+            observation, raw_hud = await run._read_bridge_observation(state, app)
+            await run._advance_state(state, app, None, None, None, observation, raw_hud)
+        if guard is None:
+            assert state['phase'] == 'scan_turn'
+            assert state['turns_completed'] == 3
+            assert state['layout'] is state['plan'] is None
+            assert len(state['actions']) == 1
+            assert state['actions'][0]['confirmation_evidence']['new_round'] == turn
+        else:
+            assert state['phase'] == 'event_dispatch' and not state['actions']
+        send.assert_not_awaited()
+        if guard == 'round_not_advanced':
+            snapshot.update(kind='formation_start', status='ready', scene='battle_formation',
+                            player_turn=False, subject_id=20102281, revision=1,
+                            rows=[dict(index=1, id=20102281)])
+            for _ in range(6):
+                now += .5
+                observation, raw_hud = await run._read_bridge_observation(state, app)
+                await run._advance_state(state, app, None, None, None, observation, raw_hud)
+            send.assert_awaited_once()
+            assert state['event_stack'][-1]['phase'] == 'battle_wait'
+
+    asyncio.run(play())
+
+
+@pytest.mark.parametrize('quota_options', [[], [dict(option_id=86100246, effects={'Action': -2})]])
+def test_losing_a_round_cannot_confirm_a_move_from_reset_counters(quota_options):
     before = dict(BEFORE, rounds_remaining=2, rounds_used=4)
     action = dict(kind='move', action_id='current', before_hud=before,
-                  event_quota_options=[dict(option_id=86100246, effects={'Action': -2})])
+                  event_quota_options=quota_options)
     state = dict(phase='verify_move', pending_action=action, actions=[])
     board = dict(scene='board', player_turn=True)
     hud = dict(before, rounds_remaining=0, rotations_used=0)
     run._action_outcome(state, None, board, hud)
     assert state['phase'] == 'verify_move'
     assert not state['actions']
+
+
+def test_enemy_wait_uses_the_native_round_counter_even_after_seeing_the_enemy():
+    before = dict(BEFORE)
+    state = dict(phase='scan_turn', plane_index=1, turns_completed=2, plane_turns=2, map_revision=1,
+                 pose_epoch=1)
+    run._enemy_wait(state, before=before, observed=True)
+    board = dict(valid=True, scene='board', player_turn=True)
+    reset = dict(before, rotations_used=0)
+
+    async def play():
+        for _ in range(2):
+            await run._advance_state(state, None, None, None, None, board, dict(reset, rounds_remaining=3))
+        assert state['phase'] == 'enemy_wait' and state['turns_completed'] == 2
+        for _ in range(2):
+            await run._advance_state(state, None, None, None, None, board, dict(reset, rounds_used=3))
+        assert state['phase'] == 'scan_turn' and state['turns_completed'] == 3
+
+    asyncio.run(play())
 
 
 @pytest.mark.parametrize('callback_request,rounds_used,moves_total', [(229, 7, 1), (229, 8, 2), (228, 7, 1)])
@@ -151,6 +250,10 @@ def test_elite_battle_move_replans_from_the_returned_board(
         for _ in range(4):
             await poll(board, dict(before, moves_used=2, rotations_used=1))
         assert state['phase'] == 'verify_move' and not state['actions']
+        if rounds_used > before['rounds_used']:
+            for _ in range(2):
+                await poll(board, dict(fresh, moves_used=1))
+            assert state['phase'] == 'verify_move' and not state['actions']
         await poll(board, fresh)
         assert state['phase'] == 'verify_move' and not state['actions']
         await poll(board, fresh)

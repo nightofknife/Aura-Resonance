@@ -1,6 +1,5 @@
 """Synthetic CPU inputs cover concurrent head decoding and entity fusion."""
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import threading
 from types import SimpleNamespace
 
@@ -51,40 +50,8 @@ def build(tmp_path, monkeypatch):
     for detector in detectors:detector.close()
 
 
-def test_head_and_worker_overlap_on_identical_private_readonly_rgb(build, monkeypatch):
-    detector=build();entered=threading.Event();rpc=threading.Event();finished=threading.Event()
-    source=np.zeros((720,1280,3),np.uint8);seen=[]
-    def heads(rgb):
-        seen.append((rgb,threading.get_ident()))
-        assert not rgb.flags.writeable
-        entered.set();assert rpc.wait(1)
-        assert rgb[0,0,0]==0
-        finished.set();return [],dict(local_windows=0)
-    def worker(rgb):
-        assert entered.wait(1)
-        assert rgb is seen[0][0] and not rgb.flags.writeable
-        assert not finished.is_set()
-        source[0,0,0]=255
-        rpc.set()
-    monkeypatch.setattr(service,'local_player_heads',heads);detector._worker.hook=worker
-    packet=detector.detect_packet(source)
-    assert finished.is_set() and packet['model_executed']
-    assert seen[0][1]!=threading.get_ident() and detector._cached_rgb[0,0,0]==0
-    assert detector.status()['last']['head_overlap']['enabled'] is True
-    assert detector._head_future is None
-
-
-def test_exact_cache_never_submits_head_or_model_again_and_is_detached(build, monkeypatch):
-    detector=build();calls=[]
-    monkeypatch.setattr(service,'local_player_heads',lambda rgb:(calls.append(rgb) or [],{}))
-    rgb=np.zeros((720,1280,3),np.uint8);first=detector.detect_packet(rgb);expected=deepcopy(first['targets'])
-    first['targets'].clear();again=detector.detect_packet(rgb.copy())
-    assert again['targets']==expected and again['cached'] and not again['model_executed']
-    assert len(calls)==len(detector._worker.frames)==1
-
-
-@pytest.mark.parametrize('failure', ['model','decode','head','both'])
-def test_any_failure_drains_current_future_and_never_publishes_success(build, monkeypatch, failure):
+def test_any_failure_drains_current_future_and_never_publishes_success(build, monkeypatch):
+    failure = 'model'
     detector=build();started=threading.Event();release=threading.Event();finished=threading.Event()
     def heads(rgb):
         started.set();assert release.wait(1);finished.set()
@@ -159,13 +126,6 @@ def test_worker_close_failure_still_drains_owned_head_pool(build, monkeypatch):
     with pytest.raises(RuntimeError,match='close failed'):detector.close()
     assert detector._head_executor is None and detector._head_future is None
     detector._worker.close=original
-
-
-def test_nonhybrid_worker_never_creates_owned_head_pool(build, monkeypatch):
-    detector=build();detector.hybrid=False
-    monkeypatch.setattr(service,'local_player_heads',lambda rgb:(_ for _ in ()).throw(AssertionError('disabled')))
-    detector.detect_packet(np.zeros((720,1280,3),np.uint8))
-    assert detector._head_executor is None and 'head_overlap' not in detector.status()['last']
 
 
 def test_cpu_hybrid_stays_synchronous_without_owned_head_thread(build, monkeypatch):

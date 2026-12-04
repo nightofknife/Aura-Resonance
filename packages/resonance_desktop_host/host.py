@@ -157,6 +157,8 @@ class DesktopHost:
                  "shutdown_error": self._shutdown_error, "tasks": self._tasks or [],
                  "tasks_error": self._lookup_errors.get("list_tasks", ""),
                  "workflow_steps": list(self._workflow_steps.values())}
+        if self._active and self._last_poll and self._last_poll.get("pause"):
+            state["pause"] = self._last_poll["pause"]
         if session := get_log_session():
             state["log_root"] = str(session.root)
         return state

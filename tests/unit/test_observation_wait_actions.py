@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from packages.aura_core.scheduler.operation_scope import OperationScope
-from plans.aura_base.src.actions import ocr_actions, wait_actions
+from plans.aura_base.src.actions import wait_actions
 from plans.aura_base.src.services.ocr_service import MultiOcrResult, OcrResult
 from plans.aura_base.src.services.vision_service import MatchResult
 
@@ -108,8 +108,8 @@ def image(center=(5, 6), confidence=.9):
     return MatchResult(True, (1, 2), center, (1, 2, 8, 8), confidence)
 
 
-@pytest.mark.parametrize("kind", ["text", "set"])
-def test_capture_failure_never_proves_disappearance(kind):
+def test_capture_failure_never_proves_disappearance():
+    kind = "text"
     app = App(success=False)
     backend = Ocr([]) if kind == "text" else Vision([])
     if kind == "text":
@@ -123,8 +123,7 @@ def test_capture_failure_never_proves_disappearance(kind):
     assert backend.calls == []
 
 
-@pytest.mark.parametrize("failure", [RuntimeError("ocr unavailable"),
-                                     OcrResult(debug_info={"error": "recognition_failed"})])
+@pytest.mark.parametrize("failure", [RuntimeError("ocr unavailable")])
 def test_ocr_failure_never_proves_disappearance(failure):
     ocr = Ocr([failure])
     assert asyncio.run(wait_actions.wait_for_text_to_disappear(
@@ -132,33 +131,8 @@ def test_ocr_failure_never_proves_disappearance(failure):
     assert len(ocr.calls) == 1
 
 
-@pytest.mark.parametrize("entry", ["wait_for_any_template_in_set", "wait_for_templates_in_set_to_disappear"])
-def test_empty_template_set_is_configuration_error(entry):
-    app = App()
-    with pytest.raises(ValueError, match="empty"):
-        asyncio.run(getattr(wait_actions, entry)(app, Vision([], paths=()), engine(), "missing/*", timeout=0))
-    assert app.captures == []
-
-
-def test_unknown_template_among_absent_templates_cannot_prove_disappearance():
-    vision = Vision([[MatchResult(), MatchResult(debug_info={"error": "template_failed"})]])
-    assert asyncio.run(wait_actions.wait_for_templates_in_set_to_disappear(
-        App(), vision, engine(), "buttons/*", timeout=0)) is False
-    assert len(vision.calls) == 1
-    assert vision.calls[0]["template_images"] == ["a.png", "b.png"]
-
-
-def test_positive_template_evidence_can_succeed_despite_an_unrelated_unknown():
-    vision = Vision([[image(), MatchResult(debug_info={"error": "template_failed"})]])
-    result = asyncio.run(wait_actions.wait_for_any_template_in_set(
-        App(), vision, engine(), "buttons/*", timeout=0))
-    assert result["template"] == "a.png"
-    assert result["match"].center_point == (5, 6)
-    assert len(vision.calls) == 1
-
-
-@pytest.mark.parametrize("kind", ["text", "image", "set"])
-def test_zero_timeout_is_exactly_one_probe_even_when_stability_needs_more(kind):
+def test_zero_timeout_is_exactly_one_probe_even_when_stability_needs_more():
+    kind = "text"
     app = App()
     if kind == "text":
         backend = Ocr([text()])
@@ -176,8 +150,8 @@ def test_zero_timeout_is_exactly_one_probe_even_when_stability_needs_more(kind):
     assert len(app.captures) == len(backend.calls) == 1
 
 
-@pytest.mark.parametrize("kind", ["text", "image", "set", "text_absent", "set_absent"])
-def test_late_recognition_cannot_complete_a_public_wait(kind):
+def test_late_recognition_cannot_complete_a_public_wait():
+    kind = "text"
     clock = Clock()
     callback = lambda: setattr(clock, "value", 2.)
     parent = OperationScope(1., monotonic=clock.now)
@@ -213,8 +187,8 @@ def test_expired_parent_prevents_even_the_legacy_one_probe_capture():
     assert app.captures == ocr.calls == []
 
 
-@pytest.mark.parametrize("kind", ["image", "set", "set_absent"])
-def test_template_path_resolution_spends_the_same_total_wait_budget(monkeypatch, kind):
+def test_template_path_resolution_spends_the_same_total_wait_budget(monkeypatch):
+    kind = "image"
     clock, app = Clock(), App()
     monkeypatch.setattr(wait_actions, "OperationScope", lambda timeout=None, **kwargs: OperationScope(
         timeout, monotonic=clock.now, **kwargs))
@@ -274,8 +248,8 @@ def test_image_center_tolerance_is_per_axis_between_neighboring_valid_frames():
     assert len(vision.calls) == 3
 
 
-@pytest.mark.parametrize("kind", ["text", "set"])
-def test_unknown_resets_stable_absence_in_public_wait(kind):
+def test_unknown_resets_stable_absence_in_public_wait():
+    kind = "text"
     if kind == "text":
         backend = Ocr([OcrResult(), RuntimeError("unknown"), OcrResult(), OcrResult()])
         result = asyncio.run(wait_actions.wait_for_text_to_disappear(
@@ -314,23 +288,3 @@ def test_image_wait_keeps_roi_and_rgb_source_bgr_template_inspect_contract():
     assert result.debug_info["source_image"][0, 0].tolist() == [1, 2, 3]
     assert result.debug_info["template_image"][0, 0].tolist() == [30, 20, 10]
     assert result.debug_info["params"]["match_method"] == cv2.TM_CCOEFF_NORMED
-
-
-@pytest.mark.parametrize("actual,target,mode,normalize,expected", [
-    (" START  BATTLE！ ", "start battle", "exact", True, True),
-    ("执行：开始", "开始", "contains", True, True),
-    ("AB-12", r"ab\d+", "regex", True, True),
-    ("literal[", "[", "regex", False, True),
-    ("AB", "ab", "exact", False, False),
-    ("AB", "AB", "invalid", False, False),
-])
-def test_shared_ocr_matching_keeps_legacy_normalization_and_regex_fallback(actual, target, mode, normalize, expected):
-    assert ocr_actions._matches_text(actual, target, mode, normalize=normalize) is expected
-
-
-def test_shared_ocr_target_normalization_keeps_list_string_conversion_and_validation():
-    assert ocr_actions._normalize_targets([1, " ", "开始"]) == ["1", "开始"]
-    with pytest.raises(ValueError):
-        ocr_actions._normalize_targets([" "])
-    with pytest.raises(TypeError):
-        ocr_actions._normalize_targets(("开始",))

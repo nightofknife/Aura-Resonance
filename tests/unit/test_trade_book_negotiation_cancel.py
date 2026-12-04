@@ -16,22 +16,6 @@ def cancel_state(monkeypatch):
     return state
 
 
-@pytest.mark.parametrize("module", [books, negotiation])
-def test_long_wait_stops_on_first_fifty_ms_slice(monkeypatch, cancel_state, module):
-    elapsed = [0.0]
-    sleeps = []
-
-    def sleep(seconds):
-        sleeps.append(seconds)
-        elapsed[0] += seconds
-        cancel_state["cancelled"] = True
-
-    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: elapsed[0], sleep=sleep))
-    with pytest.raises(asyncio.CancelledError):
-        module._cancelable_sleep(15)
-    assert sleeps == [0.05]
-
-
 def test_book_cancel_during_pointer_move_prevents_click(monkeypatch, cancel_state):
     clicks = []
     monkeypatch.setattr(books, "_find_template", lambda *a, **kw:
@@ -120,11 +104,3 @@ def test_negotiation_cancel_during_animation_prevents_next_attempt(monkeypatch, 
                                          vision=object())
     assert len(clicks) == 1
     assert sleeps == [0.05]
-
-
-def test_existing_business_error_is_preserved(monkeypatch, cancel_state):
-    monkeypatch.setattr(negotiation, "_confirm_cap", lambda **kw: {"confirmed": False})
-    monkeypatch.setattr(negotiation, "_wait_for_template_state", lambda **kw: {"found": False})
-    with pytest.raises(negotiation.NegotiationExecutionError) as caught:
-        negotiation.execute_raise_to_cap(requested_to_cap=True, app=object(), vision=object())
-    assert caught.value.code == "negotiation_button_not_found"

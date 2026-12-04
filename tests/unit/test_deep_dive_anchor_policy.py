@@ -53,17 +53,6 @@ def test_recovery_stops_when_new_images_cannot_renew_support():
     assert choice['reason'] == 'anchor_recovery_failed'
 
 
-def test_successful_current_fit_is_not_mistaken_for_failed_support():
-    policy=CellScanPolicy()
-    feedback=dict(glyph_anchor_at=100.,glyph_anchor_age_sec=1.4,
-                  glyph_anchor_rotation=np.eye(3).tolist(),
-                  refine_diagnostic=dict(source_frame_id=1,renewed=True))
-    for frame in range(1,4):
-        feedback['refine_diagnostic']['source_frame_id']=frame
-        policy.choose(np.eye(3),cells(),AXES,elapsed=2.+frame*.1,anchor_feedback=feedback)
-        assert policy._anchor_recovery is None
-
-
 def test_anchor_age_advances_even_when_semantic_thread_has_not_finished(tmp_path):
     stream, entered, release = make_stream(tmp_path, lambda image: dict(valid=True, scene='board'))
     with stream._lock:

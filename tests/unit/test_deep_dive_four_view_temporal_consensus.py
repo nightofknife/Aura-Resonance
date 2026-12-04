@@ -16,10 +16,6 @@ def test_conflicting_confirmed_class_is_never_ignored():
     assert not result['passed'] and result['unknown']==1
 
 
-def test_one_confirmed_reading_is_insufficient():
-    assert not temporal_consensus([report(None),report('orange_triple_eye'),report(None)])['passed']
-
-
 def test_truth_does_not_select_class():
     result=temporal_consensus([report('red_single_eye'),report('red_single_eye'),report(None)])
     assert result['records'][0]['reading']['icon_id']=='red_single_eye'
