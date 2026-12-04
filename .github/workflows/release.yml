@@ -182,8 +182,7 @@ jobs:
         with:
           dotnet-version: ${{ steps.policy.outputs.dotnet_sdk }}
 
-      - name: Prepare OCR models for full source tests
-        if: inputs.test_scope == 'full'
+      - name: Prepare OCR models for source runner smoke
         shell: pwsh
         run: pwsh -NoProfile -File scripts\release\download_ocr_models.ps1 -PythonPath python
 
