@@ -604,7 +604,7 @@ class ResonancePcInputBridgeService:
             if sample_event:
                 args["event_trace"] = "sample"
             reply = self._client.request("deep_dive_choice", args,
-                                         viewport=self._viewport, timeout=3.0)
+                                         viewport=self._viewport, timeout=5.0)
             snapshot = reply.get("result", {}).get("choice")
             if sample_event and isinstance(snapshot, dict):
                 event_trace = snapshot.pop("event_trace", None)

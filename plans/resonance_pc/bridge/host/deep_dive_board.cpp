@@ -16,6 +16,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace bridge {
 namespace {
@@ -560,7 +561,8 @@ Json read_event_trace(LuaState *state, const std::string &mode) {
 Json perform_choice(LuaState *state, const Json &args) {
   const auto command = args.at("command").get<std::string>();
   const bool read = command == "read";
-  if (!read && command != "select" && command != "confirm" && command != "discard")
+  const bool confirm_revive = command == "confirm_revive";
+  if (!read && command != "select" && command != "confirm" && command != "discard" && !confirm_revive)
     throw Error("deep_dive_choice_invalid", "Unknown Deep Dive choice command");
   const auto kind = read ? std::string{} : args.at("kind").get<std::string>();
   const int revision = read ? 0 : args.at("revision").get<int>();
@@ -580,6 +582,23 @@ Json perform_choice(LuaState *state, const Json &args) {
                        kind == "rest_awake" || kind == "rest_feedback" ||
                        kind == "shop" || kind == "shop_feedback" || kind == "opening";
   constexpr int service_limit = 1024;
+  std::vector<int> revive_ids;
+  if (confirm_revive) {
+    const auto requested = args.find("role_ids");
+    if (kind != "rest_revive" || requested == args.end() || !requested->is_array() ||
+        requested->empty() || requested->size() > service_limit)
+      throw Error("deep_dive_choice_invalid", "Invalid Deep Dive revive batch");
+    for (const auto &role : *requested) {
+      if (!role.is_number_integer() || role < 1 || role > std::numeric_limits<int>::max())
+        throw Error("deep_dive_choice_invalid", "Invalid Deep Dive revive role");
+      const int role_id = role.get<int>();
+      if (std::find(revive_ids.begin(), revive_ids.end(), role_id) != revive_ids.end())
+        throw Error("deep_dive_choice_invalid", "Duplicate Deep Dive revive role");
+      revive_ids.push_back(role_id);
+    }
+    if (revive_ids.front() != id)
+      throw Error("deep_dive_choice_invalid", "Deep Dive revive target must match the first role");
+  }
   const bool allow_fill = args.value("formation_fill_enabled", true);
   std::string fixed_party;
   if (const auto requested = args.find("initial_party"); requested != args.end()) {
@@ -602,7 +621,7 @@ Json perform_choice(LuaState *state, const Json &args) {
                               kind == "event_end" || service;
   const bool supported = selection ? command != "discard" :
                          (kind == "replacement" && command == "discard") ||
-                         (direct_confirm && command == "confirm");
+                         (direct_confirm && command == "confirm") || confirm_revive;
   if (!read && (revision < 1 || subject < 1 || index < 1 ||
                 index > (service || kind == "cards" ? service_limit : 4) || id < 1 ||
                 !supported))
@@ -620,7 +639,8 @@ Json perform_choice(LuaState *state, const Json &args) {
   }
   static const auto script = std::string(deep_dive_choice_prelude) + deep_dive_reward_choice_script +
                              deep_dive_formation_script + deep_dive_interval_script +
-                             deep_dive_shop_script + deep_dive_opening_script + deep_dive_cleanup_script +
+                              deep_dive_interval_subpage_script + deep_dive_shop_script +
+                              deep_dive_opening_script + deep_dive_cleanup_script +
                              deep_dive_screen_script + deep_dive_event_choice_script;
   if (lua.api.load_string(state, script.c_str()) != 0)
     throw Error("deep_dive_choice_failed", "Could not load the Deep Dive choice handler");
@@ -636,7 +656,19 @@ Json perform_choice(LuaState *state, const Json &args) {
   const bool include_screen = read && args.value("include_screen", false);
   lua.api.push_integer(state, include_screen ? 1 : 0);
   lua.api.push_integer(state, recovery_map_id);
-  if (lua.api.protected_call(state, 11, 1, 0, 0, nullptr) != 0) {
+  if (confirm_revive) {
+    lua.api.create_table(state, int(revive_ids.size()), 0);
+    const int roles = lua.top();
+    int position = 1;
+    for (const int role : revive_ids) {
+      lua.api.push_integer(state, position++);
+      lua.api.push_integer(state, role);
+      lua.api.raw_set(state, roles);
+    }
+  } else {
+    lua.api.push_nil(state);
+  }
+  if (lua.api.protected_call(state, 12, 1, 0, 0, nullptr) != 0) {
     size_t size{};
     const auto error = lua.api.string(state, lua.top(), &size);
     throw Error("deep_dive_choice_failed", error ? std::string(error, std::min(size_t(240), size))

@@ -1972,6 +1972,24 @@ async def _continue_interval(state, app, image, work, snapshot, control):
         work['continue_retry'] = dict(target=target, at=now + INTERVAL_CONTINUE_RETRY_DELAY)
 
 
+def _interval_revive_batch(rows, balance, limit, initial_party):
+    batch = []
+    total = 0
+    unaffordable = None
+    for row in rows:
+        if len(batch) >= limit:
+            break
+        if (row['action'] != 'buy' or row['disabled']
+                or (initial_party is not None and row['id'] not in initial_party)):
+            continue
+        if total + row['price'] > balance:
+            unaffordable = unaffordable or row
+            continue
+        batch.append(row)
+        total += row['price']
+    return batch, total, unaffordable if len(batch) < limit else None
+
+
 async def _manage_interval(state, app, image, snapshot):
     policy = state['interval_policy']
     subject, kind = snapshot['subject_id'], snapshot['kind']
@@ -1994,6 +2012,7 @@ async def _manage_interval(state, app, image, snapshot):
     row = controls.get('dismiss')
     initial = state.get('initial_party') if policy['fixed_party'] else None
     operation = work['operation']
+    revive_purchase = None
     if kind == 'rest_main':
         if work.get('pending'):
             _stop(state, 'deep_dive_interval_purchase_unverified', image)
@@ -2044,16 +2063,39 @@ async def _manage_interval(state, app, image, snapshot):
             return
         pending = work.get('pending')
         if pending:
-            if (snapshot['balance'] > pending['balance'] - pending['price']
-                    or not purchase_observed(pending, rows)):
+            if snapshot['balance'] > pending['balance'] - pending['price']:
                 return
-            work['purchases'][operation] = work['purchases'].get(operation, 0) + 1
+            role_ids = pending.get('role_ids')
+            if role_ids:
+                if not set(role_ids).isdisjoint(row['id'] for row in rows if row['action'] == 'buy'):
+                    return
+                work['revive_batch_completed'] = True
+                if pending['budget_exhausted']:
+                    work['budget_exhausted'] = True
+            elif not purchase_observed(pending, rows):
+                return
+            work['purchases'][operation] = work['purchases'].get(operation, 0) + (len(role_ids) if role_ids else 1)
             work.pop('pending')
             _log(state, 'interval_purchase_confirmed', operation=operation, id=pending['id'],
-                 price=pending['price'], balance=snapshot['balance'])
+                 price=pending['price'], balance=snapshot['balance'],
+                 **({'role_ids': role_ids} if role_ids else {}))
             state['phase_started'] = business_monotonic(time.monotonic)
         options = policy[operation]
-        if not options['limit'] or work['purchases'].get(operation, 0) < options['limit']:
+        limit = options['limit']
+        remaining = limit - work['purchases'].get(operation, 0) if limit else len(rows)
+        if operation == 'revive':
+            if not work.get('revive_batch_completed'):
+                batch, total, unaffordable = _interval_revive_batch(rows, snapshot['balance'], remaining, initial)
+                if batch:
+                    row = batch[0]
+                    revive_purchase = dict(id=row['id'], role_ids=[member['id'] for member in batch],
+                                           price=total, balance=snapshot['balance'],
+                                           budget_exhausted=unaffordable is not None)
+                elif unaffordable:
+                    work['budget_exhausted'] = True
+                    _log(state, 'interval_budget_exhausted', operation=operation, id=unaffordable['id'],
+                         price=unaffordable['price'], balance=snapshot['balance'])
+        elif remaining > 0:
             row = interval_candidate(operation, options, rows, work.get('focused'), initial)
         if row and row['price'] > snapshot['balance']:
             _log(state, 'interval_budget_exhausted', operation=operation, id=row['id'],
@@ -2069,15 +2111,19 @@ async def _manage_interval(state, app, image, snapshot):
     if action == 'continue':
         await _continue_interval(state, app, image, work, snapshot, row)
         return
-    status = await _execute_native_choice(app, dict(native_control(snapshot, row), command='confirm'))
+    target = dict(native_control(snapshot, row), command='confirm')
+    if revive_purchase:
+        target.update(command='confirm_revive', role_ids=revive_purchase['role_ids'])
+    status = await _execute_native_choice(app, target)
     if status not in {'submitted', 'applied'}:
         return
     state['phase_started'] = business_monotonic(time.monotonic)
-    _log(state, 'interval_action', operation=operation, action=action, id=row['id'], status=status)
+    _log(state, 'interval_action', operation=operation, action=action, id=row['id'], status=status,
+         **({'role_ids': revive_purchase['role_ids']} if revive_purchase else {}))
     if action in policy['order']:
         work['operation'] = action
     elif action == 'buy':
-        work['pending'] = dict(row, balance=snapshot['balance'])
+        work['pending'] = revive_purchase or dict(row, balance=snapshot['balance'])
         if operation == 'awake':
             work['focused'] = row['id']
     elif action == 'back':
