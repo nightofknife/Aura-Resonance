@@ -2289,6 +2289,14 @@ exports:
       type: Any
       required: false
       default: 1
+    - name: character_priority
+      type: Any
+      required: false
+      default: null
+    - name: equipment_priority
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.eternal_scuffle_begin_round
     module: plans.resonance_pc.src.actions.eternal_scuffle_pc_actions
     function: eternal_scuffle_begin_round

@@ -17,6 +17,7 @@ from packages.resonance_desktop.config_repository import (
 from packages.resonance_desktop.run_failure import present_run_failure
 from packages.resonance_shared.freight_parameters import validate_fixed_end_city, validate_freight_recovery_thresholds
 from packages.resonance_shared.freight_startup import startup_profile_sections
+from packages.resonance_shared.scuffle_priorities import PRIORITY_LABELS, normalize_priority_ids
 
 from .settings import (
     GAME_EXECUTABLE, GAME_INTEGER_RANGES, WORKFLOW_LABELS, Settings, csv_ids, integer, object_value,
@@ -271,6 +272,9 @@ def prepare_tool(settings: Settings, task_ref: str, mode: str, supplied: dict[st
         if tool.task_id == "eternal_scuffle":
             integer(inputs["coins_per_run"], 1, 5, "每局投入")
             integer(inputs["run_count"], 1, 9999, "运行次数")
+            for key, label in PRIORITY_LABELS.items():
+                if key in inputs:
+                    inputs[key] = normalize_priority_ids(inputs[key], label)
         elif type(inputs.get("target_progress")) is not int or inputs["target_progress"] not in logic.CALCULATION_RECORDING_TARGETS:
             raise ValueError("虚演刻录目标进度必须为 20、40、60、80 或 100。")
     elif tool.task_id == "consciousness_deep_dive" and tool.mode in {"planned_run", "loop"}:

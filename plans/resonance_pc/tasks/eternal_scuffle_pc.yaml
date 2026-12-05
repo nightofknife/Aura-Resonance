@@ -16,12 +16,34 @@ eternal_scuffle_pc:
       default: 1
       min: 1
       max: 9999
+    - name: character_priority
+      type: list
+      default: []
+      description: 角色 ID 按优先级从高到低排列，空列表沿用默认顺序。
+      item:
+        name: character_id
+        type: number
+        required: true
+        strict_integer: true
+        min: 1
+    - name: equipment_priority
+      type: list
+      default: []
+      description: 装备 ID 按全局优先级从高到低排列，适用于开局装备与战后战利品。
+      item:
+        name: equipment_id
+        type: number
+        required: true
+        strict_integer: true
+        min: 1
   steps:
     initialize:
       action: resonance_pc.eternal_scuffle_initialize
       params:
         coins_per_run: '{{ inputs.coins_per_run }}'
         run_count: '{{ inputs.run_count }}'
+        character_priority: '{{ inputs.character_priority }}'
+        equipment_priority: '{{ inputs.equipment_priority }}'
     rounds:
       action: aura.run_task
       depends_on: initialize

@@ -7,8 +7,15 @@ from . import _eternal_scuffle_runtime as runtime
 
 @action_info(name="resonance_pc.eternal_scuffle_initialize", public=True, read_only=False, description="Validate inputs and initialize a CID-isolated Scuffle session at its home page.")
 @requires_services(app="plans/aura_base/app", vision="plans/aura_base/vision", state_store="core/state_store", event_bus="core/event_bus")
-async def initialize_eternal_scuffle(coins_per_run: int = 1, run_count: int = 1, app: Any = None, vision: Any = None, state_store: Any = None, event_bus: Any = None, engine: Any = None, context: Any = None) -> dict:
-    return await runtime.initialize(coins_per_run, run_count, app, vision, state_store, event_bus, engine, context)
+async def initialize_eternal_scuffle(
+    coins_per_run: int = 1, run_count: int = 1, app: Any = None, vision: Any = None,
+    state_store: Any = None, event_bus: Any = None, engine: Any = None, context: Any = None,
+    character_priority: list[int] | None = None, equipment_priority: list[int] | None = None,
+) -> dict:
+    return await runtime.initialize(
+        coins_per_run, run_count, app, vision, state_store, event_bus, engine, context,
+        character_priority=character_priority, equipment_priority=equipment_priority,
+    )
 
 
 @action_info(name="resonance_pc.eternal_scuffle_begin_round", public=True, read_only=False, description="Begin one round only after the preceding round has returned home.")
