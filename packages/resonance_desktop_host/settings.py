@@ -34,7 +34,7 @@ GAME_INTEGER_RANGES = {
 TOOL_KEYS = {
     "player_data": ("player_data/inputs_json", "player_data/inputs_schema_version"),
     "affix_refresh": ("affix_refresh/inputs_json",),
-    "eternal_scuffle": ("eternal_scuffle/coins_per_run", "eternal_scuffle/run_count"),
+    "eternal_scuffle": ("eternal_scuffle/coins_per_run", "eternal_scuffle/run_count", config.SCUFFLE_PRIORITIES_KEY),
     "calculation_recording": ("calculation_recording/target_progress",),
     "deep_dive": ("deep_dive/battle_retry_limit", "deep_dive/count_failed_runs", "deep_dive/strategy"),
 }

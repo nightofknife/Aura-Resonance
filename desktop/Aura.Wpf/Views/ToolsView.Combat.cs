@@ -122,12 +122,30 @@ public partial class ToolsView
         var content = Stack();
         var coins = new IntegerBox("每局投币数量", 1, 5, Int(Get(config, "coins_per_run")) ?? 1);
         var count = new IntegerBox("执行局数", 1, 9999, Int(Get(config, "run_count")) ?? 1);
+        var priorities = new ScufflePriorityEditor(_session.RootPath, config);
         Row(content, "每局投币数量", coins);
         Row(content, "执行局数", count);
-        JsonObject Collect() => new() { ["coins_per_run"] = coins.Value, ["run_count"] = count.Value };
-        void Changed() => QueueConfig(Scuffle, Collect);
-        coins.Changed += Changed;
-        count.Changed += Changed;
+        content.Children.Add(priorities);
+        var lastValidCoins = coins.Value;
+        var lastValidCount = count.Value;
+        JsonObject Snapshot(int coinsPerRun, int runCount) => new()
+        {
+            ["coins_per_run"] = coinsPerRun,
+            ["run_count"] = runCount,
+            ["character_priority"] = priorities.CollectCharacterPriority(),
+            ["equipment_priority"] = priorities.CollectEquipmentPriority()
+        };
+        JsonObject Collect() => Snapshot(coins.Value, count.Value);
+        void NumbersChanged() => QueueConfig(Scuffle, () =>
+        {
+            var values = (Coins: coins.Value, Count: count.Value);
+            (lastValidCoins, lastValidCount) = values;
+            return Snapshot(values.Coins, values.Count);
+        });
+        coins.Changed += NumbersChanged;
+        count.Changed += NumbersChanged;
+        priorities.Changed += () => QueueConfig(Scuffle,
+            () => Snapshot(lastValidCoins, lastValidCount), clearsInvalidDraft: false);
         return new ToolPage("无垠乱斗", Scroll(content),
             new ToolAction("开始乱斗", ScuffleRef, "run", Collect, "正在检查乱斗活动首页……"));
     }

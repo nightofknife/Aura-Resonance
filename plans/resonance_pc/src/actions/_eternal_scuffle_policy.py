@@ -64,23 +64,29 @@ def _candidate_id(candidate: Any) -> int:
     return int(candidate["id"]) if isinstance(candidate, Mapping) else int(candidate)
 
 
-def _choose(candidates: Sequence, catalog: Mapping, kind: str):
+def _choose(candidates: Sequence, catalog: Mapping, kind: str, priority: Sequence[int] | None):
     if not candidates:
         raise ValueError("No identified candidates")
     rows = _index(catalog, kind)
     for candidate in candidates:
         if _candidate_id(candidate) not in rows:
             raise ValueError(f"Unrecognized {kind} ID: {_candidate_id(candidate)}")
-    # Input order is screen order and resolves duplicate or equally ranked cards.
-    return min(candidates, key=lambda c: rows[_candidate_id(c)]["rank"])
+    preferred = {item_id: rank for rank, item_id in enumerate(dict.fromkeys(priority or ()))}
+
+    def selection_key(candidate):
+        item_id = _candidate_id(candidate)
+        return preferred.get(item_id, len(preferred)), rows[item_id]["rank"]
+
+    # Unlisted entries follow the catalog order. Screen order resolves ties.
+    return min(candidates, key=selection_key)
 
 
-def choose_character(candidates: Sequence, catalog: Mapping):
-    return _choose(candidates, catalog, "characters")
+def choose_character(candidates: Sequence, catalog: Mapping, priority: Sequence[int] | None = None):
+    return _choose(candidates, catalog, "characters", priority)
 
 
-def choose_equipment(candidates: Sequence, catalog: Mapping):
-    return _choose(candidates, catalog, "equipment")
+def choose_equipment(candidates: Sequence, catalog: Mapping, priority: Sequence[int] | None = None):
+    return _choose(candidates, catalog, "equipment", priority)
 
 
 def choose_loot(candidates: Sequence, team: Sequence[Mapping], catalog: Mapping) -> dict:

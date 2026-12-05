@@ -37,6 +37,7 @@ from packages.resonance_shared.market_proxy import (
     validate_market_refresh_interval_minutes,
     validate_market_source,
 )
+from packages.resonance_shared.scuffle_priorities import PRIORITY_LABELS, normalize_priority_ids
 
 
 ALL_PC_TRADE_CITY_IDS = [city_id for city_id, _name in PC_TRADE_CITY_OPTIONS]
@@ -58,6 +59,7 @@ TARGET_EXECUTABLE_PATH_KEY = "game/target_executable_path"
 TRADE_INPUTS_KEY = "trade/two_mode_inputs_json"
 TRADE_PREVIEW_INPUTS_KEY = "trade_preview/two_mode_inputs_json"
 MARKET_PROXY_KEY = "trade/market_proxy_json"
+SCUFFLE_PRIORITIES_KEY = "eternal_scuffle/priorities_json"
 MAX_BOOK_LIMIT_PER_STOP = 2_147_483_647
 
 
@@ -555,8 +557,23 @@ class ResonanceConfigRepository:
         self.settings.setValue("affix_refresh/inputs_json", json.dumps(normalized, ensure_ascii=False))
         self.settings.sync()
 
-    def load_eternal_scuffle_inputs(self) -> dict[str, int]:
-        values: dict[str, int] = {}
+    def _load_eternal_scuffle_priorities(self) -> dict[str, list[int]]:
+        try:
+            raw = json.loads(str(self.settings.value(SCUFFLE_PRIORITIES_KEY, "{}")))
+        except (TypeError, ValueError):
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+        priorities = {}
+        for key, label in PRIORITY_LABELS.items():
+            try:
+                priorities[key] = normalize_priority_ids(raw.get(key, []), label)
+            except ValueError:
+                priorities[key] = []
+        return priorities
+
+    def load_eternal_scuffle_inputs(self) -> dict[str, Any]:
+        values: dict[str, Any] = self._load_eternal_scuffle_priorities()
         for key, maximum in (("coins_per_run", 5), ("run_count", 9999)):
             try:
                 value = int(self.settings.value(f"eternal_scuffle/{key}", 1))
@@ -570,6 +587,15 @@ class ResonanceConfigRepository:
             value = inputs.get(key, 1)
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ValueError(f"{key} 必须是 1～{maximum} 的整数")
+
+        changes = {
+            key: normalize_priority_ids(inputs[key], label)
+            for key, label in PRIORITY_LABELS.items() if key in inputs
+        }
+        if changes:
+            priorities = self._load_eternal_scuffle_priorities()
+            priorities.update(changes)
+            self.settings.setValue(SCUFFLE_PRIORITIES_KEY, json.dumps(priorities))
         for key in ("coins_per_run", "run_count"):
             self.settings.setValue(f"eternal_scuffle/{key}", inputs.get(key, 1))
         self.settings.sync()

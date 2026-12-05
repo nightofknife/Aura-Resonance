@@ -585,14 +585,14 @@ public partial class ToolsView : UserControl
         Field(data, "message"), Field(data, "error"), Field(data, "reason"),
         Field(data["payload"], "failure_text"), Field(data["payload"], "error"));
 
-    private void QueueConfig(string key, Func<JsonObject> collect)
+    private void QueueConfig(string key, Func<JsonObject> collect, bool clearsInvalidDraft = true)
     {
         if (!_initialized)
             return;
         try
         {
             _pendingConfig[key] = collect();
-            _invalidConfigDrafts.Remove(key);
+            if (clearsInvalidDraft) _invalidConfigDrafts.Remove(key);
             _configTimer.Stop();
             _configTimer.Start();
         }

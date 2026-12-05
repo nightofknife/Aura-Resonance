@@ -18,6 +18,7 @@ from packages.aura_core.observability.events import Event
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from packages.aura_core.utils.task_errors import recognition_failure
+from packages.resonance_shared.scuffle_priorities import normalize_priority_ids
 from ....aura_base.src.actions._shared import poll_until
 from ....aura_base.src.actions.input_actions import click as aura_click
 from ....aura_base.src.actions.wait_actions import sleep as aura_sleep
@@ -550,7 +551,7 @@ class ScuffleRuntime:
             raise ScuffleError("scuffle_draft_invalid", "本局选人记录异常。")
         await self.commit("choose_role")
         candidates = await self.candidates("role_select", "role")
-        selected = choose_character(candidates, self.catalog)
+        selected = choose_character(candidates, self.catalog, self.state.get("character_priority"))
         if any(int(r["id"]) == int(selected["id"]) for r in self.round["team"]):
             raise ScuffleError("scuffle_duplicate_character", "出现本局已选角色，无法唯一分配装备。")
         await self.record("role_choice_intent", selected=selected)
@@ -563,7 +564,7 @@ class ScuffleRuntime:
     async def choose_initial_equipment(self):
         self.require_phase("draft_equipment")
         candidates = await self.candidates("initial_equipment", "equipment")
-        selected = choose_equipment(candidates, self.catalog)
+        selected = choose_equipment(candidates, self.catalog, self.state.get("equipment_priority"))
         target = "captain" if len(self.round["team"]) == 4 else "role_select"
         await self.record("initial_equipment_intent", character_id=self.round["pending_role"], selected=selected)
         await self.select_candidate("initial_equipment", "equipment", candidates, selected, target)
@@ -620,7 +621,7 @@ class ScuffleRuntime:
     async def choose_loot(self):
         self.require_phase("loot")
         candidates = await self.candidates("loot_select", "equipment")
-        selected = choose_equipment(candidates, self.catalog)
+        selected = choose_equipment(candidates, self.catalog, self.state.get("equipment_priority"))
         equipment_id = int(selected["id"])
         decision = {"equipment_id": equipment_id, "slot_type": self.equipment[equipment_id]["slot_type"]}
         await self.record("loot_choice_intent", decision=decision, candidates=candidates)
@@ -777,8 +778,13 @@ class ScuffleRuntime:
             await self.commit(error=error)
 
 
-async def initialize(coins_per_run,run_count,app,vision,state_store,event_bus=None,engine=None,context=None):
+async def initialize(
+    coins_per_run, run_count, app, vision, state_store, event_bus=None, engine=None, context=None,
+    *, character_priority=None, equipment_priority=None,
+):
     inputs=validate_inputs(coins_per_run,run_count)
+    characters = normalize_priority_ids([] if character_priority is None else character_priority, "角色优先级")
+    equipment = normalize_priority_ids([] if equipment_priority is None else equipment_priority, "装备优先级")
     check_cancelled()
     await _run_blocking(resonance_pc_require_client_resolution, app=app)
     cid=str(getattr(context,"data",{}).get("cid") or getattr(getattr(engine,"root_context",None),"data",{}).get("cid") or "")
@@ -789,6 +795,9 @@ async def initialize(coins_per_run,run_count,app,vision,state_store,event_bus=No
     state={"schema":SCHEMA,"cid":cid,**inputs,"run_index":0,"completed_runs":0,"cleared_runs":0,"abandoned_runs":0,
            "stage":"preflight","status":"running","sequence":0,"log_dir":log_dir,"log_file":log_file,"round":{"phase":"idle"}}
     runtime=await _run_blocking(ScuffleRuntime,state,state_store,app,vision,event_bus,engine)
+    inputs["character_priority"] = [item_id for item_id in characters if item_id in runtime.character_names]
+    inputs["equipment_priority"] = [item_id for item_id in equipment if item_id in runtime.equipment]
+    state.update(inputs)
     try:
         await runtime.commit("preflight")
         await runtime.record("session_started",inputs=inputs,ranking_version=runtime.catalog.get("ranking_version"))
