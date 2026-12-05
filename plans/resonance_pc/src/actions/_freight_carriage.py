@@ -9,7 +9,7 @@ from packages.resonance_shared.carriage_capacities import CARRIAGE_CAPACITIES
 from packages.resonance_shared.carriage_parameters import CARRIAGE_TYPES, normalize_carriage_pool
 
 from ._freight_action_journal import FreightJournalError
-from ._train_carriage_catalog import CARRIAGE_NAMES
+from ._train_carriage_catalog import CARRIAGE_NAMES, PROTECTED_HEAD_CARRIAGES
 
 
 COUNT_TASK = "tasks:read_train_carriage_counts_pc.yaml:read_train_carriage_counts_pc"
@@ -74,6 +74,13 @@ def validate_carriage_snapshot(result):
     _validate_mounted_counts(counts)
     if sum(counts.values()) != total:
         raise ValueError("开局盘点的车型数量与列车总节数不符")
+    if "protected_carriage_counts" in result:
+        protected = result["protected_carriage_counts"]
+        if (not isinstance(protected, Mapping) or protected.get("车长室") != 1
+                or any(name not in counts or type(count) is not int or not 0 <= count <= counts[name]
+                       for name, count in protected.items())
+                or sum(protected.values()) != min(total, len(PROTECTED_HEAD_CARRIAGES))):
+            raise ValueError("开局盘点返回的固定车厢数量无效")
     train_capacity = result.get("train_capacity")
     _validate_train_capacity(train_capacity, total)
     garage = result.get("garage_counts")
@@ -204,6 +211,7 @@ class CarriageStock:
     def __init__(self, snapshot, carriage_pool, *, cargo_capacity, seat_capacity=None):
         pool = normalize_carriage_pool(carriage_pool)
         counts, garage, train_capacity, garage_free = validate_carriage_snapshot(snapshot)
+        protected = snapshot.get("protected_carriage_counts", dict.fromkeys(PROTECTED_HEAD_CARRIAGES, 1))
         self.mounted = tuple(counts[name] for name in CARRIAGE_NAMES)
         self.fixed = []
         self.stock = []
@@ -215,7 +223,7 @@ class CarriageStock:
                 unload_limit, install_limit = have, garage[name]
             else:
                 unload_limit = install_limit = entry or 0
-            removable = min(have, unload_limit)
+            removable = min(max(0, have - protected.get(name, 0)), unload_limit)
             self.fixed.append(have - removable)
             self.stock.append(removable + min(garage[name], install_limit))
         self.minimum = max(sum(self.fixed), sum(self.mounted) - garage_free)
@@ -331,6 +339,8 @@ class CarriageStock:
         target = self._formations[formation_id]
         if any(target[index] != count for index, count in self._protected_counts.items()):
             raise CarriageUnavailable("目标编组会改动受保护的车厢")
+        if any(want < fixed for want, fixed in zip(target, self.fixed)):
+            raise CarriageUnavailable("目标编组会卸下固定车厢或超出可卸数量")
         if any(want > fixed + movable for want, fixed, movable in zip(target, self.fixed, self.stock)):
             raise CarriageUnavailable("目标编组超过已确认的可用车厢库存")
         receipts = []

@@ -12,7 +12,7 @@ from packages.aura_core.scheduler.operation_scope import OperationScope, current
 from packages.aura_core.utils.exceptions import StopTaskException
 
 from . import city_trade_flow_pc_actions
-from ._train_carriage_catalog import CARRIAGE_NAMES
+from ._train_carriage_catalog import CARRIAGE_NAMES, PROTECTED_HEAD_CARRIAGES
 from ._train_formation_vision import GARAGE_CARD_X_RANGE, TrainFormationVision
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 
@@ -106,15 +106,19 @@ class TrainFormationBrowser:
         self.scope.checkpoint()
         self.app.click(x=point[0], y=point[1])
 
-    def click_button(self, page, button):
+    def _wait_for_button(self, page, button):
         self.wait(f"未确认编组控件 {button}。", lambda f: f["buttons"].get(button) if f["page"] == page else None,
                   contents=button == "garage_all")
+
+    def click_button(self, page, button):
+        self._wait_for_button(page, button)
         self.click(self.frame["buttons"][button])
 
-    def _open_page(self, source, button, dest, ready, *, contents=False):
+    def _open_page(self, source, button, dest, ready, *, contents=False, retries=2, failure_message=None):
         """A visible button can still ignore input during its entrance animation."""
+        message = failure_message or f"未能确认从 {source} 打开 {dest}。"
         left_source = False
-        for attempt in range(3):
+        for attempt in range(retries + 1):
             self.click(self.frame["buttons"][button])
             retry_after = business_monotonic(time.monotonic) + .65
 
@@ -126,12 +130,13 @@ class TrainFormationBrowser:
                 if page == dest:
                     value = ready(f)
                     return (dest, value) if value is not None else None
-                if page == source and not left_source and attempt < 2 and business_monotonic(time.monotonic) >= retry_after:
+                if (page == source and not left_source and attempt < retries
+                        and business_monotonic(time.monotonic) >= retry_after):
                     point = f["buttons"].get(button)
                     return (source, point) if point else None
                 return None
 
-            self.wait(f"未能确认从 {source} 打开 {dest}。", outcome, contents=contents)
+            self.wait(message, outcome, contents=contents)
             if self.frame["page"] == dest:
                 return
 
@@ -316,11 +321,14 @@ class _CarriageChange(TrainFormationBrowser):
 
     def navigate(self):
         self.wait("无法确认编组任务的起始页面。", lambda f: f["page"] if f["page"] != "unknown" else None)
-        for source, button, dest in (("station", "maintenance", "maintenance"),
-                                     ("maintenance", "formation", VIEW)):
-            if self.frame["page"] == source:
-                self.click_button(source, button)
-                self.wait("打开列车整备或编组页面失败。", lambda f: dest if f["page"] == dest else None)
+        failure_message = "打开列车整备或编组页面失败。"
+        if self.frame["page"] == "station":
+            self._wait_for_button("station", "maintenance")
+            self._open_page("station", "maintenance", "maintenance", lambda _: True,
+                            retries=1, failure_message=failure_message)
+        if self.frame["page"] == "maintenance":
+            self.click_button("maintenance", "formation")
+            self.wait(failure_message, lambda f: VIEW if f["page"] == VIEW else None)
         if self.frame["page"] != VIEW:
             self.fail("请先完成或取消当前编组编辑，再读取编组。")
 
@@ -346,7 +354,7 @@ class _CarriageChange(TrainFormationBrowser):
 
     def find_unload(self):
         self.read_cars(EDIT)
-        for number in range(self.length, 1, -1):
+        for number in range(self.length, len(PROTECTED_HEAD_CARRIAGES), -1):
             car = self.find_car(EDIT, number)
             if car["name"] == self.unload_type and car["unload"] is not None:
                 return car
@@ -451,10 +459,11 @@ class _CarriageChange(TrainFormationBrowser):
                         "卸下" if unloading else "装上", kind, attempt + 1, _CARRIAGE_EDIT_RETRIES, point)
 
     def plan_edits(self, original, train_capacity, garage_used, garage_capacity, garage_cards):
-        available = original[1:].count(self.unload_type)  # The first carriage is the locomotive.
-        if self.unload_count > available:
-            self.fail(f"列车上有 {available} 节「{self.unload_type}」，需要卸下 {self.unload_count} 节。",
-                      code="formation_preflight_mounted")
+        if self.unload_count:
+            available = original[len(PROTECTED_HEAD_CARRIAGES):].count(self.unload_type)
+            if self.unload_count > available:
+                self.fail(f"列车上只有 {available} 节「{self.unload_type}」可卸下，请求卸下 {self.unload_count} 节。",
+                          code="formation_preflight_mounted")
         final_length = self.length - self.unload_count + self.install_count
         final_used = garage_used + self.unload_count - self.install_count
         if final_length > train_capacity:
@@ -521,7 +530,10 @@ class _CarriageChange(TrainFormationBrowser):
         expected[self.unload_type] -= self.unload_count
         expected[self.install_type] += self.install_count
         draft = self.read_formation(EDIT)
-        if Counter(draft) != +expected or draft[0] != original[0]:
+        head_size = len(PROTECTED_HEAD_CARRIAGES)
+        if draft[:head_size] != original[:head_size]:
+            self.fail("草稿中的前三节固定车厢发生变化，已停在编辑页。")
+        if Counter(draft) != +expected:
             self.fail("草稿中的车型或数量与请求不符，已停在编辑页。")
         self.wait("未确认应用按钮。", lambda f: f["buttons"].get("apply") if f["page"] == EDIT else None)
         # Once submitted, observe the result without sending another apply.

@@ -7,7 +7,7 @@ from packages.aura_core.scheduler.operation_scope import OperationScope, current
 from packages.aura_core.utils.exceptions import StopTaskException
 
 from . import city_trade_flow_pc_actions
-from ._train_carriage_catalog import CARRIAGE_NAMES
+from ._train_carriage_catalog import CARRIAGE_NAMES, PROTECTED_HEAD_CARRIAGES
 from ._train_formation_vision import TrainFormationVision
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 from .train_formation_pc_actions import VIEW, TrainFormationBrowser
@@ -40,6 +40,8 @@ def read_train_carriage_counts(app=None, vision=None, ocr=None) -> dict:
             counts = _count_carriages(names, browser.length)
             if browser.capacity is None or counts["车长室"] != 1:
                 browser.fail("未确认车长室和列车节数上限。")
+            head = names[:len(PROTECTED_HEAD_CARRIAGES)]
+            protected_counts = _count_carriages(head, len(head))
             garage_names, garage_used, garage_capacity = browser.read_garage()
             garage_counts = _count_carriages(garage_names, garage_used)
         except Exception as exc:
@@ -70,5 +72,6 @@ def read_train_carriage_counts(app=None, vision=None, ocr=None) -> dict:
                                     details={"code": "formation_read_incomplete", "page_state": "city_main"},
                                     cause=read_error) from read_error
         return {"success": True, "total_carriages": browser.length, "train_capacity": browser.capacity,
-                "carriage_counts": counts, "garage_counts": garage_counts, "garage_used": garage_used,
+                "carriage_counts": counts, "protected_carriage_counts": protected_counts,
+                "garage_counts": garage_counts, "garage_used": garage_used,
                 "garage_capacity": garage_capacity, "page_state": "city_main"}
