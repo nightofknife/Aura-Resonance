@@ -5,7 +5,7 @@
 namespace bridge {
 
 inline constexpr auto deep_dive_choice_prelude = R"lua(
-local tracking, command, revision, kind, subject, index, id, fill_flag, fixed_ids, include_screen, recovery_map_id = ...
+local tracking, command, revision, kind, subject, index, id, fill_flag, fixed_ids, include_screen, recovery_map_id, revive_ids = ...
 local allow_formation_fill = fill_flag ~= 0
 local fixed_party = {}
 for member in string.gmatch(fixed_ids or '', '%d+') do fixed_party[tonumber(member)] = true end
@@ -326,6 +326,12 @@ if kind == 'cards' and command == 'confirm' then
 end
 local row = panel.rows[index]
 if not row or row.index ~= index or row.id ~= id or row.disabled then return {status='changed'} end
+if command == 'confirm_revive' then
+    if row.action ~= 'buy' or type(panel.confirm_revive) ~= 'function' then return {status='changed'} end
+    local status = panel.confirm_revive(revive_ids)
+    if status == 'submitted' then tracking.submitted = true end
+    return {status=status}
+end
 if command == 'retry_continue' then
     if kind ~= 'rest_main' or row.action ~= 'continue' or tracking.continue_retry_index ~= index
         or tracking.continue_retried then

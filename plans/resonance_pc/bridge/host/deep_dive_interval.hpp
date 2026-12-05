@@ -129,6 +129,72 @@ local function interval_main(panel, rest, view, run, available, model)
     end)
     panel.identity, panel.ready = rest.self, true
 end
+)lua";
+
+inline constexpr auto deep_dive_interval_subpage_script = R"lua(
+local function interval_revive_selection(model, requested)
+    if type(model.selectedIndex) ~= 'table' or type(model.roleList) ~= 'table' then return nil end
+    local selected_alive = {}
+    for key, selected in pairs(model.selectedIndex) do
+        local position = reward_choice_id(key)
+        local role = position and model.roleList[position]
+        if type(key) ~= 'string' or not position or tostring(position) ~= key or type(selected) ~= 'boolean'
+            or type(role) ~= 'table' or type(role.hp) ~= 'number' then return nil end
+        if role.hp <= 0 then
+            -- The game submits every dead role indexed by the table, even if its value is false.
+            if not requested[position] or requested[position] ~= reward_choice_id(role.id) then return nil end
+        elseif selected then
+            selected_alive[#selected_alive + 1] = position
+        end
+    end
+    return selected_alive
+end
+
+local function interval_confirm_revive(panel, model, controller, ids)
+    if type(controller.OnClickRoleBtn) ~= 'function' or type(controller.OnBtnRevive) ~= 'function'
+        or type(model.selectedIndex) ~= 'table' or reward_choice_id(model.costId) ~= interval_coin then
+        return 'waiting'
+    end
+    local buy_rows = {}
+    for _, row in ipairs(panel.rows) do
+        if row.action == 'buy' and not row.disabled then
+            if buy_rows[row.id] then return 'changed' end
+            buy_rows[row.id] = row
+        end
+    end
+    local requested, positions, total = {}, {}, 0
+    for _, id in ipairs(ids) do
+        local row = buy_rows[id]
+        if not row or not row.native_position then return 'changed' end
+        local position = row.native_position
+        requested[position] = id
+        positions[#positions + 1] = position
+        total = total + row.price
+    end
+    if total > panel.balance then return 'changed' end
+    local selected_alive = interval_revive_selection(model, requested)
+    if not selected_alive then return 'changed' end
+
+    -- Healed selections do not enter the request, but they still count toward the displayed cost.
+    table.sort(selected_alive)
+    for _, position in ipairs(selected_alive) do
+        controller:OnClickRoleBtn(tostring(position))
+    end
+    for _, position in ipairs(positions) do
+        local key = tostring(position)
+        if model.selectedIndex[key] ~= true then controller:OnClickRoleBtn(key) end
+    end
+
+    selected_alive = interval_revive_selection(model, requested)
+    if not selected_alive or #selected_alive > 0 or model.costNum ~= total then return 'waiting' end
+    for _, position in ipairs(positions) do
+        if model.selectedIndex[tostring(position)] ~= true then return 'waiting' end
+    end
+    local money = PlayerData:GetGoodsById(model.costId)
+    if not money or type(money.num) ~= 'number' or money.num < total or network_busy() then return 'waiting' end
+    controller:OnBtnRevive()
+    return 'submitted'
+end
 
 local function interval_subpage(panel, entry_id, entry, view, model, controller, buttons, run, available)
     local operation, button_prefix = entry[1], entry[4]
@@ -171,6 +237,7 @@ local function interval_subpage(panel, entry_id, entry, view, model, controller,
             end
         elseif operation == 'revive' and available[id] == false and value.hp <= 0 then
             fields.price = interval_price(config, 'resurgencePrice', quality)
+            fields.native_position = position
             buy = function()
                 local selected = model.selectedIndex
                 if type(selected) ~= 'table' then return 'waiting' end
@@ -214,6 +281,9 @@ local function interval_subpage(panel, entry_id, entry, view, model, controller,
                 return buy()
             end, fields)
         end
+    end
+    if operation == 'revive' then
+        panel.confirm_revive = function(ids) return interval_confirm_revive(panel, model, controller, ids) end
     end
     panel.identity, panel.ready = view.self, true
 end
