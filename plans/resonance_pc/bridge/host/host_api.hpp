@@ -4,7 +4,7 @@
 
 namespace bridge {
 inline constexpr uint32_t host_abi = 1;
-inline constexpr uint32_t bootstrap_abi = 1;
+inline constexpr uint32_t bootstrap_abi = 2;
 using EventUpdateFn = void (*)(void *, const void *);
 using WriteResponse = void (*)(void *, const char *, uint32_t) noexcept;
 

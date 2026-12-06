@@ -9,6 +9,7 @@ import os
 import subprocess
 import threading
 import time
+from uuid import uuid4
 
 import psutil
 import win32gui
@@ -33,6 +34,10 @@ from ..bridge.native_bundle import ASSETS, bundled_host_hash, stage_bootstrap, s
 from ..bridge.native_bundle import HOST_DLL as HOST_DLL
 
 _CANCEL_TOKEN = contextvars.ContextVar("resonance_bridge_cancel_token", default=None)
+_PINNED_BOOTSTRAP_ABI = 1
+_RELOADABLE_BOOTSTRAP_ABI = 2
+_BOOTSTRAP_ABIS = (_PINNED_BOOTSTRAP_ABI, _RELOADABLE_BOOTSTRAP_ABI)
+_HOST_ABI = 1
 
 
 def finite(value):
@@ -237,12 +242,12 @@ class ResonancePcInputBridgeService:
             return {**version, "state": "unknown"}
         host_state = status.get("host_state")
         bootstrap_abi = status.get("bootstrap_abi")
-        if bootstrap_abi is not None and bootstrap_abi != 1:
+        if bootstrap_abi is not None and bootstrap_abi not in _BOOTSTRAP_ABIS:
             return {**version, "state": "legacy"}
         if host_state == "unloaded":
             if status.get("state") == "failed":
                 return {**version, "state": "failed", "error": status.get("error")}
-            state = "bootstrap_only" if bootstrap_abi == 1 else "unloaded"
+            state = "bootstrap_only" if bootstrap_abi in _BOOTSTRAP_ABIS else "unloaded"
             return {**version, "state": state}
         if host_state in {"loading", "draining", "unloading"}:
             return {**version, "state": "transition"}
@@ -287,15 +292,20 @@ class ResonancePcInputBridgeService:
             return {**result, "state": "unreachable", "error": "桥接器返回了无效的状态。"}
 
         result["host_hash"] = str(status.get("host_hash") or "").upper()
-        if (status.get("bootstrap_abi") != 1 or not result["bundled_hash"]
-                or status.get("trusted_host_hash") != result["bundled_hash"]):
+        abi = status.get("bootstrap_abi")
+        if (abi not in _BOOTSTRAP_ABIS
+                or (abi == _PINNED_BOOTSTRAP_ABI and status.get("trusted_host_hash") != result["bundled_hash"])
+                or (abi == _RELOADABLE_BOOTSTRAP_ABI and status.get("host_abi") != _HOST_ABI)):
             return {**result, "state": "restart_required"}
+        if not result["bundled_hash"]:
+            return {**result, "state": "unreachable", "error": "无法读取随包桥接宿主。"}
         if status.get("state") == "failed" or status.get("host_state") == "unload_failed":
             error = status.get("error") or status.get("lifecycle_error")
             return {**result, "state": "failed", "error": str(error or "")}
         if status.get("host_state") == "loaded":
             if result["host_hash"] != result["bundled_hash"]:
-                return {**result, "state": "restart_required"}
+                state = "update_available" if abi == _RELOADABLE_BOOTSTRAP_ABI else "restart_required"
+                return {**result, "state": state}
             if status.get("state") != "ready":
                 state = "starting"
             else:
@@ -342,27 +352,32 @@ class ResonancePcInputBridgeService:
             timeout = min(2.0, remaining)
             try:
                 status = client.request("status", timeout=timeout)["result"]
-                approved = status.get("trusted_host_hash")
-                if status.get("bootstrap_abi") != 1 or not isinstance(approved, str) or len(approved) != 64:
-                    raise TargetRuntimeError("bridge_restart_required", "请重启雷索纳斯以载入校验随包 DLL 的桥接器。")
+                abi = status.get("bootstrap_abi")
+                approved = status.get("trusted_host_hash") if abi == _PINNED_BOOTSTRAP_ABI else None
+                if (abi not in _BOOTSTRAP_ABIS
+                        or (abi == _PINNED_BOOTSTRAP_ABI and (not isinstance(approved, str) or len(approved) != 64))
+                        or (abi == _RELOADABLE_BOOTSTRAP_ABI and status.get("host_abi") != _HOST_ABI)):
+                    raise TargetRuntimeError("bridge_restart_required", "请重启雷索纳斯以载入兼容的桥接引导器。")
                 host_state = status.get("host_state")
-                if host_state == "loaded" and status.get("host_hash") != approved:
+                loaded_hash = status.get("host_hash")
+                if approved is not None and host_state == "loaded" and loaded_hash != approved:
                     raise TargetRuntimeError("bridge_restart_required", "已载入的宿主不匹配，请重启雷索纳斯以使用随包桥接器。")
                 if status["state"] == "failed" and host_state == "unloaded":
                     raise TargetRuntimeError("bridge_failed", status["error"])
                 if host_hash is None:
                     host_hash = stage_host(self._assets, status["cache_root"], approved_hash=approved)
-                if approved != host_hash:
+                if approved is not None and approved != host_hash:
                     raise TargetRuntimeError("bridge_restart_required", "当前游戏使用的桥接器与安装包版本不同，请重启雷索纳斯。")
                 if unload_pending:
-                    if host_state == "loaded":
+                    if host_state == "loaded" and loaded_hash == host_hash:
                         client.request("unload_host", {"host_instance": status["host_instance"]}, timeout=timeout)
                         unload_pending = False
                         continue
                     if host_state in {"loading", "draining", "unloading"}:
                         raise TargetRuntimeError("bridge_transition", "The bridge is loading or unloading")
                     unload_pending = False
-                if not prepared or status.get("host_instance") != client.host_instance or host_state != "loaded":
+                if (not prepared or status.get("host_instance") != client.host_instance
+                        or host_state != "loaded" or loaded_hash != host_hash):
                     prepared_host = client.request("prepare_host", {"host_hash": host_hash}, timeout=timeout)["result"]
                     client.host_instance = prepared_host["host_instance"]
                     if not reinstall:
@@ -569,6 +584,159 @@ class ResonancePcInputBridgeService:
 
     def read_deep_dive_controls(self) -> dict:
         return self._read_deep_dive("controls")
+
+    def read_island_inventory(self) -> dict:
+        return self._read_island_layout("island_inventory", {})
+
+    def read_island_inventory_summary(self) -> dict:
+        return self._read_island_layout("island_inventory", {"summary_only": True})
+
+    def place_island_furniture(self, *, room_id: str, revision: int, furniture_id: int, x: int, y: int) -> dict:
+        return self._change_island_layout({"command": "place", "room_id": room_id, "revision": revision,
+                                           "furniture_id": furniture_id, "x": x, "y": y})
+
+    def store_island_furniture(self, *, room_id: str, revision: int, instance_id: str) -> dict:
+        return self._change_island_layout({"command": "store", "room_id": room_id, "revision": revision,
+                                           "instance_id": instance_id})
+
+    def read_island_placement_status(self, operation_id: int) -> dict:
+        return self._read_island_layout("island_placement", {"command": "status", "operation_id": operation_id})
+
+    def open_island_editor(self, room_id: str) -> dict:
+        return self._change_island_layout({"command": "open_editor", "room_id": room_id})
+
+    def close_island_editor(self, *, room_id: str, revision: int) -> dict:
+        return self._change_island_layout({"command": "close_editor", "room_id": room_id, "revision": revision})
+
+    def arrange_island(self, *, room_id: str, revision: int, placements: list[dict]) -> dict:
+        return self._change_island_layout({"command": "arrange", "room_id": room_id, "revision": revision,
+                                           "placements": placements})
+
+    def _read_island_layout(self, operation, args):
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", "海岛装修需要桥接输入器。")
+        with self._business_read(), target_operation_guard(self.target_runtime), activity(
+                "data", f"bridge.{operation}", log_lifecycle=False), self._lock:
+            self._ready()
+            if not self._capabilities.get("island_layout"):
+                raise TargetRuntimeError("island_layout_unsupported", "当前桥接宿主未提供海岛装修接口。")
+            reply = self._client.request(operation, args, viewport=self._viewport, timeout=5.0)
+        return self._island_layout_result(reply, {"ready", "blocked", "pending", "applied"})
+
+    def _change_island_layout(self, args):
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", "海岛装修需要桥接输入器。")
+        reply = self._execute("island_placement", args, capability="island_layout", timeout=5.0, complete=True)
+        return self._island_layout_result(reply, {"submitted", "blocked", "unknown", "unchanged", "opening", "closed"})
+
+    @staticmethod
+    def _island_layout_result(reply, statuses):
+        result = reply.get("result", {}).get("island")
+        if (not isinstance(result, dict) or result.get("schema") != "resonance_pc.island_layout.v1"
+                or result.get("status") not in statuses):
+            raise TargetRuntimeError("island_layout_invalid", "桥接器返回了无效的海岛装修结果。")
+        return result
+
+    def buy_island_commodity(self, *, commodity_id: int, quantity: int, request_id: str | None = None,
+                             expected_furniture_id: int | None = None) -> dict:
+        """Buy exactly `quantity` units of a decoration shop commodity."""
+        args = {"command": "buy", "commodity_id": commodity_id, "quantity": quantity}
+        if expected_furniture_id is not None:
+            args["expected_furniture_id"] = expected_furniture_id
+        return self._trade_island_shop(args, request_id)
+
+    def sell_island_instance(self, *, instance_id: str, request_id: str | None = None) -> dict:
+        """Recycle one stored decoration shop instance by its full string ID."""
+        return self._trade_island_shop({"command": "sell", "instance_id": instance_id}, request_id)
+
+    def read_island_shop_trade(self, request_id: str) -> dict:
+        return self._read_island_shop({"command": "status", "request_id": request_id},
+                                      {"pending", "confirmed", "blocked"})
+
+    def read_island_stored_instances(self, furniture_id: int) -> dict:
+        return self._read_island_shop({"command": "instances", "furniture_id": furniture_id}, {"ready", "blocked"})
+
+    def read_island_shop_page(self) -> dict:
+        return self._read_island_shop({"command": "page"}, {"ready", "blocked"})
+
+    def open_island_decoration_shop(self) -> dict:
+        self._require_island_shop_bridge()
+        args = {"command": "open"}
+        reply = self._execute("island_shop", args, capability="island_shop", timeout=3.0, complete=True)
+        return self._island_shop_result(reply, args, {"ready", "opening", "blocked"})
+
+    def close_island_decoration_shop(self) -> dict:
+        self._require_island_shop_bridge()
+        args = {"command": "close"}
+        reply = self._execute("island_shop", args, capability="island_shop", timeout=3.0, complete=True)
+        return self._island_shop_result(reply, args, {"ready", "opening", "blocked"})
+
+    def _read_island_shop(self, args, statuses):
+        self._require_island_shop_bridge()
+        with self._business_read(), target_operation_guard(self.target_runtime), activity(
+                "data", "bridge.island_shop", log_lifecycle=False), self._lock:
+            self._ready()
+            if not self._capabilities.get("island_shop"):
+                raise TargetRuntimeError("island_shop_unsupported", "当前桥接宿主未提供海岛商店接口。")
+            reply = self._client.request("island_shop", args, viewport=self._viewport, timeout=3.0)
+        return self._island_shop_result(reply, args, statuses)
+
+    def _trade_island_shop(self, args, request_id):
+        self._require_island_shop_bridge()
+        request_id = uuid4().hex if request_id is None else request_id
+        args = dict(args, request_id=request_id)
+        receipt = self._change_island_shop(dict(args, phase="prepare"))
+        if receipt["status"] == "prepared":
+            deadline = time.monotonic() + 2.0
+            while receipt["status"] == "prepared":
+                try:
+                    receipt = self._change_island_shop(dict(args, phase="commit"))
+                except TargetRuntimeError as exc:
+                    if exc.code not in {"input_result_unknown", "input_cancelled", "island_shop_failed",
+                                        "island_shop_invalid_reply"}:
+                        raise
+                    receipt = {"schema": "resonance_pc.island_shop.v1", "status": "unknown",
+                               "request_id": request_id, "reason": exc.code}
+                    if exc.code == "input_cancelled":
+                        return receipt
+                    break
+                if receipt["status"] == "prepared":
+                    if time.monotonic() >= deadline:
+                        return dict(receipt, status="blocked", reason="popup_not_ready")
+                    time.sleep(0.05)
+        return self._verify_island_shop_trade(receipt)
+
+    def _change_island_shop(self, args):
+        reply = self._execute("island_shop", args, capability="island_shop", timeout=3.0, complete=True)
+        return self._island_shop_result(reply, args, {"prepared", "pending", "confirmed", "blocked"})
+
+    def _verify_island_shop_trade(self, receipt):
+        if receipt["status"] not in {"pending", "unknown"}:
+            return receipt
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            try:
+                observed = self.read_island_shop_trade(receipt["request_id"])
+            except TargetRuntimeError as exc:
+                return dict(receipt, reason="trade_readback_interrupted", readback_error=exc.code)
+            if observed["status"] == "confirmed":
+                return observed
+            if observed["status"] == "pending":
+                receipt = observed
+            time.sleep(0.15)
+        return dict(receipt, reason="trade_readback_timeout")
+
+    def _require_island_shop_bridge(self):
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", "海岛商店需要桥接输入器。")
+
+    @staticmethod
+    def _island_shop_result(reply, args, statuses):
+        result = reply.get("result", {}).get("island_shop")
+        if (not isinstance(result, dict) or result.get("schema") != "resonance_pc.island_shop.v1"
+                or result.get("status") not in statuses or result.get("request_id") != args.get("request_id")):
+            raise TargetRuntimeError("island_shop_invalid_reply", "桥接器返回了无效的海岛商店结果。")
+        return result
 
     def read_deep_dive_choice(self, formation_policy: dict | None = None) -> dict:
         return self._read_deep_dive_choice(formation_policy, include_screen=False)

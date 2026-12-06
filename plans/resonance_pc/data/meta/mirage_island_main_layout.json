@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "蜃息岛主岛通用布局",
+  "room_config_id": 81200015,
+  "presets": ["garbage", "non_garbage"],
+  "source": {
+    "author": "茶言子虎视眈眈",
+    "guide_post": "https://www.bilibili.com/opus/1168186054615760905",
+    "guide_video": "https://www.bilibili.com/video/BV1EbctzcEei/",
+    "diagram": "动态第 1 张图，主岛【通用】"
+  },
+  "grid": {
+    "width": 30,
+    "depth": 15,
+    "position_format": ["x", "y"],
+    "origin": "原图左上角，x 向右，y 向下，从 0 起算；坐标为占地左上角",
+    "world_units_per_cell": [2, 2]
+  },
+  "furniture": [
+    {"furniture_id": 81300428, "name": "冰淇淋摊", "footprint": [6, 4], "positions": [[0, 0]]},
+    {"furniture_id": 81300432, "name": "游泳用品店", "footprint": [6, 4], "positions": [[6, 0]]},
+    {"furniture_id": 81300435, "name": "船只租赁处", "footprint": [9, 9], "positions": [[12, 0]]},
+    {"furniture_id": 81300426, "name": "西瓜摊", "footprint": [6, 4], "positions": [[0, 4]]},
+    {"furniture_id": 81300429, "name": "炒面摊", "footprint": [6, 5], "positions": [[6, 4]]},
+    {"furniture_id": 81300427, "name": "饮料摊", "footprint": [7, 4], "positions": [[6, 9]]},
+    {"furniture_id": 81300433, "name": "露天影院", "footprint": [4, 5], "positions": [[13, 9]]},
+    {"furniture_id": 81300434, "name": "渔具店", "footprint": [6, 6], "positions": [[17, 9]]},
+    {"furniture_id": 81300430, "name": "纪念品摊", "footprint": [7, 6], "positions": [[23, 9]]},
+    {"furniture_id": 81300431, "name": "冲浪设施摊", "footprint": [4, 1], "positions": [[13, 14]]},
+    {"furniture_id": 81300437, "name": "沙滩排球场", "footprint": [4, 3], "positions": [[2, 12]]},
+    {"furniture_id": 81300399, "name": "条纹躺椅·豪华", "footprint": [2, 2], "positions": [[0, 13]]},
+    {"furniture_id": 81300439, "name": "橘色救生椅", "footprint": [1, 1], "positions": [[0, 12]]},
+    {"furniture_id": 81300537, "name": "木色救生椅", "footprint": [1, 1], "positions": [[1, 12]]},
+    {
+      "furniture_id": 81300560,
+      "name": "海岛堆叠式水族箱",
+      "footprint": [2, 2],
+      "positions": [[0, 8], [2, 8], [4, 8], [0, 10], [2, 10], [4, 10], [6, 13], [8, 13]],
+      "stack_height": 3
+    }
+  ],
+  "built_in": [
+    {"furniture_id": 81300441, "name": "海岛管理处", "footprint": [9, 9], "position": [21, 0], "mode": "fixed"},
+    {"furniture_id": 81300505, "name": "海岛垃圾站", "footprint": [3, 2], "position": [10, 13], "mode": "move"},
+    {"furniture_id": 81300454, "name": "蜃息岛沙盘", "footprint": [4, 4], "position": [36, 0], "mode": "outside_design_area"}
+  ]
+}

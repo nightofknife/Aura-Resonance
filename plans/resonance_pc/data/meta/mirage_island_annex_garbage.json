@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "name": "蜃息岛垃圾流辅岛布局",
+  "room_config_ids": [
+    81200014,
+    81200016,
+    81200017,
+    81200018,
+    81200019
+  ],
+  "presets": [
+    "garbage"
+  ],
+  "source": {
+    "guide_post": "https://www.bilibili.com/opus/1168186054615760905",
+    "diagram": "动态第 2 张图，垃圾流副岛，共 5 个"
+  },
+  "grid": {
+    "width": 30,
+    "depth": 15,
+    "position_format": [
+      "x",
+      "y"
+    ],
+    "world_units_per_cell": [
+      2,
+      2
+    ]
+  },
+  "furniture": [
+    {"furniture_id":81300560,"name":"海岛堆叠式水族箱","footprint":[2,2],"positions":[[0,0],[2,0],[4,0],[6,0],[8,0],[10,0],[12,0],[14,0],[16,0],[18,0],[20,0],[22,0],[24,0],[26,0],[28,0],[0,2],[2,2],[4,2],[6,2],[8,2],[10,2],[12,2],[14,2],[16,2],[18,2],[20,2],[22,2],[24,2],[26,2],[28,2]],"stack_height":3},
+    {"furniture_id":81300434,"name":"渔具店","footprint":[6,6],"positions":[[0,4]]},
+    {"furniture_id":81300430,"name":"纪念品摊","footprint":[7,6],"positions":[[6,4]]},
+    {"furniture_id":81300426,"name":"西瓜摊","footprint":[6,4],"positions":[[13,4]]},
+    {"furniture_id":81300428,"name":"冰淇淋摊","footprint":[6,4],"positions":[[19,4]]},
+    {"furniture_id":81300541,"name":"椰子树套组3","footprint":[5,4],"positions":[[25,4]]},
+    {"furniture_id":81300429,"name":"炒面摊","footprint":[6,5],"positions":[[0,10]]},
+    {"furniture_id":81300433,"name":"露天影院","footprint":[4,5],"positions":[[6,10]]},
+    {"furniture_id":81300402,"name":"海滨欢聚桌椅套组","footprint":[3,3],"positions":[[10,10]]},
+    {"furniture_id":81300427,"name":"饮料摊","footprint":[7,4],"positions":[[13,8]]},
+    {"furniture_id":81300432,"name":"游泳用品店","footprint":[6,4],"positions":[[20,8]]},
+    {"furniture_id":81300539,"name":"椰子树套组1","footprint":[4,4],"positions":[[26,8]]},
+    {"furniture_id":81300431,"name":"冲浪设施摊","footprint":[4,1],"positions":[[13,12]]},
+    {"furniture_id":81300397,"name":"吉他","footprint":[1,1],"positions":[[17,12]]},
+    {"furniture_id":81300401,"name":"海滨休闲桌椅套组","footprint":[3,2],"positions":[[10,13],[13,13]]},
+    {"furniture_id":81300407,"name":"大黄鸭游泳圈","footprint":[2,2],"positions":[[16,13]]},
+    {"furniture_id":81300460,"name":"挺拔椰子树","footprint":[3,3],"positions":[[18,12],[21,12],[24,12],[27,12]]}
+  ],
+  "built_in": []
+}

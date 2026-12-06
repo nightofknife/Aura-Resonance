@@ -757,6 +757,7 @@ public partial class SettingsView : UserControl
             "bootstrap_only" => ("引导器已加载，运行模块待加载", "CaptionBrush"),
             "starting" => ("运行模块正在初始化", "CaptionBrush"),
             "ready" => ("桥接器已加载，可用", "SuccessBrush"),
+            "update_available" => ("宿主可热更新，重装桥接器或下次运行任务时生效", "CaptionBrush"),
             "capture_unsupported" => ("已加载，当前配置不支持桥接截图", "WarningBrush"),
             "transition" => ("桥接器正在加载或卸载", "CaptionBrush"),
             "failed" => ("桥接器初始化失败", "ErrorBrush"),

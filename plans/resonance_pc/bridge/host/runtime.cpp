@@ -1,6 +1,8 @@
 #include "runtime.hpp"
 #include "combat_action.hpp"
 #include "combat_snapshot.hpp"
+#include "island_layout.hpp"
+#include "island_shop.hpp"
 #include "deep_dive_board.hpp"
 #include <algorithm>
 #include <cmath>
@@ -129,6 +131,8 @@ void Runtime::observe() {
       it.value() = qualified.value(it.key(), false);
     capabilities_["frame_stream"] = capture_loop_installed_ && qualified.value("frame_stream", false);
     capabilities_["deep_dive_board"] = deep_dive_board_available();
+    capabilities_["island_layout"] = capabilities_["deep_dive_board"];
+    capabilities_["island_shop"] = capabilities_["deep_dive_board"];
     capabilities_["combat_snapshot"] = capabilities_["deep_dive_board"];
     capabilities_["combat_strategy"] = capabilities_["combat_snapshot"];
     capabilities_["combat_actions"] = true;
@@ -451,6 +455,44 @@ void Runtime::begin(const std::shared_ptr<Command> &c) {
   }
   if (!owned_)
     throw Error("session_invalid", "Input ownership not acquired");
+  if (op_ == "island_shop") {
+    bool committing = false;
+    try {
+      if (!capabilities_.value("island_shop", false))
+        throw Error("island_shop_unsupported", "The client lacks the island shop bridge");
+      const auto command = a.at("command").get<std::string>();
+      if (command == "buy" || command == "sell" || command == "open") {
+        verify_viewport(c->request.value("viewport", Json::object()));
+        committing = a.value("phase", "") == "commit";
+      }
+      finish("completed", "", "", execute_island_shop(a));
+    } catch (const Error &e) {
+      finish(committing && e.code == "island_shop_failed" ? "unknown" : "rejected", e.code, e.what());
+    } catch (const std::exception &e) {
+      finish("rejected", "island_shop_invalid", e.what());
+    }
+    return;
+  }
+  if (op_ == "island_inventory" || op_ == "island_placement") {
+    const auto command = op_ == "island_inventory" ? (a.value("summary_only", false) ? "summary" : "inventory")
+                                                    : a.value("command", "");
+    const bool read = command == "inventory" || command == "summary" || command == "status";
+    try {
+      if (!capabilities_.value("island_layout", false))
+        throw Error("island_layout_unsupported", "The client lacks the island layout bridge");
+      if (op_ == "island_placement" && (command == "inventory" || command == "summary"))
+        throw Error("island_layout_invalid", "Inventory requires the inventory operation");
+      if (!read)
+        verify_viewport(c->request.value("viewport", Json::object()));
+      Json args = op_ == "island_inventory" ? Json{{"command", command}} : a;
+      finish("completed", "", "", execute_island_layout(args));
+    } catch (const Error &e) {
+      finish(!read && e.code == "island_layout_failed" ? "unknown" : "rejected", e.code, e.what());
+    } catch (const std::exception &e) {
+      finish("rejected", "island_layout_invalid", e.what());
+    }
+    return;
+  }
   if (op_ == "combat_action") {
     try {
       finish("completed", "", "", a.value("command", "") == "confirm_discard" ?
@@ -687,7 +729,8 @@ void Runtime::finish(const std::string &status, const std::string &code,
   if (!board.is_null()) {
     const auto key = op_ == "combat_snapshot" ? "combat" : op_ == "combat_action" ? "combat_action" :
                      op_ == "deep_dive_choice" ? "choice" :
-                     op_ == "deep_dive_action" ? "action" : "board";
+                     op_ == "deep_dive_action" ? "action" : op_ == "island_shop" ? "island_shop" :
+                     op_ == "island_inventory" || op_ == "island_placement" ? "island" : "board";
     r[key] = std::move(board);
   }
   {

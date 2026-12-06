@@ -2552,6 +2552,31 @@ exports:
       type: Any
       required: false
       default: true
+  - name: resonance_pc.run_island_decoration
+    module: plans.resonance_pc.src.actions.island_decoration_pc_actions
+    function: resonance_pc_run_island_decoration
+    public: true
+    read_only: false
+    timeout: null
+    description: Restock and arrange a Mirage Island preset, or recycle stored furniture
+      outside the preset.
+    parameters:
+    - name: operation
+      type: Any
+      required: true
+      default: null
+    - name: preset
+      type: Any
+      required: true
+      default: null
+    - name: islands
+      type: Any
+      required: true
+      default: null
+    - name: recycle_enabled
+      type: Any
+      required: false
+      default: false
   - name: resonance_pc.market_refresh
     module: plans.resonance_pc.src.actions.market_data_pc_actions
     function: resonance_pc_market_refresh
@@ -4382,6 +4407,18 @@ exports:
     description: 从整顿中心总览查看指定工位的产物和剩余时间，两次读数确认倒计时后返回总览。
     role: internal
     domain: 整顿中心
+  - id: island_decoration_pc/restock_island_decoration_pc
+    title: 蜃息岛补货并铺设
+    source: tasks/island_decoration_pc.yaml
+    description: 使用桥接补货，按所选方案在已开放的所选岛屿铺设现有设施与装饰。
+    role: user_tool
+    domain: 蜃息岛
+  - id: island_decoration_pc/recycle_island_decoration_pc
+    title: 蜃息岛一键回收
+    source: tasks/island_decoration_pc.yaml
+    description: 启用后，使用桥接出售仓库中未列入所选方案且装修商店可回收的家具。
+    role: user_tool
+    domain: 蜃息岛
   - id: maintain_raw_material_workshops_pc/maintain_raw_material_workshops_pc
     title: 原料车间维护
     source: tasks/maintain_raw_material_workshops_pc.yaml
@@ -4553,4 +4590,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-04T18:04:51Z'
+  generated_at: '2026-12-06T15:02:49Z'

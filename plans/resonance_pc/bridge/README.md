@@ -18,8 +18,10 @@ Start the game normally, then run an existing task. The first bridge operation
 stages the packaged bootstrap and Unity profiles in the per-user cache and
 starts it with the adjacent loader. The loader verifies the staged bootstrap against its
 embedded SHA-256 and checks the target against the project's compiled game profiles.
-The bootstrap accepts only its build's pinned host SHA-256 on initial load and reload.
-Both checks keep the verified file locked until loading completes. A staged copy can
+The bootstrap loads the requested host SHA-256 from its content-addressed cache
+and checks the host ABI. The local client requesting a host load must run at the
+same Windows integrity level as the game. Both file checks keep the verified file
+locked until loading completes. A staged copy can
 reside in the per-user cache or a relocated installation. Bridge tasks use Unity's
 1280×720 render viewport for both input and capture, including while minimized.
 Frames are read at the end of Unity's render loop and published to a local
@@ -45,6 +47,64 @@ the game once when migrating from the original single-DLL bridge.
   player, singularity and item positions. The RPC uses the existing bridge
   session and leaves the Lua stack and virtual input state as it found them.
 - Keyboard, text and relative look commands are deliberately unsupported in v1.
+
+### Island inventory and placement
+
+Read `island_inventory` in the island editor for counts across the island bag, the
+unlocked rooms and saved positions in the active room. Instance and room IDs are
+strings. Use the returned room ID and revision with `island_placement` and
+`command: place`, a furniture configuration ID, and the floor coordinates `x`
+and `y`. The bridge places one available floor item, checks the game's tile
+validation and submits the normal Apply operation. `command: store` undoes the
+last bridge placement by its instance ID and saves the restored room.
+Use `command: status` with the operation ID until the save and its readback are
+confirmed.
+The `summary_only` form of `island_inventory` reads owned counts, stored counts,
+placed counts per room ID, and unlocked rooms without entering the editor.
+Use `open_editor` with an unlocked room ID, then read that room's revision with
+`island_inventory`. `arrange` applies a list of floor placements to that room in
+one save, returning unplaced entries with their reasons. Entries with a stored
+furniture configuration ID choose an available instance. Entries carrying an
+`instance_id` move an existing, movable built-in facility within the same room.
+For island stackable aquariums, send the base at layer 0 and the upper units at
+layers 1 and 2 in order at the same coordinates. The bridge checks the native
+stack before saving and reports layer and stack size in the editor snapshot.
+The arrangement returns unlisted storable furniture to the inventory. An
+explicit empty list clears storable furniture from the selected room.
+The editor snapshot reports the usable grid dimensions, the world size of each
+cell, and missing floor cells. Placement validation checks the full furniture
+footprint against the native editor limit and live tile map before applying.
+Read the operation status to confirm the saved positions and the disposition of
+furniture returned to inventory.
+
+### Island decoration shop
+
+With the decoration shop open, `buy_island_commodity(commodity_id=..., quantity=...)`
+buys the exact number of units of a shop commodity. A shop commodity ID differs
+from the furniture configuration ID returned by `read_island_inventory`.
+`read_island_stored_instances(furniture_id)` returns the stored instance IDs for
+that furniture type. Pass one of those strings to `sell_island_instance(instance_id=...)`
+to recycle that exact instance if the shop offers it for recycling.
+
+Both methods return a receipt with a `request_id`. `confirmed` means the expected
+instances and both wallet balances were observed. The receipt includes the stock
+count and wallet before and after, expected wallet deltas, and the added or removed
+instance IDs. `blocked` means the request did not submit a trade. When the receipt
+reports `quantity_unavailable`, it also gives the current `max_quantity`.
+`pending` and `unknown` require `read_island_shop_trade(request_id)` before the
+caller can continue. `operation_not_found` from a status lookup alone does not
+confirm that a timed-out request had no effect. A caller can supply its own
+`request_id` (1–64 ASCII letters, digits, underscores or hyphens). The game Lua
+session records submitted IDs across bridge reconnects and host reloads to prevent
+duplicate submissions and blocks a new trade while a previous one is unresolved.
+
+The `island_shop` RPC supports `command: buy` (`commodity_id`, `quantity`) and
+`command: sell` (`instance_id`). Both take `request_id` and run `phase: prepare`
+followed by `phase: commit` with the same parameters. `command: status` takes
+`request_id`; `command: instances` takes `furniture_id`. The Python methods handle
+the phases and poll the readback. The RPC returns the receipt under `result.island_shop`.
+`command: page` identifies the player's island overview or decoration shop, and
+`command: open` opens the shop from the island overview.
 
 See `../docs/input-bridge-contract.md` for defaults and exact parameter semantics.
 Long physical-style holds can invoke the game's own long-press handling; they are
@@ -180,15 +240,17 @@ creation identity and host instance. Unknown outcomes are never replayed. Client
 cancels owned input and restores background/focus behavior. Once a root task
 and its readers finish, Aura stops frame production and closes the session and
 the shared buffer. The host unloads after 30 seconds without a session. A
-reinstall or shutdown request can unload an idle host sooner.
+request for another host version drains an idle host before loading the new one.
+A reinstall also reloads the same version on demand.
 The bootstrap stops admitting calls and waits for every admitted call to return
 before releasing the host module. The next bridge task loads the approved host.
-The bootstrap remains mapped for the game's lifetime. Restart the game after upgrading
-from an unpinned bootstrap or changing to a release with a different host digest.
+The bootstrap remains mapped for the game's lifetime. Restart the game once
+when migrating from a previously pinned bootstrap. Later host updates with the
+same ABI take effect in the same game process.
 
 The cache defaults to `%LOCALAPPDATA%/AuraResonance/input_bridge`.
 `AURA_INPUT_BRIDGE_CACHE` can set the cache for the next bootstrap load.
-`status` reports `host_state`, `host_hash`, `trusted_host_hash`, `host_instance` and
+`status` reports `host_state`, `host_hash`, `host_abi`, `host_instance` and
 `lifecycle_error`. Future incompatible bootstrap changes require a game restart.
 
 Current live qualification and limitations are in `../docs/input-bridge-native-results.md`.

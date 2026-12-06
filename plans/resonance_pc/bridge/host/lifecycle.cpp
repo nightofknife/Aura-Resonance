@@ -2,7 +2,6 @@
 #include "il2cpp.hpp"
 #include "unity_hooks.hpp"
 #include "file.hpp"
-#include "trusted_host_hash.hpp"
 #include <mutex>
 
 namespace fs = std::filesystem;
@@ -39,7 +38,7 @@ struct Lifecycle {
     case State::unloading: phase = "unloading"; break;
     case State::unload_failed: phase = "unload_failed"; break;
     }
-    return {{"bootstrap_abi", bootstrap_abi}, {"host_abi", host_abi}, {"trusted_host_hash", trust::trusted_host_hash},
+    return {{"bootstrap_abi", bootstrap_abi}, {"host_abi", host_abi},
             {"host_state", phase}, {"host_hash", hash}, {"host_instance", instance},
             {"cache_root", cache.u8string()}, {"in_flight_calls", calls}, {"lifecycle_error", error}};
   }
@@ -67,8 +66,6 @@ bool checksummed_name(const std::string &hash) {
 Json prepare(const std::string &hash) {
   if (!checksummed_name(hash))
     return rejected("protocol_invalid", "A SHA256 of the staged bridge DLL is required");
-  if (hash != trust::trusted_host_hash)
-    return rejected("bridge_untrusted_host", "The requested DLL is not the host approved by this build");
   if (auto error = unity_hook_error(); !error.empty())
     return rejected("bridge_failed", error);
   if (!unity_hooks_ready())
@@ -76,6 +73,7 @@ Json prepare(const std::string &hash) {
 
   auto &host = lifecycle;
   std::unique_lock<std::mutex> lock(host.mutex);
+  auto path = host.cache / L"host" / hash / L"resonance_bridge_host.dll";
   if (host.state == State::loaded) {
     if (host.hash == hash) {
       host.last_used = GetTickCount64();
@@ -83,6 +81,11 @@ Json prepare(const std::string &hash) {
     }
     if (!host.idle())
       return rejected("input_session_busy", "The loaded bridge still owns a session");
+    try {
+      trust::ApprovedLibrary approved(path, L"resonance_bridge_host.dll", hash.c_str());
+    } catch (const std::exception &e) {
+      return rejected("bridge_load_failed", e.what());
+    }
     host.begin_drain();
   }
   if (host.state == State::unload_failed)
@@ -90,7 +93,6 @@ Json prepare(const std::string &hash) {
   if (host.state != State::unloaded)
     return rejected("bridge_transition", "The bridge is loading or unloading");
 
-  auto path = host.cache / L"host" / hash / L"resonance_bridge_host.dll";
   host.state = State::loading;
   host.error.clear();
   lock.unlock();
@@ -100,7 +102,7 @@ Json prepare(const std::string &hash) {
   void *object{};
   std::string error;
   try {
-    trust::ApprovedLibrary approved(path, L"resonance_bridge_host.dll", trust::trusted_host_hash);
+    trust::ApprovedLibrary approved(path, L"resonance_bridge_host.dll", hash.c_str());
     path = approved.path();
     module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module)

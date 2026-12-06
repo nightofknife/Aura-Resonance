@@ -11,7 +11,11 @@ from packages.aura_core.observability.runtime_trace import current_activity_id, 
 
 
 def _read_only(op, args):
-    return op in {"status", "deep_dive_board", "combat_snapshot"} or (
+    return op in {"status", "deep_dive_board", "combat_snapshot", "island_inventory"} or (
+        op == "island_placement" and args.get("command") == "status"
+    ) or (
+        op == "island_shop" and args.get("command") in {"status", "instances", "page"}
+    ) or (
         op == "deep_dive_choice" and args.get("command") == "read" and args.get("event_trace") != "stop"
     )
 
