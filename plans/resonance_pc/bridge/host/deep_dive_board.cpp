@@ -10,6 +10,8 @@
 #include "deep_dive_screen.hpp"
 #include "deep_dive_shop.hpp"
 #include "il2cpp.hpp"
+#include "island_layout.hpp"
+#include "island_shop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1137,5 +1139,138 @@ nlohmann::json execute_deep_dive_choice(const nlohmann::json &args) {
     snapshot["player_turn"] = false;
   }
   return snapshot;
+}
+namespace {
+Json execute_island_script(const Json &args, const char *script, const char *registry_key,
+                           const char *unavailable_code, const char *failed_code) {
+  auto state = current_lua_state();
+  if (!state)
+    throw Error(unavailable_code, "The game Lua state is unavailable");
+  const LuaView lua(lua_api(), state);
+  if (lua.api.load_string(state, script) != 0)
+    throw Error(failed_code, "Could not load the island handler");
+  const auto encoded = args.dump();
+  lua.api.push_string(state, encoded.c_str());
+  auto tracking = lua.field(registry, registry_key);
+  if (lua.type(tracking) != lua_table) {
+    lua.restore(tracking - 1);
+    lua.api.create_table(state, 0, 5);
+    tracking = lua.top();
+    lua.api.push_string(state, registry_key);
+    lua.api.push_value(state, tracking);
+    lua.api.raw_set(state, registry);
+  }
+  const auto failed = lua.api.protected_call(state, 2, 1, 0, 0, nullptr) != 0;
+  size_t length{};
+  const auto raw = lua.api.string(state, lua.top(), &length);
+  if (failed || !raw || length > 60 * 1024)
+    throw Error(failed_code, failed && raw ? std::string(raw, std::min(length, size_t(240))) :
+                                          "Invalid island response");
+  try {
+    return Json::parse(raw, raw + length);
+  } catch (const Json::parse_error &) {
+    throw Error(failed_code, "Malformed island response");
+  }
+}
+
+bool island_integer_in_range(const Json &args, const char *key, int min, int max) {
+  const auto &value = args.at(key);
+  return value.is_number_integer() && value >= min && value <= max;
+}
+
+bool valid_island_instance(const std::string &instance) {
+  return !instance.empty() && instance.size() <= 32 && instance.find_first_not_of("0123456789") == std::string::npos;
+}
+} // namespace
+
+nlohmann::json execute_island_layout(const nlohmann::json &args) {
+  const auto command = args.at("command").get<std::string>();
+  const auto integer_in_range = [&args](const char *key, int min, int max) {
+    return island_integer_in_range(args, key, min, max);
+  };
+  if (command == "status") {
+    if (!integer_in_range("operation_id", 1, std::numeric_limits<int>::max()))
+      throw Error("island_layout_invalid", "Invalid island operation ID");
+  } else if (command == "place" || command == "store" || command == "arrange" ||
+             command == "open_editor" || command == "close_editor") {
+    const auto room = args.at("room_id").get<std::string>();
+    if (room.empty() || room.size() > 64 ||
+        (command != "open_editor" && !integer_in_range("revision", 1, std::numeric_limits<int>::max())))
+      throw Error("island_layout_invalid", "Invalid island room or revision");
+    if (command == "arrange") {
+      const auto &placements = args.at("placements");
+      if (!placements.is_array() || placements.size() > 128)
+        throw Error("island_layout_invalid", "Invalid island placement list");
+      for (const auto &placement : placements) {
+        if (!island_integer_in_range(placement, "furniture_id", 1, std::numeric_limits<int>::max()) ||
+            !island_integer_in_range(placement, "x", 0, 1023) || !island_integer_in_range(placement, "y", 0, 1023))
+          throw Error("island_layout_invalid", "Invalid furniture ID or floor coordinate");
+        if (placement.contains("instance_id") &&
+            !valid_island_instance(placement.at("instance_id").get<std::string>()))
+          throw Error("island_layout_invalid", "Invalid furniture instance ID");
+        if (placement.contains("layer") &&
+            (!island_integer_in_range(placement, "layer", 0, 2) || placement.contains("instance_id")))
+          throw Error("island_layout_invalid", "Invalid stack layer");
+      }
+    }
+    if (command == "place" &&
+        (!integer_in_range("furniture_id", 1, std::numeric_limits<int>::max()) ||
+         !integer_in_range("x", 0, 1023) || !integer_in_range("y", 0, 1023)))
+      throw Error("island_layout_invalid", "Invalid furniture ID or floor coordinate");
+    if (command == "store") {
+      const auto instance = args.at("instance_id").get<std::string>();
+      if (!valid_island_instance(instance))
+        throw Error("island_layout_invalid", "Invalid furniture instance ID");
+    }
+  } else if (command != "inventory" && command != "summary") {
+    throw Error("island_layout_invalid", "Unknown island layout command");
+  }
+
+  auto result = execute_island_script(args, island_layout_script, "AuraResonance.IslandLayout.v1",
+                                      "island_layout_unavailable", "island_layout_failed");
+  for (const auto key : {"inventory", "islands", "placements", "placed", "moved", "stored", "skipped", "blocked_floor_cells"}) {
+    if (result.contains(key) && result[key].is_object() && result[key].empty())
+      result[key] = Json::array();
+  }
+  return result;
+}
+
+nlohmann::json execute_island_shop(const nlohmann::json &args) {
+  const auto command = args.at("command").get<std::string>();
+  if (command == "page" || command == "open" || command == "close") {
+    // These commands need no shop or transaction arguments.
+  } else if (command == "instances") {
+    if (!island_integer_in_range(args, "furniture_id", 1, std::numeric_limits<int>::max()))
+      throw Error("island_shop_invalid", "Invalid furniture configuration ID");
+  } else {
+    const auto id = args.at("request_id").get<std::string>();
+    if (id.empty() || id.size() > 64 || id.find_first_not_of(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+      throw Error("island_shop_invalid", "Invalid island shop request ID");
+    if (command != "status") {
+      const auto phase = args.at("phase").get<std::string>();
+      if (phase != "prepare" && phase != "commit")
+        throw Error("island_shop_invalid", "Invalid island shop trade phase");
+      if (command == "buy") {
+        if (!island_integer_in_range(args, "commodity_id", 1, std::numeric_limits<int>::max()) ||
+            !island_integer_in_range(args, "quantity", 1, std::numeric_limits<int>::max()) || args.contains("instance_id"))
+          throw Error("island_shop_invalid", "Invalid commodity ID or purchase quantity");
+        if (args.contains("expected_furniture_id") &&
+            !island_integer_in_range(args, "expected_furniture_id", 1, std::numeric_limits<int>::max()))
+          throw Error("island_shop_invalid", "Invalid expected furniture configuration ID");
+      } else if (command == "sell") {
+        if (!valid_island_instance(args.at("instance_id").get<std::string>()) ||
+            args.contains("commodity_id") || args.contains("quantity"))
+          throw Error("island_shop_invalid", "Invalid furniture instance ID");
+      } else {
+        throw Error("island_shop_invalid", "Unknown island shop command");
+      }
+    }
+  }
+  auto result = execute_island_script(args, island_shop_script, "AuraResonance.IslandShop.v1",
+                                      "island_shop_unavailable", "island_shop_failed");
+  if (result.contains("instance_ids") && result["instance_ids"].is_object() && result["instance_ids"].empty())
+    result["instance_ids"] = Json::array();
+  return result;
 }
 } // namespace bridge

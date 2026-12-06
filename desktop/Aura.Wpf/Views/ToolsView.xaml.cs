@@ -24,6 +24,7 @@ public partial class ToolsView : UserControl
     private const string Affix = "affix_refresh";
     private const string Rewards = "daily_rewards";
     private const string Prison = "prison_management";
+    private const string Island = "island_decoration";
     private const string PrisonRef = "tasks:run_prison_management_pc.yaml:run_prison_management_pc";
     private const string Developer = "deep_dive_developer";
 
@@ -71,6 +72,8 @@ public partial class ToolsView : UserControl
             "先打开游戏内的词缀替换窗口。刷到目标会自动停止，由你手动替换。", "词缀刷新 装备 替换 候选"),
         new(Prison, "整顿中心经营", ActivityGroup, "\uE80F", "安排监狱人员、生产、订单和设施。",
             "选择经营环节，按设定顺序执行并查看每一项的结果。", "监狱 囚犯 收菜 周订单 抓捕 采购"),
+        new(Island, "蜃息岛装修", ActivityGroup, "\uE80F", "按预设补货、铺设，或回收方案外家具。",
+            "请先进入自己的蜃息岛或装修商店。买卖需要启用桥接输入器。", "海岛 家具 设施 装饰 垃圾流 补货 回收"),
         new(Rewards, "日常奖励收集", ActivityGroup, "\uE8BF", "领取每日任务或通行证奖励。",
             "从站场主界面收集每日任务或通行证奖励，检查后返回主界面。", "每日 日常 通行证 红点 一键领取")
     ];
@@ -170,9 +173,12 @@ public partial class ToolsView : UserControl
         ReportToggle.Click += (_, _) => ToggleReport(PointerNavigation);
         RunButton.Click += async (_, _) =>
         {
-            if (_pages.TryGetValue(_selected, out var page))
+            if (_selected == Island)
+                await StartIslandActionAsync(0);
+            else if (_pages.TryGetValue(_selected, out var page))
                 await StartAsync(_selected, page.Action, PointerNavigation);
         };
+        IslandRecycleButton.Click += async (_, _) => await StartIslandActionAsync(1);
         StopButton.Click += async (_, _) => await StopAsync();
         RetryButton.Click += async (_, _) => await LoadAsync();
         Loaded += async (_, _) => await LoadAsync();
@@ -247,6 +253,7 @@ public partial class ToolsView : UserControl
             _pages[Affix] = BuildAffix(Get(config, Affix));
             _pages[Rewards] = BuildRewards();
             _pages[Prison] = BuildPrison();
+            _pages[Island] = BuildIslandDecoration(config[Island]);
             _initialized = true;
             SetNotice("");
             if (IsDetailVisible)
@@ -271,13 +278,18 @@ public partial class ToolsView : UserControl
         var report = _showingReport ? page?.CurrentReport : null;
         var awaitingAffixConfirmation = report?.AwaitingGameConfirmation == true;
         var showAction = _initialized && page is not null && !currentRun && !awaitingAffixConfirmation;
-        var label = page?.Action.Label ?? "";
-        var retry = report?.State is "failed" or "cancelled";
+        var islandPage = _selected == Island ? page : null;
+        var primary = islandPage?.Actions[0] ?? page?.Action;
+        var label = primary?.Label ?? "";
+        var retry = islandPage is null && report?.State is "failed" or "cancelled";
         RunButton.Visibility = showAction ? Visibility.Visible : Visibility.Collapsed;
         RunButton.Content = retry ? "重试" : label;
         AutomationProperties.SetName(RunButton, retry ? "重试" + label : label);
         RunButton.IsEnabled = showAction && CanRun && (_selected != Developer || DeveloperAvailable) &&
-            (page!.Action.Valid?.Invoke() ?? true);
+            (primary!.Valid?.Invoke() ?? true);
+        IslandRecycleButton.Visibility = islandPage is not null && showAction ? Visibility.Visible : Visibility.Collapsed;
+        IslandRecycleButton.IsEnabled = IslandRecycleButton.Visibility == Visibility.Visible && CanRun &&
+            islandPage!.Actions[1].Valid?.Invoke() == true;
         RetryButton.Visibility = _loadFailed ? Visibility.Visible : Visibility.Collapsed;
         RetryButton.IsEnabled = !_loading && Bool(_state["shutting_down"]) != true;
         var stopHadFocus = StopButton.IsKeyboardFocused;

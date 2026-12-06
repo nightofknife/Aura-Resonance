@@ -71,11 +71,17 @@ def test_previous_or_mixed_bundle_requires_restart_before_staging_or_unload(tmp_
     assert calls == ["status"] and not cache.exists()
 
 
-def test_bridge_waits_for_host_swap_before_hello(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bootstrap_abi", [1, 2])
+def test_bridge_waits_for_host_swap_before_hello(monkeypatch, tmp_path, bootstrap_abi):
     service = input_bridge_service.ResonancePcInputBridgeService(config={})
     monkeypatch.setattr(service, "_bridge_target", lambda: (222, 333))
     monkeypatch.setattr(input_bridge_service.win32gui, "IsIconic", lambda _: False)
-    monkeypatch.setattr(input_bridge_service, "stage_host", lambda assets, cache, *, approved_hash: approved_hash)
+    (tmp_path / HOST_DLL).write_bytes(b"version B")
+    service._assets = tmp_path
+    destination = tmp_path / "cache"
+    new_hash = input_bridge_service.bundled_host_hash(tmp_path)
+    old_hash = "A" * 64 if bootstrap_abi == 2 else new_hash
+    trust = {"host_abi": 1} if bootstrap_abi == 2 else {"trusted_host_hash": new_hash}
     monkeypatch.setattr(input_bridge_service.time, "sleep", lambda _: None)
     calls = []
     installed = False
@@ -85,11 +91,13 @@ def test_bridge_waits_for_host_swap_before_hello(monkeypatch, tmp_path):
         nonlocal installed
         calls.append(op)
         if op == "status":
-            return {"result": {"bootstrap_abi": 1, "trusted_host_hash": "B" * 64, "host_state": "loaded", "state": "ready",
-                               "cache_root": str(tmp_path), "host_hash": "B" * 64, "host_instance": 2 if installed else 1,
+            return {"result": {**trust, "bootstrap_abi": bootstrap_abi, "host_state": "loaded", "state": "ready",
+                               "cache_root": str(destination), "host_hash": new_hash if installed else old_hash,
+                               "host_instance": 2 if installed else 1,
                                "capabilities": {"frame_stream": True}}}
         if op == "prepare_host":
-            assert args == {"host_hash": "B" * 64}
+            assert args == {"host_hash": new_hash}
+            assert (destination / "host" / new_hash / HOST_DLL).read_bytes() == b"version B"
             if calls.count(op) == 1:
                 raise TargetRuntimeError("bridge_transition", "unloading")
             installed = True

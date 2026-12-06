@@ -185,6 +185,8 @@ public partial class ToolsView
                 return TradeResult(run, result, framework, failure);
             case Prison:
                 return PrisonReport(data["task_result"] as JsonObject ?? result, framework, failure);
+            case Island:
+                return IslandReport(run.Action.Mode, data["task_result"] as JsonObject ?? result, framework, failure);
             case Carriages:
             {
                 var receipt = data["task_result"] as JsonObject ?? result;

@@ -44,28 +44,32 @@ def test_version_probe_only_queries_existing_host(monkeypatch, tmp_path, reply, 
         assert result["bundled_hash"] == hashlib.sha256(dll).hexdigest().upper()
 
 
-def test_installation_status_does_not_record_or_open_a_task_session(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bootstrap_abi,expected", [(1, "ready"), (2, "update_available")])
+def test_installation_status_does_not_record_or_open_a_task_session(monkeypatch, tmp_path, bootstrap_abi, expected):
     service = ResonancePcInputBridgeService(config={})
     service._assets = tmp_path
     dll = b"test bundled bridge"
     (tmp_path / input_bridge_service.HOST_DLL).write_bytes(dll)
+    bundled = hashlib.sha256(dll).hexdigest().upper()
+    loaded = "A" * 64 if bootstrap_abi == 2 else bundled
+    trust = {"host_abi": 1} if bootstrap_abi == 2 else {"trusted_host_hash": bundled}
     monkeypatch.setattr(service, "_find_bridge_target", lambda: (42, 123))
     client = Mock()
     client.request.return_value = {"result": {
-        "bootstrap_abi": 1,
-        "trusted_host_hash": hashlib.sha256(dll).hexdigest().upper(),
+        **trust,
+        "bootstrap_abi": bootstrap_abi,
         "host_state": "loaded",
         "state": "ready",
-        "host_hash": hashlib.sha256(dll).hexdigest().upper(),
+        "host_hash": loaded,
         "capabilities": {"frame_stream": True},
     }}
     new_client = Mock(return_value=client)
     monkeypatch.setattr(input_bridge_service, "BridgeClient", new_client)
 
     assert service.installation_status() == {
-        "state": "ready",
-        "host_hash": hashlib.sha256(dll).hexdigest().upper(),
-        "bundled_hash": hashlib.sha256(dll).hexdigest().upper(),
+        "state": expected,
+        "host_hash": loaded,
+        "bundled_hash": bundled,
     }
     new_client.assert_called_once_with(42, record_requests=False)
     client.request.assert_called_once_with("status", timeout=0.5)

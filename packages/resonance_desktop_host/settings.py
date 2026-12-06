@@ -36,6 +36,7 @@ TOOL_KEYS = {
     "affix_refresh": ("affix_refresh/inputs_json",),
     "eternal_scuffle": ("eternal_scuffle/coins_per_run", "eternal_scuffle/run_count", config.SCUFFLE_PRIORITIES_KEY),
     "calculation_recording": ("calculation_recording/target_progress",),
+    "island_decoration": ("island_decoration/options_json",),
     "deep_dive": ("deep_dive/battle_retry_limit", "deep_dive/count_failed_runs", "deep_dive/strategy"),
 }
 TOOL_ALIASES = {"player_data_refresh": "player_data", "consciousness_deep_dive": "deep_dive"}
@@ -44,6 +45,17 @@ DEEP_DIVE_POLICIES = {
     "shop_policy": normalize_shop_policy,
     "event_option_policy": normalize_event_option_policy,
 }
+
+
+def _island_decoration_options(value: Any) -> dict[str, Any]:
+    value = object_value(value, "蜃息岛装修")
+    preset = value.get("preset", "non_garbage")
+    islands = value.get("islands", list(range(1, 7)))
+    if preset not in ("garbage", "non_garbage"):
+        raise ValueError("蜃息岛装修方案无效。")
+    if not isinstance(islands, list) or any(type(number) is not int or not 1 <= number <= 6 for number in islands):
+        raise ValueError("蜃息岛编号须为 1 至 6。")
+    return {"preset": preset, "islands": sorted(set(islands))}
 
 
 def object_value(value: Any, label: str) -> dict[str, Any]:
@@ -194,6 +206,11 @@ class Settings:
         task_id = TOOL_ALIASES.get(task_id, task_id)
         if task_id == "calculation_recording":
             return {"target_progress": self.repository.load_calculation_recording_target()}
+        if task_id == "island_decoration":
+            try:
+                return _island_decoration_options(json.loads(str(self.storage.value(TOOL_KEYS[task_id][0], "{}"))))
+            except ValueError:
+                return _island_decoration_options({})
         loaders = {"player_data": self._read_only().load_player_data_inputs,
                    "affix_refresh": self.repository.load_affix_refresh_inputs,
                    "eternal_scuffle": self.repository.load_eternal_scuffle_inputs,
@@ -342,6 +359,8 @@ class Settings:
             if type(target) is not int or target not in CALCULATION_RECORDING_TARGETS:
                 raise ValueError("虚演刻录目标进度必须为 20、40、60、80 或 100。")
             self.repository.save_calculation_recording_target(target)
+        elif task_id == "island_decoration":
+            self.storage.setValue(TOOL_KEYS[task_id][0], json.dumps(_island_decoration_options(value)))
         elif task_id == "deep_dive":
             strategy = normalize_run_strategy(value["strategy"])
             retries = integer(value["battle_retry_limit"], 0, 2_147_483_647, "每场最多重打次数")

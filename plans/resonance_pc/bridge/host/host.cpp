@@ -2,7 +2,6 @@
 #include "lifecycle.hpp"
 #include "unity_hooks.hpp"
 #include "file.hpp"
-#include "trusted_host_hash.hpp"
 #include <filesystem>
 #include <sddl.h>
 #include <thread>
@@ -24,6 +23,26 @@ std::wstring module_path(HMODULE m) {
 
 namespace {
 std::string startup_error;
+
+DWORD integrity_level(HANDLE process) {
+  HANDLE raw_token{};
+  if (!OpenProcessToken(process, TOKEN_QUERY, &raw_token))
+    throw Error("bridge_client_unverified", "Cannot verify bridge client integrity");
+  trust::FileHandle token(raw_token);
+  DWORD size{};
+  GetTokenInformation(token.get(), TokenIntegrityLevel, nullptr, 0, &size);
+  std::vector<unsigned char> data(size);
+  if (!size || !GetTokenInformation(token.get(), TokenIntegrityLevel, data.data(), size, &size))
+    throw Error("bridge_client_unverified", "Cannot verify bridge client integrity");
+  auto sid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(data.data())->Label.Sid;
+  return *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+}
+
+void verify_host_loader(ULONG pid) {
+  trust::FileHandle caller(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+  if (integrity_level(caller.get()) != integrity_level(GetCurrentProcess()))
+    throw Error("bridge_client_unverified", "Bridge client and game must run at the same integrity level");
+}
 
 Json profile() {
   return Json::parse(trust::game_profile(module_path(nullptr), module_path(GetModuleHandleW(L"GameAssembly.dll")),
@@ -80,14 +99,17 @@ void serve(HANDLE pipe) {
         q["_client_pid"] = client;
         if (q.contains("process_created") && q.at("process_created") != std::to_string(stamp))
           throw Error("process_changed", "Target process creation identity changed");
-        if (q.value("op", "") == "status" && !startup_error.empty()) {
+        const auto op = q.value("op", "");
+        if (op == "status" && !startup_error.empty()) {
           r = {{"status", "completed"},
                {"result", {{"state", "failed"}, {"error", startup_error},
-                           {"bootstrap_abi", bootstrap_abi}, {"trusted_host_hash", trust::trusted_host_hash},
+                           {"bootstrap_abi", bootstrap_abi}, {"host_abi", host_abi},
                             {"host_state", "unloaded"}}}};
         } else if (!startup_error.empty()) {
           throw Error("bridge_failed", startup_error);
         } else {
+          if (op == "prepare_host")
+            verify_host_loader(client);
           r = bridge_request(q);
         }
       } catch (const Error &e) {

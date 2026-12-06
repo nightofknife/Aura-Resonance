@@ -45,7 +45,8 @@ ADDED = {"affix_refresh_pc", "affix_refresh_read_pc", "withdraw_product_warehous
          "resolve_reforming_order_delivery_pc", "prison_visit_enter_pc", "prison_visit_exit_pc", "prison_visit_inventory_pc",
          "capture_prisoners_visual_pc", "capture_prisoners_at_stage_visual_pc", "collect_prison_raw_pc",
          "schedule_prison_product_pc", "manage_prison_facility_pc", "read_reforming_normal_orders_pc",
-         "deliver_reforming_normal_orders_pc", "maintain_reforming_weekly_orders_pc", "maintain_reforming_procurement_pc"}
+         "deliver_reforming_normal_orders_pc", "maintain_reforming_weekly_orders_pc", "maintain_reforming_procurement_pc",
+         "restock_island_decoration_pc", "recycle_island_decoration_pc"}
 
 
 def definitions():
@@ -77,11 +78,11 @@ def test_all_source_definitions_accounted_without_retired_aliases():
     assert archived == {task: {task} for task in ARCHIVED.values()}
     assert archived.keys().isdisjoint(current)
     assert set(current) == (original - REMOVED.keys() - RETIRED - ARCHIVED.keys()) | ADDED
-    assert len(current) == 84
+    assert len(current) == 86
     assert all(replacement in current for replacement in REMOVED.values())
     assert all(spec["meta"]["domain"] for spec in current.values())
     assert Counter(task_role(spec["meta"]) for spec in current.values()) == {
-        "lifecycle": 2, "orchestration": 2, "user_task": 18, "user_tool": 5,
+        "lifecycle": 2, "orchestration": 2, "user_task": 18, "user_tool": 7,
         "developer": 3, "internal": 54,
     }
 
@@ -118,9 +119,10 @@ def test_user_discovery_uses_roles_and_keeps_internal_tasks_resolvable():
     rows = [{"plan_name": "resonance_pc", "full_task_id": key, "task_ref": key, "meta": spec["meta"]}
             for key, spec in tasks.items()]
     selected = select_tasks(rows)
-    assert len(selected) == 27
+    assert len(selected) == 29
     selected_refs = {row["task_ref"] for row in selected}
     assert "read_train_carriage_counts_pc" in selected_refs
+    assert {"restock_island_decoration_pc", "recycle_island_decoration_pc"} <= selected_refs
     assert task_role(tasks["read_train_carriage_counts_pc"]["meta"]) == "user_tool"
     assert "replace_train_carriage_pc" not in selected_refs
     assert task_role(tasks["replace_train_carriage_pc"]["meta"]) == "internal"

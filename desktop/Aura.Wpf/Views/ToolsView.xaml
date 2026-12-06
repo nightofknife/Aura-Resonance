@@ -312,6 +312,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center" Margin="2,0,6,0">
                     <TextBlock x:Name="FooterState" FontWeight="SemiBold" TextWrapping="Wrap"
@@ -324,9 +325,11 @@
                         Style="{DynamicResource QuietButtonStyle}" />
                 <Button x:Name="StopButton" Grid.Column="2" MinHeight="38" Margin="0,0,4,0" Visibility="Collapsed"
                         Content="停止任务" Style="{DynamicResource QuietButtonStyle}" />
-                <Button x:Name="RunButton" Grid.Column="3" MinWidth="112" MinHeight="38" Visibility="Collapsed"
+                <Button x:Name="IslandRecycleButton" Grid.Column="3" Content="一键回收" MinHeight="38"
+                        Margin="0,0,4,0" Visibility="Collapsed" Style="{DynamicResource QuietButtonStyle}" />
+                <Button x:Name="RunButton" Grid.Column="4" MinWidth="112" MinHeight="38" Visibility="Collapsed"
                         Style="{DynamicResource PrimaryButtonStyle}" />
-                <Button x:Name="RetryButton" Grid.Column="3" Content="重新读取设置" MinHeight="38" Visibility="Collapsed"
+                <Button x:Name="RetryButton" Grid.Column="4" Content="重新读取设置" MinHeight="38" Visibility="Collapsed"
                         Style="{DynamicResource QuietButtonStyle}" />
             </Grid>
         </Border>

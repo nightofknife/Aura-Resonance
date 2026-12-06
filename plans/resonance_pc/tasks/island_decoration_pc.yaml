@@ -1,0 +1,59 @@
+restock_island_decoration_pc:
+  meta:
+    title: 蜃息岛补货并铺设
+    domain: 蜃息岛
+    role: user_tool
+    entry_point: true
+    concurrency: exclusive
+    description: 使用桥接补货，按所选方案在已开放的所选岛屿铺设现有设施与装饰。
+    inputs:
+      - name: preset
+        type: enum
+        enum: [garbage, non_garbage]
+        default: non_garbage
+      - name: islands
+        type: list
+        description: 铺设范围。1 为主岛，2 至 6 为副岛。
+        default: [1, 2, 3, 4, 5, 6]
+        item: {name: island, type: number, strict_integer: true, min: 1, max: 6}
+  steps:
+    restock:
+      action: resonance_pc.run_island_decoration
+      timeout: -1
+      params:
+        operation: restock
+        preset: "{{ inputs.preset }}"
+        islands: "{{ inputs.islands }}"
+  returns: "{{ nodes.restock.output }}"
+
+recycle_island_decoration_pc:
+  meta:
+    title: 蜃息岛一键回收
+    domain: 蜃息岛
+    role: user_tool
+    entry_point: true
+    concurrency: exclusive
+    description: 启用后，使用桥接出售仓库中未列入所选方案且装修商店可回收的家具。
+    inputs:
+      - name: preset
+        type: enum
+        enum: [garbage, non_garbage]
+        default: non_garbage
+      - name: islands
+        type: list
+        description: 铺设范围。1 为主岛，2 至 6 为副岛。
+        default: [1, 2, 3, 4, 5, 6]
+        item: {name: island, type: number, strict_integer: true, min: 1, max: 6}
+      - name: recycle_enabled
+        type: boolean
+        default: false
+  steps:
+    recycle:
+      action: resonance_pc.run_island_decoration
+      timeout: -1
+      params:
+        operation: recycle
+        preset: "{{ inputs.preset }}"
+        islands: "{{ inputs.islands }}"
+        recycle_enabled: "{{ inputs.recycle_enabled }}"
+  returns: "{{ nodes.recycle.output }}"
