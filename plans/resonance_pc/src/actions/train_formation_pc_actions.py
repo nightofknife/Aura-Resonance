@@ -12,7 +12,7 @@ from packages.aura_core.scheduler.operation_scope import OperationScope, current
 from packages.aura_core.utils.exceptions import StopTaskException
 
 from . import city_trade_flow_pc_actions
-from ._train_carriage_catalog import CARRIAGE_NAMES, PROTECTED_HEAD_CARRIAGES
+from ._train_carriage_catalog import CARRIAGE_NAMES, PROTECTED_HEAD_CARRIAGE_COUNT
 from ._train_formation_vision import GARAGE_CARD_X_RANGE, TrainFormationVision
 from .runtime_preflight_pc_actions import resonance_pc_require_client_resolution
 
@@ -354,7 +354,7 @@ class _CarriageChange(TrainFormationBrowser):
 
     def find_unload(self):
         self.read_cars(EDIT)
-        for number in range(self.length, len(PROTECTED_HEAD_CARRIAGES), -1):
+        for number in range(self.length, PROTECTED_HEAD_CARRIAGE_COUNT, -1):
             car = self.find_car(EDIT, number)
             if car["name"] == self.unload_type and car["unload"] is not None:
                 return car
@@ -460,7 +460,7 @@ class _CarriageChange(TrainFormationBrowser):
 
     def plan_edits(self, original, train_capacity, garage_used, garage_capacity, garage_cards):
         if self.unload_count:
-            available = original[len(PROTECTED_HEAD_CARRIAGES):].count(self.unload_type)
+            available = original[PROTECTED_HEAD_CARRIAGE_COUNT:].count(self.unload_type)
             if self.unload_count > available:
                 self.fail(f"列车上只有 {available} 节「{self.unload_type}」可卸下，请求卸下 {self.unload_count} 节。",
                           code="formation_preflight_mounted")
@@ -530,9 +530,9 @@ class _CarriageChange(TrainFormationBrowser):
         expected[self.unload_type] -= self.unload_count
         expected[self.install_type] += self.install_count
         draft = self.read_formation(EDIT)
-        head_size = len(PROTECTED_HEAD_CARRIAGES)
+        head_size = PROTECTED_HEAD_CARRIAGE_COUNT
         if draft[:head_size] != original[:head_size]:
-            self.fail("草稿中的前三节固定车厢发生变化，已停在编辑页。")
+            self.fail(f"草稿中的前 {head_size} 节固定车厢发生变化，已停在编辑页。")
         if Counter(draft) != +expected:
             self.fail("草稿中的车型或数量与请求不符，已停在编辑页。")
         self.wait("未确认应用按钮。", lambda f: f["buttons"].get("apply") if f["page"] == EDIT else None)

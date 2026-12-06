@@ -9,7 +9,7 @@ from packages.resonance_shared.carriage_capacities import CARRIAGE_CAPACITIES
 from packages.resonance_shared.carriage_parameters import CARRIAGE_TYPES, normalize_carriage_pool
 
 from ._freight_action_journal import FreightJournalError
-from ._train_carriage_catalog import CARRIAGE_NAMES, PROTECTED_HEAD_CARRIAGES
+from ._train_carriage_catalog import CARRIAGE_NAMES, PROTECTED_HEAD_CARRIAGE_COUNT
 
 
 COUNT_TASK = "tasks:read_train_carriage_counts_pc.yaml:read_train_carriage_counts_pc"
@@ -79,7 +79,7 @@ def validate_carriage_snapshot(result):
         if (not isinstance(protected, Mapping) or protected.get("车长室") != 1
                 or any(name not in counts or type(count) is not int or not 0 <= count <= counts[name]
                        for name, count in protected.items())
-                or sum(protected.values()) != min(total, len(PROTECTED_HEAD_CARRIAGES))):
+                or sum(protected.values()) not in (min(total, 3), min(total, PROTECTED_HEAD_CARRIAGE_COUNT))):
             raise ValueError("开局盘点返回的固定车厢数量无效")
     train_capacity = result.get("train_capacity")
     _validate_train_capacity(train_capacity, total)
@@ -211,7 +211,10 @@ class CarriageStock:
     def __init__(self, snapshot, carriage_pool, *, cargo_capacity, seat_capacity=None):
         pool = normalize_carriage_pool(carriage_pool)
         counts, garage, train_capacity, garage_free = validate_carriage_snapshot(snapshot)
-        protected = snapshot.get("protected_carriage_counts", dict.fromkeys(PROTECTED_HEAD_CARRIAGES, 1))
+        protected = snapshot.get("protected_carriage_counts", {})
+        if sum(protected.values()) != min(snapshot["total_carriages"], PROTECTED_HEAD_CARRIAGE_COUNT):
+            # Older receipts cannot identify the full protected group by position.
+            protected = counts
         self.mounted = tuple(counts[name] for name in CARRIAGE_NAMES)
         self.fixed = []
         self.stock = []

@@ -10,6 +10,7 @@ from plans.resonance_pc.src.actions import train_formation_pc_actions as formati
 
 GUARD = "护卫队车厢"
 FREIGHT = "重型货厢"
+HEAD = ["车长室", "基础客厢", "标准货厢", GUARD]
 
 
 def _frame(mounted, garage, *, counter=None, offset=0):
@@ -53,11 +54,11 @@ def _replay(monkeypatch, before, after_click):
 
 @pytest.mark.parametrize("unloading", [True, False])
 def test_carriage_edit_retries_at_the_current_position_when_the_first_click_is_ignored(monkeypatch, unloading):
-    mounted, garage = ["车长室", GUARD], [FREIGHT]
+    mounted, garage = [*HEAD, GUARD], [FREIGHT]
     before = _frame(mounted, garage)
     shifted = _frame(mounted, garage, offset=12)
     # The saved counter sometimes stays at its old value while the draft changes.
-    changed = (_frame(mounted[:1], [FREIGHT, GUARD], counter=1) if unloading
+    changed = (_frame(HEAD, [FREIGHT, GUARD], counter=1) if unloading
                else _frame([*mounted, FREIGHT], [], counter=1))
     change, clicks = _replay(monkeypatch, before, lambda attempts, _: shifted if attempts == 1 else changed)
     original = Counter(garage)
@@ -67,13 +68,13 @@ def test_carriage_edit_retries_at_the_current_position_when_the_first_click_is_i
     assert used == (2 if unloading else 0)
     assert cars == (Counter([FREIGHT, GUARD]) if unloading else Counter())
     assert original == Counter([FREIGHT])
-    x, y = (500, 322) if unloading else (95, 617)
+    x, y = (1250, 322) if unloading else (95, 617)
     assert [point for point, _ in clicks] == [(x, y), (x + 12, y)]
 
 
 @pytest.mark.parametrize("unloading", [True, False])
 def test_carriage_edit_allows_only_three_additional_clicks(monkeypatch, unloading):
-    before = _frame(["车长室", GUARD], [FREIGHT])
+    before = _frame([*HEAD, GUARD], [FREIGHT])
     change, clicks = _replay(monkeypatch, before, lambda *_: before)
 
     with pytest.raises(StopTaskException, match="未确认车库数量或车厢装卸结果"):
@@ -84,8 +85,8 @@ def test_carriage_edit_allows_only_three_additional_clicks(monkeypatch, unloadin
 
 
 def test_carriage_edit_waits_for_a_delayed_result_once_observed(monkeypatch):
-    before = _frame(["车长室", GUARD], [FREIGHT])
-    changed = _frame(["车长室"], [FREIGHT, GUARD])
+    before = _frame([*HEAD, GUARD], [FREIGHT])
+    changed = _frame(HEAD, [FREIGHT, GUARD])
 
     def after_click(_, elapsed):
         return changed if elapsed < .1 or elapsed >= 3 else before
@@ -102,11 +103,25 @@ def test_carriage_edit_waits_for_a_delayed_result_once_observed(monkeypatch):
     ([FREIGHT], 1),
 ])
 def test_carriage_edit_leaves_an_unconfirmed_changed_draft_for_inspection(monkeypatch, observed_garage, counter):
-    before = _frame(["车长室", GUARD], [FREIGHT])
-    changed = _frame(["车长室"], observed_garage, counter=counter)
+    before = _frame([*HEAD, GUARD], [FREIGHT])
+    changed = _frame(HEAD, observed_garage, counter=counter)
     change, clicks = _replay(monkeypatch, before, lambda *_: changed)
 
     with pytest.raises(StopTaskException, match="未确认车库数量或车厢装卸结果"):
         change._edit_carriage(True, 1, Counter([FREIGHT]))
 
     assert len(clicks) == 1
+
+
+def test_carriage_edit_refuses_a_type_present_only_in_number_four(monkeypatch):
+    mounted = [*HEAD, FREIGHT]
+    before = _frame(mounted, [FREIGHT])
+    change, clicks = _replay(monkeypatch, before, lambda *_: before)
+
+    with pytest.raises(StopTaskException) as refusal:
+        change.plan_edits(mounted, 6, 1, 6, Counter([FREIGHT]))
+    assert refusal.value.details["code"] == "formation_preflight_mounted"
+
+    with pytest.raises(StopTaskException, match="列车上未找到可卸下的"):
+        change.find_unload()
+    assert not clicks
