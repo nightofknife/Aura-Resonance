@@ -13,8 +13,9 @@ from tests.unit.test_resonance_pc_sparkling_water_trade import harness, run_full
 def _snapshot(garage_capacity=4):
     counts = dict.fromkeys(CARRIAGE_NAMES, 0)
     return {
-        "success": True, "page_state": "city_main", "train_capacity": 4, "total_carriages": 4,
-        "carriage_counts": {**counts, "车长室": 1, "重型货厢": 2, "基础客厢": 1},
+        "success": True, "page_state": "city_main", "train_capacity": 5, "total_carriages": 5,
+        "carriage_counts": {**counts, "车长室": 1, "重型货厢": 2, "基础客厢": 1, "标准货厢": 1},
+        "protected_carriage_counts": {"车长室": 1, "重型货厢": 1, "基础客厢": 1, "标准货厢": 1},
         "garage_counts": {**counts, "基础客厢": 1, "标准货厢": 1},
         "garage_used": 2, "garage_capacity": garage_capacity,
     }
@@ -23,9 +24,10 @@ def _snapshot(garage_capacity=4):
 def test_default_stock_plans_with_the_spare_and_respects_both_capacities():
     stock = CarriageStock(_snapshot(), {}, cargo_capacity=1000, seat_capacity=64)
     chosen, = [c for c in stock.candidates() if c["mounted"]["基础客厢"] == 2
-               and c["mounted"]["重型货厢"] == 1 and c["mounted"]["标准货厢"] == 0]
+               and c["mounted"]["重型货厢"] == 1 and c["mounted"]["标准货厢"] == 1]
     assert (chosen["cargo_capacity"], chosen["seat_capacity"], chosen["swap_count"]) == (930, 128, 1)
-    assert all(2 <= sum(c["mounted"].values()) <= 4 for c in stock.candidates())
+    assert all(c["mounted"]["标准货厢"] >= 1 and 4 <= sum(c["mounted"].values()) <= 5
+               for c in stock.candidates())
 
     full = CarriageStock(_snapshot(garage_capacity=2), {}, cargo_capacity=1000)
     assert [c["id"] for c in full.candidates()] == [full.current_id]
@@ -35,7 +37,7 @@ def test_limits_clip_to_stock_and_preserve_unlisted_carriages():
     pool = {"基础客厢": {"mounted": 0, "reserve": 9}, "重型货厢": {"mounted": 1, "reserve": 6}}
     stock = CarriageStock(_snapshot(), pool, cargo_capacity=1000)
     assert {(c["mounted"]["基础客厢"], c["mounted"]["重型货厢"], c["mounted"]["标准货厢"])
-            for c in stock.candidates()} == {(1, 2, 0), (1, 1, 0), (2, 1, 0)}
+            for c in stock.candidates()} == {(1, 2, 1), (1, 1, 1), (2, 1, 1)}
     disabled = CarriageStock(_snapshot(), {"基础客厢": 0}, cargo_capacity=1000)
     assert [c["id"] for c in disabled.candidates()] == [disabled.current_id]
 
@@ -58,6 +60,18 @@ def test_incomplete_garage_snapshot_cannot_supply_model_stock():
     snapshot = {**_snapshot(), "garage_used": 3}
     with pytest.raises(ValueError, match="车库盘点不完整"):
         CarriageStock(snapshot, {"基础客厢": 4}, cargo_capacity=1000)
+
+
+@pytest.mark.parametrize("legacy_protected", [None, {"车长室": 1, "重型货厢": 1, "基础客厢": 1}])
+def test_older_inventory_without_the_fourth_carriage_does_not_plan_unloads(legacy_protected):
+    snapshot = _snapshot()
+    snapshot.pop("protected_carriage_counts")
+    if legacy_protected is not None:
+        snapshot["protected_carriage_counts"] = legacy_protected
+
+    stock = CarriageStock(snapshot, {}, cargo_capacity=1000)
+
+    assert [c["id"] for c in stock.candidates()] == [stock.current_id]
 
 
 class _GarageReplay(TrainFormationBrowser):
