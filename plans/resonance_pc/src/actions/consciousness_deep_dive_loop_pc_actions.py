@@ -1,13 +1,11 @@
 """Loop bookkeeping/checkpoints only; child task orchestration lives in YAML."""
 import asyncio
 from uuid import uuid4
-import cv2
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.events import Event
 from packages.aura_core.observability.logging.core_logger import current_cid, logger
 from packages.aura_core.observability.runtime_trace import tracked_to_thread
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
-from packages.aura_core.scheduler.utils import resolve_base_path
 from packages.aura_core.utils.exceptions import StopTaskException
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
@@ -16,6 +14,7 @@ from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSP
 from ._deep_dive_opening_options import DEFAULT_DIVE_DEPTH, DEFAULT_OPENING_STRATEGY, validate_opening_options
 from ._deep_dive_board_progress import progress_reason
 from ._deep_dive_choice_progress import opening_reward
+from ._deep_dive_snapshots import remember_frame
 
 SCHEMA='resonance_pc.deep_dive_loop.v1'
 PROGRESS='task.resonance_pc_deep_dive_loop_progress'
@@ -61,7 +60,7 @@ def _counts_towards_target(result, count_failed_runs):
 
 async def save(state,store,bus):
     state['sequence']+=1
-    await store.set(state['session_key'],dict(state))
+    await store.set(state['session_key'], dict(state), persist=False)
     if bus:
         payload = {key: state[key] for key in (
             'cid', 'sequence', 'loop_count', 'count_failed_runs', 'dive_depth', 'opening_strategy', 'strategy',
@@ -107,10 +106,7 @@ async def _validate_visual_home(app, state):
         if image is None or observe(image)['scene'] != 'activity_home':
             state.update(status='blocked', reason='完整循环必须从识海深潜活动首页启动')
             if image is not None:
-                path = resolve_base_path() / 'logs/deep_dive_loop' / state['session_key'].split(':')[-1] / 'start_blocked.png'
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if cv2.imwrite(str(path), cv2.cvtColor(image, cv2.COLOR_RGB2BGR)):
-                    state['last_frame'] = str(path)
+                state['last_frame'] = remember_frame(image, 'start_blocked.png', scope=state['session_key']) or ''
             return
         await asyncio.sleep(.35)
 

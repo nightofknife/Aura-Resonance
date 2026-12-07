@@ -6,7 +6,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
-from uuid import uuid4
 
 from packages.aura_core.scheduler.run_control import business_monotonic
 from packages.aura_core.api import action_info, requires_services
@@ -15,7 +14,6 @@ from packages.aura_core.observability.events import Event
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.runtime_trace import tracked_to_thread
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
-from packages.aura_core.scheduler.utils import resolve_base_path
 from packages.aura_core.utils.exceptions import StopTaskException
 
 from ....aura_base.src.actions.input_actions import click as aura_click
@@ -393,15 +391,13 @@ async def _confirm_opening_strategy(app: Any, strategy: str) -> dict[str, Any]:
     raise ConsciousnessDeepDiveError("deep_dive_opening_strategy_not_confirmed", reason)
 
 
-async def _save_opening_failure(app: Any) -> str:
+async def _remember_opening_failure(app: Any) -> str:
+    from ._deep_dive_snapshots import remember_frame
+
     try:
         capture = await app.capture_async()
-        if capture.success and capture.image is not None:
-            path = resolve_base_path() / "logs" / "deep_dive_loop" / uuid4().hex / "entry_blocked.png"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            capture.save(str(path))
-            if path.is_file():
-                return str(path)
+        if capture.success:
+            return remember_frame(capture.image, 'entry_blocked.png') or ''
     except Exception as exc:
         logger.warning("[DeepDiveEntry] Could not save blocked entry frame: %s", exc)
     return ""
@@ -617,7 +613,7 @@ async def resonance_pc_consciousness_deep_dive_enter_stage(
             "reason": exc.message,
             "reason_code": exc.code,
             "detail": exc.detail,
-            "last_frame": await _save_opening_failure(app),
+            "last_frame": await _remember_opening_failure(app),
             "dive_depth": dive_depth,
             "opening_strategy": opening_strategy,
         }

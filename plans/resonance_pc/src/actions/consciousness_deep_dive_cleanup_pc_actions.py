@@ -8,11 +8,11 @@ import cv2
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.runtime_trace import tracked_to_thread
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
-from packages.aura_core.scheduler.utils import resolve_base_path
 from packages.aura_core.utils.exceptions import StopTaskException
 from ....aura_base.src.actions.input_actions import click as aura_click
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._deep_dive_cleanup_vision import observe
+from ._deep_dive_snapshots import remember_frame
 
 SCHEMA='resonance_pc.deep_dive_cleanup.v1'
 SETTLEMENT_CONTROLS = {
@@ -81,7 +81,7 @@ async def initialize_cleanup(state_store=None):
     key='deep_dive_cleanup:'+uuid4().hex
     state={'schema':SCHEMA,'session_key':key,'status':'running','progress_at':time.time(),
            'stable':0,'last_scene':'','page_state':'unknown','reason':'','trace':[], 'last_frame':''}
-    await state_store.set(key,state)
+    await state_store.set(key, state, persist=False)
     return {'session_key':key,'status':'running'}
 
 
@@ -103,13 +103,8 @@ async def _advance_cleanup_visual(session_key:str,app=None,state_store=None):
         except StopTaskException:raise
         except Exception as exc:state.update(status='blocked',reason='收尾点击失败：'+str(exc))
     if state['status'] in {'completed','blocked'} and image is not None:
-        folder=resolve_base_path()/'logs/deep_dive_cleanup'/session_key.split(':')[-1]
-        folder.mkdir(parents=True,exist_ok=True)
-        path=folder/(state['status']+'.png')
-        if not cv2.imwrite(str(path),cv2.cvtColor(image,cv2.COLOR_RGB2BGR)):
-            raise RuntimeError('无法保存收尾截图')
-        state['last_frame']=str(path)
-    await state_store.set(session_key,copy.deepcopy(state))
+        state['last_frame'] = remember_frame(image, state['status'] + '.png', scope=session_key) or ''
+    await state_store.set(session_key, copy.deepcopy(state), persist=False)
     if state['status']=='running':await asyncio.sleep(.35)
     return {'status':state['status'],'scene':o['scene'],'action':action}
 
@@ -188,14 +183,10 @@ async def advance_cleanup(session_key: str, app=None, state_store=None):
         try:
             capture = await tracked_to_thread(app.capture)
             if capture.success and capture.image is not None:
-                folder = resolve_base_path() / 'logs/deep_dive_cleanup' / session_key.split(':')[-1]
-                folder.mkdir(parents=True, exist_ok=True)
-                path = folder / (state['status'] + '.png')
-                if cv2.imwrite(str(path), cv2.cvtColor(capture.image, cv2.COLOR_RGB2BGR)):
-                    state['last_frame'] = str(path)
+                state['last_frame'] = remember_frame(capture.image, state['status'] + '.png', scope=session_key) or ''
         except (TargetRuntimeError, OSError, cv2.error):
             pass
-    await state_store.set(session_key, copy.deepcopy(state))
+    await state_store.set(session_key, copy.deepcopy(state), persist=False)
     if state['status'] == 'running':
         await asyncio.sleep(.35)
     return {'status': state['status'], 'scene': scene, 'action': action}

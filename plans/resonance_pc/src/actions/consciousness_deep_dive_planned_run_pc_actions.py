@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from contextvars import ContextVar
-from datetime import datetime
 import json
 import math
 from numbers import Integral
@@ -14,14 +13,12 @@ import time
 from typing import Any
 from uuid import uuid4
 
-import cv2
 import numpy as np
 
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.observability.events import Event
 from packages.aura_core.observability.logging.core_logger import current_cid, logger
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
-from packages.aura_core.scheduler.utils import resolve_base_path
 from packages.aura_core.utils.exceptions import StopTaskException
 from packages.resonance_shared.deep_dive_interval import (
     INTERVAL_PANELS, interval_candidate, normalize_interval_policy, purchase_observed,
@@ -35,6 +32,7 @@ from ._deep_dive_planned_run_vision import (
     BOARD_SCENES, NODE_EVENT_TYPES, TURN_FIELDS, enrich_observation, observe, read_hud,
 )
 from .consciousness_deep_dive_scan_pc_actions import reset_layout_view
+from ._deep_dive_snapshots import remember_frame, store_snapshot
 from ._deep_dive_native_layout import NODE_INFO, layout_from_board, native_cell_for_slot
 from ._deep_dive_native_choices import is_formation_page, observe_choice
 from ._deep_dive_choice_target import native_control, native_key
@@ -231,26 +229,24 @@ def _invalidate(state, reason):
     state['hud_stable'] = 0
 
 
-def _directory(state):
-    return Path(state['output_dir'])
+def _snapshot_scope(state):
+    if 'snapshot_scope' not in state:
+        state['snapshot_scope'] = state.get('session_key') or uuid4().hex
+    return state['snapshot_scope']
 
 
-def _write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + '.writing')
-    temporary.write_text(json.dumps(_jsonable(value), ensure_ascii=False, indent=2), encoding='utf-8')
-    temporary.replace(path)
+def _remember_json(state, name, value):
+    data = json.dumps(_jsonable(value), ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return store_snapshot(data, name=name, scope=_snapshot_scope(state))
 
 
 def _frame(state, image, name):
     if image is None:
         return None
-    path = _directory(state) / 'frames' / (datetime.now().strftime('%H%M%S_%f') + '_' + name + '.png')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not cv2.imwrite(str(path), cv2.cvtColor(image, cv2.COLOR_RGB2BGR)):
-        raise OSError('无法保存识海深潜截图')
-    state['last_frame'] = str(path)
-    return str(path)
+    reference = remember_frame(image, f'frames/{time.time_ns()}_{name}.png', scope=_snapshot_scope(state))
+    if reference is not None:
+        state['last_frame'] = reference
+    return reference
 
 
 async def _capture_run_evidence(state, app, name):
@@ -277,7 +273,7 @@ def _summary(state, *, for_desktop=False):
     keys = ('schema', 'session_key', 'cid', 'parent_cid', 'sequence', 'status', 'phase', 'reason', 'strategy',
             'plane_index', 'planes_completed', 'turns_completed', 'rounds_remaining',
             'scan_epoch', 'map_revision', 'known_cells', 'terminal_reached', 'terminal',
-            'outcome', 'final_frame', 'last_frame', 'output_dir', 'json_path', 'report_path',
+            'outcome', 'final_frame', 'last_frame', 'output_dir', 'report_path',
             'latest_scan', 'latest_plan', 'reward_ledger', 'recognition_elapsed_sec',
             'scan_route', 'scan_time_budget_sec', 'post_scan_recognition_elapsed_sec','scan_progress',
             'observed_party', 'observed_formation', 'encounter_level')
@@ -320,7 +316,7 @@ async def _publish(state, event_bus):
 
 def _progress_payload(state):
     payload = _summary(state, for_desktop=True)
-    # Reports stay on disk. Desktop receives the observed game fields only.
+    # Desktop receives the observed game fields only.
     payload['reason'] = desktop_board.progress_reason(payload.get('reason'))
     scan = state.get('scan_progress') or {}
     if type(scan.get('view_index')) is int:
@@ -349,8 +345,7 @@ def _progress_payload(state):
 async def _save(state, state_store, event_bus=None):
     state['sequence'] += 1
     clean = _jsonable(state)
-    await state_store.set(state['session_key'], clean)
-    _write_json(Path(state['json_path']), clean)
+    await state_store.set(state['session_key'], clean, persist=False)
     await _publish(state, event_bus)
 
 
@@ -584,7 +579,7 @@ def _commit_action(state, evidence):
         'action_id', 'kind', 'destination_slot', 'rotation_id', 'snapshot_version',
         'target_occupant', 'confirmed_at', 'outcome', 'confirmation_evidence')}
     state['actions'].append(record)
-    _write_json(_directory(state) / 'operations' / action['action_id'] / 'action.json', action)
+    _remember_json(state, f"operations/{action['action_id']}/action.json", action)
     state['pending_action'] = None
     state['map_revision'] += 1
     _log(state, 'action_confirmed', action=record)
@@ -719,8 +714,6 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
     if app is None or state_store is None:
         raise RuntimeError('app and state_store are required')
     key = 'deep_dive_planned_run:' + uuid4().hex
-    directory = resolve_base_path() / 'logs' / 'deep_dive_planned_run' / key.split(':')[-1]
-    directory.mkdir(parents=True, exist_ok=False)
     run_cid = context.data.get('cid') if context is not None else current_cid()
     state = dict(schema=SCHEMA, session_key=key, cid=str(run_cid or ''), sequence=0,
                  parent_cid=str(context.data.get('parent_cid') or '') if context is not None else '',
@@ -737,7 +730,7 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
                  operation_frame=None, wide_reference=None,
                  event_stack=[], event_history=[], actions=[], reward_ledger={}, collected_count=0,
                  terminal_reached=False, terminal=None, outcome='unknown', final_frame=None, last_frame=None,
-                 output_dir=str(directory), json_path=str(directory / 'session.json'), report_path=str(directory / 'report.md'),
+                 output_dir=f'memory://{key}', report_path=None,
                  input_owner=None, hud_stable=0, terminal_stable=0, scene_stable=0,
                  awaiting_plane_end=False, enemy_seen=False, observation_backend='bridge')
     try:
@@ -1169,11 +1162,10 @@ async def _scan_turn(state, app, state_store, event_bus, hud):
     state['scan_epoch'] += 1
     state.update(scan_start_hud=deepcopy(hud), input_owner=None, known_cells=layout['known_cells'],
                  layout=None, plan=None, operation_frame=None)
-    path = _directory(state) / 'scans' / f"{state['scan_epoch']:04d}" / 'layout.json'
-    _write_json(path, layout)
+    snapshot = _remember_json(state, f"scans/{state['scan_epoch']:04d}/layout.json", layout)
     state['recognition_elapsed_sec'] = time.monotonic() - started
     state['latest_scan'] = dict(status=layout['status'], recognition_backend='bridge',
-                                known_cells=layout['known_cells'], json_path=str(path),
+                                known_cells=layout['known_cells'], json_path=snapshot,
                                 total_elapsed_sec=state['recognition_elapsed_sec'])
     state['post_scan_recognition_elapsed_sec'] = 0.
     state['scan_candidate'] = _compact_layout(layout, state)
@@ -1239,11 +1231,10 @@ async def _plan(state, state_store, event_bus):
     # Supplemental recognition can rebind an executable primitive to a newer
     # map. Its original probability and move sequence still describe this map.
     result['evidence_version'] = dict(result['snapshot_version'])
-    plan_path = _directory(state) / 'plans' / f"{state['scan_epoch']:04d}.json"
-    _write_json(plan_path, result)
+    snapshot = _remember_json(state, f"plans/{state['scan_epoch']:04d}.json", result)
     state['latest_plan'] = dict(status=result.get('status'), metrics=result.get('metrics'),
                                 solver=result.get('solver'), computation_elapsed_sec=result.get('computation_elapsed_sec'),
-                                next_action=result.get('next_action'), json_path=str(plan_path))
+                                next_action=result.get('next_action'), json_path=snapshot)
     if result.get('status') == 'waiting_enemy':
         _enemy_wait(state, actions_exhausted=True)
         return
@@ -1443,7 +1434,7 @@ async def _operate_native(state, app, image, observation, action):
         _stop(state, 'native_operation:' + status, image)
         return
     action['evidence'].append(dict(source='bridge', command=command, status=status, at=time.time()))
-    _write_json(_directory(state) / 'operations' / action['action_id'] / 'action.json', action)
+    _remember_json(state, f"operations/{action['action_id']}/action.json", action)
 
 
 async def _operation(state, app, image, observation):
@@ -1471,7 +1462,7 @@ async def _operation(state, app, image, observation):
             state['pending_action'] = _jsonable(working)
             if working.get('frame'):
                 state['operation_frame'] = _jsonable(working['frame'])
-            _write_json(_directory(state) / 'operations' / working['action_id'] / 'action.json', working)
+            _remember_json(state, f"operations/{working['action_id']}/action.json", working)
         return
     state['pending_action'] = _jsonable(working)
     if status == 'entry_selected':
@@ -2383,7 +2374,7 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
         state['input_owner'] = 'wide_reset'
         try:
             reset = await reset_layout_view(
-                app, _directory(state) / 'wide_reference' / f"{state['scan_epoch']:04d}",
+                app, snapshot_scope=f"{_snapshot_scope(state)}/wide_reference/{state['scan_epoch']:04d}",
                 time_budget_sec=10, observe_fn=observe, cancel_check=_cancel_check)
         finally:
             state['input_owner'] = None
@@ -2422,7 +2413,7 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
         state['wide_reference'] = _jsonable(reference)
         state.pop('wide_reference_stability', None)
         state.pop('last_mapping_reason', None)
-        _write_json(_directory(state) / 'wide_reference' / f"{state['scan_epoch']:04d}.json", reference)
+        _remember_json(state, f"wide_reference/{state['scan_epoch']:04d}.json", reference)
         _frame(state, image, 'wide_reference')
         _phase(state, 'planning')
         return
@@ -2451,7 +2442,7 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
         state.pop('registration_anchor_session', None)
         state['wide_reference'] = None
         state.pop('wide_reference_stability', None)
-        _write_json(_directory(state)/'wide_reference'/f"{state['scan_epoch']:04d}_anchor_reads.json", reading)
+        _remember_json(state, f"wide_reference/{state['scan_epoch']:04d}_anchor_reads.json", reading)
         # reading_only cannot authorize an action: rebuild with all original
         # three-face known-anchor and fresh-stability gates on the new atlas.
         _phase(state, 'wide_reference')
@@ -2498,7 +2489,7 @@ async def _advance_state(state, app, state_store, event_bus, image, observation,
         state.pop('required_cells', None)
         state.pop('required_reference_stability', None)
         state['plan']['snapshot_version'] = directed.snapshot_version(_snapshot(state))
-        _write_json(_directory(state) / 'wide_reference' / f"{state['scan_epoch']:04d}_requested.json", promoted)
+        _remember_json(state, f"wide_reference/{state['scan_epoch']:04d}_requested.json", promoted)
         _begin_planned_action(state, state['plan']['next_action'])
         return
     if state['phase'] == 'planning':
@@ -2539,12 +2530,11 @@ def _report(state):
     text += '\n\n本记录描述本次自动流程状态；到达结算与游戏通关分别记录。\n'
     text += '\n灵感账本依据已确认的地图灵感任务进度，不代表全部战斗货币奖励。\n'
     from packages.aura_core.observability.logging.coordinator import get_current_log_path
-    text += '\n- [完整会话](session.json)\n'
-    text += f"- 动作与事件：统一日志 {get_current_log_path() or '未配置'}，CID {state.get('cid')}\n"
-    if summary.get('final_frame') or summary.get('last_frame'):
-        path = Path(summary.get('final_frame') or summary['last_frame'])
-        text += '\n![最后画面](' + path.relative_to(_directory(state)).as_posix() + ')\n'
-    Path(state['report_path']).write_text(text, encoding='utf-8')
+    text += f"\n- 动作与事件：统一日志 {get_current_log_path() or '未配置'}，CID {state.get('cid')}\n"
+    frame = summary.get('final_frame') or summary.get('last_frame')
+    if frame:
+        text += f'\n![最后画面]({frame})\n'
+    state['report_path'] = store_snapshot(text.encode('utf-8'), name='report.md', scope=_snapshot_scope(state))
 
 
 def _record_formation_wait(state, observation):

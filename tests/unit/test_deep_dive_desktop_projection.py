@@ -222,7 +222,7 @@ def test_loop_victory_counts_only_a_verified_win_even_when_failures_count():
                           stage='ready', status='running', run_index=0, attempt_index=0, wins=0,
                           completed_runs=0, reason='', reason_code='', last_frame='', last_result={})
         async def get(self, key): return self.s
-        async def set(self, key, value): self.s = value
+        async def set(self, key, value, *, persist=True): self.s = value
 
     async def replay():
         store = Store()

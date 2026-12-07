@@ -1,16 +1,19 @@
 """Four-view route protection and public task forwarding; no game resources."""
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
+from packages.aura_core.context.persistence.store_service import StateStoreService, volatile_state_owner
 from packages.aura_core.scheduler.validation import InputValidator
 from plans.resonance_pc.src.actions import consciousness_deep_dive_planned_run_pc_actions as flow
 from plans.resonance_pc.src.actions._deep_dive_scan_budget import (
     SCAN_ROUTES, resolve_scan_budget, post_scan_recognition_budget,
 )
+from plans.resonance_pc.src.actions._deep_dive_snapshots import read_snapshot
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,8 +56,7 @@ class WindowSizeOnly:
 
 @pytest.mark.parametrize('route,expected', [('cells', 90.), ('four_views', 300.)])
 @pytest.mark.parametrize('debug', [False])
-def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, route, expected, debug):
-    saved = {}
+def test_initialize_keeps_normalized_budget_in_memory(tmp_path, monkeypatch, route, expected, debug):
     bridge_calls = []
 
     def read_screen(*_args):
@@ -69,21 +71,41 @@ def test_initialize_persists_normalized_route_and_budget(tmp_path, monkeypatch, 
         bridge_calls.append('capture')
         return SimpleNamespace(success=False)
 
-    async def save(key, state):
-        saved[key] = state
-
     bridge = SimpleNamespace(read_deep_dive_screen=read_screen, execute_deep_dive_action=execute)
     app = SimpleNamespace(controller=SimpleNamespace(bridge=bridge), capture_async=capture_evidence)
-    monkeypatch.setattr(flow, 'resolve_base_path', lambda: tmp_path)
     monkeypatch.setattr(flow.logger, 'is_debug_enabled', lambda: debug)
-    outcome = asyncio.run(flow.initialize_deep_dive_planned_run(scan_route=route,
-        app=app, state_store=SimpleNamespace(set=save)))
-    assert outcome['status'] == 'running'
+    store_path = tmp_path / 'state.json'
+    store = StateStoreService({'state_store': {'type': 'file', 'path': str(store_path)}})
+
+    async def run():
+        token = volatile_state_owner.set('planned_run')
+        try:
+            outcome = await flow.initialize_deep_dive_planned_run(scan_route=route, app=app, state_store=store)
+        finally:
+            volatile_state_owner.reset(token)
+        key = outcome['session_key']
+        state = await store.get(key)
+        assert outcome['status'] == 'running'
+        assert (await store.get_all_data())[key] == state
+        assert not store_path.exists()
+        token = volatile_state_owner.set('child')
+        try:
+            await store.set(key, state, persist=False)
+        finally:
+            volatile_state_owner.reset(token)
+        await store.release_volatile('child')
+        assert await store.get(key) == state
+        await store.set('unrelated', {'enabled': True})
+        assert key not in store_path.read_text(encoding='utf-8')
+        await store.release_volatile('planned_run')
+        assert await store.get(key) is None
+        return state
+
+    state = asyncio.run(run())
     expected_calls = ['read_screen', 'normalize']
     if debug:
         expected_calls.append('capture')
     assert bridge_calls == expected_calls
-    state = saved[outcome['session_key']]
     assert state['observation_backend'] == 'bridge'
     assert state['scan_route'] == route and state['scan_time_budget_sec'] == expected
     assert state['post_scan_recognition_elapsed_sec'] == 0.
@@ -124,7 +146,8 @@ def test_scan_turn_uses_native_board_with_legacy_route_settings(tmp_path, monkey
     assert state['scan_candidate']['player_cell'] == dict(face='F', row=1, col=0)
     assert state['scan_candidate']['singularity_cell'] == dict(face='F', row=1, col=2)
     assert state['layout'] is None and state['input_owner'] is None
-
+    first_scan = state['latest_scan']['json_path']
+    assert json.loads(read_snapshot(first_scan))['player_cell'] == dict(face='F', row=1, col=0)
     state.update(phase='enemy_wait', waiting_round=5, plane_turns=0, map_revision=0, pose_epoch=0,
                  layout=state['scan_candidate'], plan={'status': 'solved'})
     hud['rounds_remaining'] = 4
@@ -140,6 +163,8 @@ def test_scan_turn_uses_native_board_with_legacy_route_settings(tmp_path, monkey
     assert state['layout'] is None and state['plan'] is None
     assert state['scan_candidate']['player_cell'] == dict(face='F', row=1, col=1)
     assert state['scan_candidate']['native_board']['turn']['rounds_remaining'] == 4
+    assert state['latest_scan']['json_path'] != first_scan
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('route,captures', [('four_views', 1)])
