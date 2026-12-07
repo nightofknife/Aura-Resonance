@@ -2,10 +2,12 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import numpy as np
 import pytest
 
 from plans.resonance_pc.src.actions import consciousness_deep_dive_pc_actions as entry
 from plans.resonance_pc.src.actions._deep_dive_choice_progress import opening_reward
+from plans.resonance_pc.src.actions._deep_dive_snapshots import read_snapshot
 
 
 class Replay:
@@ -34,7 +36,6 @@ def test_opening_public_action_publishes_observed_choices_and_terminal_receipt(m
     for name in ('_open_depth_page', '_start_at_depth', '_confirm_opening_strategy', '_click_until_original_absent'):
         monkeypatch.setattr(entry, name, AsyncMock(return_value={}))
     monkeypatch.setattr(entry, 'aura_sleep', AsyncMock())
-    monkeypatch.setattr(entry, '_save_opening_failure', AsyncMock(return_value=''))
     if arrives:
         destination = AsyncMock(return_value=(entry._BOARD_READY, SimpleNamespace(found=True)))
     else:
@@ -42,7 +43,8 @@ def test_opening_public_action_publishes_observed_choices_and_terminal_receipt(m
     monkeypatch.setattr(entry, '_wait_for_boon_destination', destination)
     replay = Replay()
     bus = SimpleNamespace(publish=AsyncMock())
-    app = SimpleNamespace(controller=SimpleNamespace(bridge=replay))
+    capture = SimpleNamespace(success=True, image=np.zeros((32, 32, 3), dtype=np.uint8))
+    app = SimpleNamespace(controller=SimpleNamespace(bridge=replay), capture_async=AsyncMock(return_value=capture))
     scope = SimpleNamespace(data={'cid': 'entry', 'parent_cid': 'cycle'})
     result = asyncio.run(entry.resonance_pc_consciousness_deep_dive_enter_stage(
         app=app, engine=object(), vision=object(), context=scope, event_bus=bus))
@@ -68,6 +70,7 @@ def test_opening_public_action_publishes_observed_choices_and_terminal_receipt(m
         assert {k: v for k, v in receipt.items() if k != 'receipt_sequence'} == recovered
     else:
         assert result['status'] == 'blocked' and panels[-1]['state'] == 'submitted'
+        assert read_snapshot(result['last_frame']).startswith(b'\x89PNG\r\n\x1a\n')
     # Publishing / restoring the same observations adds no calls to the current interaction loop.
     baseline = Replay()
     asyncio.run(entry._submit_opening_boon(baseline))

@@ -27,7 +27,7 @@ import yaml
 from packages.aura_core.config.template import TemplateRenderer
 from packages.aura_core.context.plan import PlanContext, current_plan_name
 from packages.aura_core.context.persistence.strategy import NoPersistence, StateStorePersistence
-from packages.aura_core.context.persistence.store_service import StateStoreService
+from packages.aura_core.context.persistence.store_service import StateStoreService, volatile_state_owner
 from packages.aura_core.context.state.planner import StatePlanner
 from packages.aura_core.observability.events import Event, EventBus
 from packages.aura_core.observability.logging.core_logger import logger
@@ -315,6 +315,7 @@ class Orchestrator:
         framework_data = None
         root_context = None
         error_details = None
+        owner_token = volatile_state_owner.set(cid)
 
         try:
             task_file_data = await self._load_task_file(task_file_path)
@@ -442,6 +443,8 @@ class Orchestrator:
             )
 
         finally:
+            volatile_state_owner.reset(owner_token)
+            await self.state_store.release_volatile(cid)
             refs = collect_node_evidence(framework_data)
             if isinstance(error_details, dict):
                 from packages.aura_core.observability.failure_evidence import evidence_from

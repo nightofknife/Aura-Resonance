@@ -8,12 +8,16 @@
 import asyncio
 import json
 import os
+from contextvars import ContextVar
 from typing import Any, Dict
 
 from ...api import requires_services, service_info
 from ...config.service import ConfigService
 from packages.aura_core.observability.logging.core_logger import logger
-from packages.aura_core.observability.events import Event, EventBus
+from packages.aura_core.observability.events import Event
+
+
+volatile_state_owner: ContextVar[str | None] = ContextVar("volatile_state_owner", default=None)
 
 
 @service_info(alias="state_store", public=True)
@@ -36,6 +40,8 @@ class StateStoreService:
         self._config = config
         self._filepath: str = ""
         self._data: Dict[str, Any] = {}
+        self._volatile_data: Dict[str, Any] = {}
+        self._volatile_owners: Dict[str, str | None] = {}
         self._lock = asyncio.Lock()
         self._initialized = False
         self._event_bus = None
@@ -118,20 +124,29 @@ class StateStoreService:
             Any: 查找到的值或默认值。
         """
         if not self._initialized: await self.initialize()
-        return self._data.get(key, default)
+        return self._volatile_data.get(key, self._data.get(key, default))
 
-    async def set(self, key: str, value: Any):
-        """在状态存储中异步设置一个值，并立即触发保存操作。
+    async def set(self, key: str, value: Any, *, persist: bool = True):
+        """设置状态。仅持久化状态会写入状态文件。
 
         Args:
             key (str): 要设置的键。
             value (Any): 要设置的值。
+            persist (bool): 设为 False 时只保存在当前进程内。
         """
         if not self._initialized: await self.initialize()
         async with self._lock:
-            old_value = self._data.get(key)
-            self._data[key] = value
-            await self._save()
+            old_value = self._volatile_data.get(key, self._data.get(key))
+            if persist:
+                self._volatile_data.pop(key, None)
+                self._volatile_owners.pop(key, None)
+                self._data[key] = value
+                await self._save()
+            else:
+                self._data.pop(key, None)
+                self._volatile_data[key] = value
+                # A nested task may update a session that belongs to its parent.
+                self._volatile_owners.setdefault(key, volatile_state_owner.get())
 
         if self._event_bus:
             await self._event_bus.publish(Event(
@@ -147,22 +162,35 @@ class StateStoreService:
         """
         if not self._initialized: await self.initialize()
         async with self._lock:
-            if key in self._data:
-                old_value = self._data[key]
-                del self._data[key]
+            if key in self._volatile_data:
+                old_value = self._volatile_data.pop(key)
+                self._volatile_owners.pop(key, None)
+            elif key in self._data:
+                old_value = self._data.pop(key)
                 await self._save()
+            else:
+                return
+        if self._event_bus:
+            await self._event_bus.publish(Event(
+                name="state.changed",
+                payload={"key": key, "old_value": old_value, "new_value": None, "deleted": True}
+            ))
 
-                if self._event_bus:
-                    await self._event_bus.publish(Event(
-                        name="state.changed",
-                        payload={"key": key, "old_value": old_value, "new_value": None, "deleted": True}
-                    ))
+    async def release_volatile(self, owner: str) -> None:
+        """Discard a finishing task's temporary state without writing to disk."""
+        if owner not in self._volatile_owners.values():
+            return
+        async with self._lock:
+            keys = [key for key, task in self._volatile_owners.items() if task == owner]
+            for key in keys:
+                del self._volatile_owners[key]
+                del self._volatile_data[key]
 
     async def get_all_data(self) -> Dict[str, Any]:
         """异步获取所有状态数据的副本。
 
         Returns:
-            一个包含所有持久化状态数据的字典。
+            一个包含持久化和内存状态的字典。
         """
         if not self._initialized: await self.initialize()
-        return self._data.copy()
+        return self._data | self._volatile_data

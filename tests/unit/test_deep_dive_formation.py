@@ -170,7 +170,7 @@ def test_last_rotation_hands_enemy_boss_formation_to_battle_once(
         pending_action=dict(action_id='rotation', kind='rotate', rotation_id=rotation_id,
                             phase='outcome_wait', before_hud=before, submitted=True,
                             preview_evidence=dict(status='matched', source='bridge')),
-        actions=[], event_stack=[], output_dir=str(tmp_path), json_path=str(tmp_path / 'session.json'),
+        actions=[], event_stack=[],
     )
     # The traces stop during formation entry. Reconstruct the post-collision
     # board from the planned destination and the ready panel from the logged battle ID.
@@ -368,7 +368,7 @@ def test_restart_requires_activity_home_and_does_not_use_run_quota(home_verified
                  completed_runs=0, run_index=1, stage='single', status='running',
                  last_frame='', last_result={})
     store.get.side_effect = lambda _: deepcopy(state)
-    store.set.side_effect = lambda _, value: state.update(value)
+    store.set.side_effect = lambda _, value, *, persist=True: state.update(value)
 
     async def run():
         await loop.checkpoint_loop('test', 'single', {'deep_dive_planned_run': dict(

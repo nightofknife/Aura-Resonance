@@ -771,6 +771,9 @@ def _write_cell_crops(result, output_dir):
 
 async def _reset_view(app, output_dir, deadline):
     """Require two ordinary-board observations and an actual reset UI match."""
+    from ._deep_dive_snapshots import remember_frame, store_snapshot
+
+    scope = (_SCAN_CONTROL.get() or {}).get('snapshot_scope')
     template_path = Path(__file__).resolve().parents[2] / "templates" / "deep_dive" / "deep_dive_layout" / "reset_view.png"
     template = cv2.imread(str(template_path), cv2.IMREAD_GRAYSCALE)
     mask = cv2.imread(str(template_path.with_name("reset_view_mask.png")), cv2.IMREAD_GRAYSCALE)
@@ -794,7 +797,10 @@ async def _reset_view(app, output_dir, deadline):
         if point is not None and math.dist(point, candidate) > 3:
             raise RuntimeError("reset_view_unstable")
         point = candidate
-        if not cv2.imwrite(str(output_dir / f"reset_before_{index}.png"), cv2.cvtColor(capture.image, cv2.COLOR_RGB2BGR)):
+        name = f'reset_before_{index}.png'
+        if output_dir is None:
+            remember_frame(capture.image, name, scope=scope)
+        elif not cv2.imwrite(str(output_dir / name), cv2.cvtColor(capture.image, cv2.COLOR_RGB2BGR)):
             raise OSError("reset_frame_save_failed")
         await _settle(.2)
     _cancel_check()
@@ -847,8 +853,12 @@ async def _reset_view(app, output_dir, deadline):
                             diagnostic=dict(stable=bool(settled),motion_px=shift,scale=scale,angle_deg=angle,inlier_ratio=ratio)
         stable = stable + 1 if diagnostic["stable"] else 0
         stability_rows.append(diagnostic)
-        (output_dir / "reset_observations.json").write_text(json.dumps(stability_rows,indent=2),encoding="utf-8")
-        cv2.imwrite(str(output_dir / "reset_after.png"),cv2.cvtColor(capture.image,cv2.COLOR_RGB2BGR))
+        if output_dir is None:
+            store_snapshot(json.dumps(stability_rows).encode('utf-8'), name='reset_observations.json', scope=scope)
+            remember_frame(capture.image, 'reset_after.png', scope=scope)
+        else:
+            (output_dir / "reset_observations.json").write_text(json.dumps(stability_rows,indent=2),encoding="utf-8")
+            cv2.imwrite(str(output_dir / "reset_after.png"),cv2.cvtColor(capture.image,cv2.COLOR_RGB2BGR))
         previous = gray
         if stable >= 3:
             return {"point": list(point), "stable_frames": 4, "stability": diagnostic}
@@ -1215,7 +1225,7 @@ async def run_layout_scan(app, *, max_steps=96, time_budget_sec=None, drag_step_
         _SCAN_CONTROL.reset(token)
 
 
-async def reset_layout_view(app, output_dir, *, time_budget_sec=10, observe_fn=None,
+async def reset_layout_view(app, *, snapshot_scope, time_budget_sec=10, observe_fn=None,
                             cancel_check=None):
     """Reset one ordinary board view and return evidence without scanning a map.
 
@@ -1225,15 +1235,15 @@ async def reset_layout_view(app, output_dir, *, time_budget_sec=10, observe_fn=N
     budget=float(time_budget_sec)
     if not math.isfinite(budget) or not 1<=budget<=60:
         raise ValueError('Invalid reset time budget')
-    directory=Path(output_dir)
-    directory.mkdir(parents=True,exist_ok=True)
+    from ._deep_dive_snapshots import remember_frame
+
     control=dict(observe_fn=observe_fn or observe_scene,cancel_check=cancel_check,
                  on_progress=None,latest_scene_observation=None,latest_frame_metadata={},
-                 interruption=None)
+                 interruption=None,snapshot_scope=snapshot_scope)
     token=_SCAN_CONTROL.set(control)
     started=time.monotonic()
     try:
-        reset=await _reset_view(app,directory,started+budget)
+        reset=await _reset_view(app,None,started+budget)
         _cancel_check()
         capture,freshness=await _capture_after_input(app)
         if not capture.success or capture.image is None:
@@ -1241,10 +1251,8 @@ async def reset_layout_view(app, output_dir, *, time_budget_sec=10, observe_fn=N
         observed=_observe(capture.image)
         if not _player_board(observed) or control.get('interruption') is not None:
             raise _SceneInterrupted('reset_final_scene:'+str(observed.get('scene')))
-        path=directory/'reset_verified.png'
-        if not cv2.imwrite(str(path),cv2.cvtColor(capture.image,cv2.COLOR_RGB2BGR)):
-            raise OSError('reset_verified_frame_save_failed')
-        return dict(success=True,reset=reset,last_frame=str(path),freshness=freshness,
+        frame=remember_frame(capture.image,'reset_verified.png',scope=snapshot_scope)
+        return dict(success=True,reset=reset,last_frame=frame,freshness=freshness,
                     latest_scene_observation=observed,
                     latest_frame_metadata=control['latest_frame_metadata'],
                     elapsed_sec=time.monotonic()-started)

@@ -15,13 +15,14 @@ from plans.resonance_pc.src.actions import consciousness_deep_dive_cleanup_pc_ac
 from plans.resonance_pc.src.actions import _deep_dive_cleanup_vision as cleanup_vision
 from plans.resonance_pc.src.actions._deep_dive_opening_vision import OpeningChoice
 from plans.resonance_pc.src.actions._deep_dive_runtime_events import advance_context, create_context
+from plans.resonance_pc.src.actions._deep_dive_snapshots import read_snapshot
 
 
 class Store:
     _initialized=True
     def __init__(self):self.data={}
     async def get(self,k):return copy.deepcopy(self.data.get(k))
-    async def set(self,k,v):self.data[k]=copy.deepcopy(v)
+    async def set(self,k,v,*,persist=True):self.data[k]=copy.deepcopy(v)
     async def delete(self,k):self.data.pop(k,None)
     async def get_all_data(self):return copy.deepcopy(self.data)
 
@@ -120,7 +121,7 @@ def card_pack_frame(*anchors):
     return frame
 
 
-def test_card_pack_ends_cleanup_and_unlimited_loop_without_clicking(tmp_path, monkeypatch):
+def test_card_pack_ends_cleanup_and_unlimited_loop_without_clicking(monkeypatch):
     screenshot = card_pack_frame('card_pack_swipe_prompt', 'card_pack_deep_dive_logo')
     inputs = []
     captures = []
@@ -139,7 +140,6 @@ def test_card_pack_ends_cleanup_and_unlimited_loop_without_clicking(tmp_path, mo
     async def pause(_):
         pass
 
-    monkeypatch.setattr(cleanup, 'resolve_base_path', lambda: tmp_path)
     monkeypatch.setattr(cleanup, 'aura_click', lambda **kwargs: inputs.append(kwargs))
     monkeypatch.setattr(cleanup.asyncio, 'sleep', pause)
 
@@ -154,7 +154,7 @@ def test_card_pack_ends_cleanup_and_unlimited_loop_without_clicking(tmp_path, mo
         result = await cleanup.finish_cleanup(key, store)
         assert not result['success']
         assert result['reason_code'] == 'deep_dive_card_pack_requires_manual_open'
-        assert Path(result['last_frame']).is_file()
+        assert read_snapshot(result['last_frame']).startswith(b'\x89PNG\r\n\x1a\n')
         assert len(captures) == 1
         assert not inputs
 
