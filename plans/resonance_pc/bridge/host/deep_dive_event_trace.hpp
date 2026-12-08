@@ -2,7 +2,7 @@
 
 namespace bridge {
 
-// Diagnostics only. Keep protocol arguments and callback return values intact.
+// Observe protocol arguments and callback return values without changing them.
 inline constexpr auto deep_dive_event_trace_script = R"lua(
 local mode = ...
 local registry = debug.getregistry()
@@ -23,8 +23,8 @@ if mode == 'stop' then
     detach()
     return {status='stopped'}
 end
-if trace and not trace.tracks_rest_reply then
-    -- A hot-loaded bridge can inherit a wrapper that only tracks request sequences.
+if trace and not trace.tracks_vortex_recovery then
+    -- A hot-loaded bridge can inherit an earlier trace wrapper.
     detach()
     trace = nil
 end
@@ -34,7 +34,7 @@ if type(net) ~= 'table' or type(net.SendProto) ~= 'function' then
     return {status='unsupported_net'}
 end
 if not trace then
-    trace = {net=net, original=net.SendProto, records={}, sequence=0, tracks_rest_reply=true,
+    trace = {net=net, original=net.SendProto, records={}, sequence=0, tracks_vortex_recovery=true,
              pending=setmetatable({}, {__mode='k'})}
     local function record(stage, request, proto, coord, event_id, response_code)
         trace.sequence = trace.sequence + 1
@@ -73,7 +73,22 @@ if not trace then
         local callback, param = ...
         local coord = type(param) == 'string' and param:match('^%d+:%d+:%d+$')
         local request = record('send', nil, proto, coord)
-        if proto == 'cube.end_rest' then trace.end_rest_sequence = request end
+        local evidence = {sequence=request, coord=coord}
+        if proto == 'cube.move' then
+            trace.last_move = evidence
+            trace.last_event = nil
+            trace.vortex_recovery = nil
+        elseif proto == 'cube.event' then
+            local model = package.loaded['UICubeRogueMain/UICubeRogueMainDataModel']
+            evidence.map_id = model and model.mapID
+            evidence.round = model and model.stepNum
+            trace.last_event = evidence
+        else
+            trace.end_rest_sequence = request
+            trace.last_move = nil
+            trace.last_event = nil
+            trace.vortex_recovery = nil
+        end
         if type(callback) ~= 'function' then
             return trace.original(owner, proto, ...)
         end
@@ -90,7 +105,11 @@ if not trace then
                 end
             end
             local result = table.pack(callback(...))
-            if registry[key] == trace then record('callback_returned', request, proto, coord, event_id) end
+            if registry[key] == trace then
+                evidence.success = type(reply) == 'table' and rawget(reply, 'rc') == ''
+                evidence.event_id = event_id
+                record('callback_returned', request, proto, coord, event_id)
+            end
             return table.unpack(result, 1, result.n)
         end
         trace.pending[observe_reply] = {sequence=request, protocol=proto, coord=coord}
@@ -117,6 +136,10 @@ local panel = controller and controller.curOptionEvent
 local result = {status='active', records=trace.records,
                 response_tracking=trace.callback_wrapper ~= nil and net.Callback == trace.callback_wrapper}
 trace.records = {}
+if trace.vortex_recovery then
+    result.vortex_recovery_request = trace.vortex_recovery.sequence
+    result.vortex_recovery_outcome = trace.vortex_recovery.outcome
+end
 local run = PlayerData and PlayerData.TempCache and PlayerData.TempCache.CubeRogueData
 if type(run) == 'table' then
     result.rest_id = tonumber(run.rest_id)
@@ -174,6 +197,104 @@ if PlayerData and type(PlayerData.GetFactoryData) == 'function' then
     end
 end
 return result
+)lua";
+
+inline constexpr auto deep_dive_missing_vortex_script = R"lua(
+local model, map_id, round, face, row, col, move_request, event_request, template_id = ...
+local trace = debug.getregistry()['AuraBridge.DeepDiveEventTrace.v1']
+local move = trace and trace.last_move
+local event = trace and trace.last_event
+local coord = row .. ':' .. col .. ':' .. face
+if not (trace and trace.tracks_vortex_recovery and Net == trace.net
+        and Net.SendProto == trace.wrapper and trace.callback_wrapper and Net.Callback == trace.callback_wrapper
+        and os.time() <= trace.expires
+        and move and move.sequence == move_request and move.coord == coord and move.success
+        and event and event.sequence == event_request and event.coord == coord and event.sequence > move.sequence
+        and event.map_id == map_id and event.round == round and event.success and event.event_id == nil) then
+    return 'waiting', 'vortex_receipt_unavailable'
+end
+if trace.vortex_recovery == event then return 'submitted' end
+
+local prefix = 'UICubeRogueMain/'
+local controller = package.loaded[prefix .. 'UICubeRoguewMainController']
+local view = package.loaded[prefix .. 'UICubeRogueMainView']
+local function matches(cell)
+    return cell and cell.face == face and cell.row == row and cell.col == col
+        and tonumber(cell.netData) == template_id and cell.realId == nil and not cell.specialItemModel
+end
+local function visible(widget)
+    if type(widget) == 'table' then widget = widget.self end
+    return widget and not widget:IsNull() and widget.gameObject.activeInHierarchy
+end
+local function owns_landing()
+    local role = model.roleCtrl
+    return controller and view and UIManager
+        and package.loaded[prefix .. 'UICubeRogueMainDataModel'] == model
+        and model.mapID == map_id and model.stepNum == round
+        and model.needStartRound and model.needTriggerRoundEnd
+        and model.curMoveNum >= model.GetMaxStepNum() and model.curRotNum >= model.GetMaxRotNum()
+        and role and role.face == face and role.x == row and role.y == col and not role.IsMoving
+        and matches(model.playerCube) and matches(model.curSelectCube)
+        and view.Group_EventOptions and not visible(view.Group_EventOptions)
+        and not visible(view.Group_RestArea) and not visible(view.Group_Enter)
+        and not controller.curOptionEvent and not controller.NeedTriggerAfterReward
+        and (not controller.rewardList or #controller.rewardList == 0)
+        and not controller.playerMoving and not model.bossRotating
+        and not (view.Group_MoveTips and visible(view.Group_MoveTips.Group_BossMove))
+        and UIManager:GetCurrentPanelURL() == 'UI/CubeRogue/Main/CubeRogueMain'
+end
+if not owns_landing() then return 'waiting', 'vortex_round_state_changed' end
+local mask = UIManager:GetPanel('UI/Common/NetMask')
+local run = PlayerData and PlayerData.TempCache and PlayerData.TempCache.CubeRogueData
+local template = PlayerData and PlayerData:GetFactoryData(template_id, 'ActivityListFactory')
+if (mask and mask.IsActive) or (run and run.rest_id and run.rest_id ~= '')
+    or not template or tonumber(template.typeId) ~= 12601616 then
+    return 'waiting', 'vortex_round_state_changed'
+end
+
+local function empty(value)
+    return value == nil or value == '' or (type(value) == 'table' and next(value) == nil)
+end
+
+-- The native Continue button reads cube.info. RubikCube.SetData restores the
+-- current cell's realId from faces[face][row][col].eid, independently of cube.event.
+trace.vortex_recovery = event
+event.outcome = 'refresh_pending'
+Net:SendProto('cube.info', function(reply)
+    if debug.getregistry()['AuraBridge.DeepDiveEventTrace.v1'] ~= trace
+        or trace.vortex_recovery ~= event or trace.last_move ~= move or trace.last_event ~= event then return end
+    event.outcome = 'refresh_unverified'
+    if not owns_landing() or type(reply) ~= 'table' or reply.rc ~= '' then return end
+    local cube = reply.cube
+    if type(cube) ~= 'table' or tonumber(cube.cube_id) ~= map_id or cube.cur_lct ~= coord
+        or tonumber(cube.round_cnt) ~= round or tonumber(cube.move_cnt) ~= model.curMoveNum
+        or tonumber(cube.rotate_cnt) ~= model.curRotNum or not empty(cube.rest_id)
+        or not empty(cube.packages) or not empty(cube.selected) or not empty(cube.option_pack)
+        or not empty(cube.reward) or not empty(reply.reward) then return end
+    local saved_face = type(cube.faces) == 'table' and cube.faces[tostring(face)]
+    local saved_row = type(saved_face) == 'table' and saved_face[row]
+    local saved = type(saved_row) == 'table' and saved_row[col]
+    if type(saved) ~= 'table' or tonumber(saved.tp_id) ~= template_id then return end
+    local event_id = tonumber(saved.eid)
+    if event_id and event_id > 0 then
+        local config = type(GetCA) == 'function' and GetCA(event_id, 'RogueEventFactory')
+        if not config or config.func ~= 'Options' or type(controller.StartEvent) ~= 'function' then return end
+        model.curSelectCube.realId = event_id
+        model.playerCube.realId = event_id
+        controller.StartEvent()
+        event.outcome = 'event_restored'
+    elseif empty(saved.eid) and empty(cube.cur_event) then
+        if tonumber(cube.round_ss) == 0 and type(controller.TryShowNextRound) == 'function' then
+            controller.TryShowNextRound()
+            event.outcome = 'round_end'
+        elseif tonumber(cube.round_ss) == 1 and type(controller.SendNetEvent) == 'function' then
+            -- With a template and no saved realId, the native resume path requests the event.
+            event.outcome = 'event_retried'
+            controller.SendNetEvent(coord)
+        end
+    end
+end)
+return 'submitted'
 )lua";
 
 } // namespace bridge

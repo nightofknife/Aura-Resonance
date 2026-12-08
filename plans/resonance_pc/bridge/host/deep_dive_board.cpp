@@ -425,7 +425,8 @@ Json perform_action(LuaState *state, const Json &args) {
   const auto op = args.at("command").get<std::string>();
   const bool move = op == "prepare_move" || op == "confirm_move";
   const bool rotate = op == "prepare_rotate" || op == "confirm_rotate";
-  if (!move && !rotate && op != "normalize")
+  const bool recover_vortex = op == "recover_missing_vortex";
+  if (!move && !rotate && !recover_vortex && op != "normalize")
     throw Error("deep_dive_action_invalid", "Unknown Deep Dive action");
   const LuaView lua(lua_api(), state);
   const auto loaded = lua.field(registry, "_LOADED");
@@ -464,17 +465,25 @@ Json perform_action(LuaState *state, const Json &args) {
   const int face = args.value("face", 0);
   const int row = args.value("row", 0);
   const int col = args.value("col", 0);
-  if (((move || rotate) && (face < 1 || face > face_count)) ||
-      (move && (row < 1 || row > size || col < 1 || col > size)))
+  if (((move || rotate || recover_vortex) && (face < 1 || face > face_count)) ||
+      ((move || recover_vortex) && (row < 1 || row > size || col < 1 || col > size)))
     throw Error("deep_dive_action_invalid", "Invalid native Deep Dive target");
 
-  if (lua.api.load_string(lua.state, action_handler) != 0)
+  const auto handler = recover_vortex ? deep_dive_missing_vortex_script : action_handler;
+  if (lua.api.load_string(lua.state, handler) != 0)
     throw Error("deep_dive_action_failed", "Could not load the Deep Dive UI handler");
   lua.api.push_value(lua.state, model);
-  lua.api.push_string(lua.state, op.c_str());
-  for (int value : {face, row, col, move_distance})
-    lua.api.push_integer(lua.state, value);
-  if (lua.api.protected_call(lua.state, 6, 2, 0, 0, nullptr) != 0) {
+  if (recover_vortex) {
+    for (int value : {args.at("map_id").get<int>(), args.at("round").get<int>(), face, row, col,
+                      args.at("move_request").get<int>(), args.at("event_request").get<int>(),
+                      args.at("template_id").get<int>()})
+      lua.api.push_integer(lua.state, value);
+  } else {
+    lua.api.push_string(lua.state, op.c_str());
+    for (int value : {face, row, col, move_distance})
+      lua.api.push_integer(lua.state, value);
+  }
+  if (lua.api.protected_call(lua.state, recover_vortex ? 9 : 6, 2, 0, 0, nullptr) != 0) {
     size_t length{};
     const auto details = lua.api.string(lua.state, lua.top(), &length);
     throw Error("deep_dive_action_failed", details ? std::string(details, std::min(size_t(240), length))
@@ -507,7 +516,7 @@ Json read_event_trace(LuaState *state, const std::string &mode) {
     return trace;
 
   for (auto key : {"map_id", "round", "moves", "rotations", "option_event_id", "option_state", "pending_rewards",
-                   "rest_id"})
+                   "rest_id", "vortex_recovery_request"})
     if (auto value = lua.number(result, key))
       trace[key] = *value;
   for (auto key : {"need_start_round", "need_trigger_round_end", "role_moving", "awaiting_reward_trigger",
@@ -520,6 +529,8 @@ Json read_event_trace(LuaState *state, const std::string &mode) {
   }
   if (auto url = lua.text(result, "panel_url"); !url.empty())
     trace["panel_url"] = std::move(url);
+  if (auto outcome = lua.text(result, "vortex_recovery_outcome"); !outcome.empty())
+    trace["vortex_recovery_outcome"] = std::move(outcome);
   for (auto key : {"player", "selected"}) {
     const int cell = lua.field(result, key);
     if (lua.type(cell) == lua_table) {
@@ -689,14 +700,18 @@ Json perform_choice(LuaState *state, const Json &args) {
                            "scene", "event_type", "panel_url"})
     if (auto value = lua.text(result, field); !value.empty())
       snapshot[field] = std::move(value);
+  const auto trace_mode = args.value("event_trace", std::string{});
   if (include_screen) {
     const bool player_turn = lua.flag(result, "player_turn");
     snapshot["player_turn"] = player_turn;
-    if (player_turn) {
+    const bool sample_round_end = trace_mode == "sample" && snapshot.value("scene", "") == "unknown" &&
+                                  snapshot.value("panel_url", "") == "UI/CubeRogue/Main/CubeRogueMain";
+    if (player_turn || sample_round_end) {
       const auto modules = lua.field(registry, "_LOADED");
       const auto model = lua.type(modules) == lua_table
                              ? lua.field(modules, "UICubeRogueMain/UICubeRogueMainDataModel") : 0;
-      if (model && lua.type(model) == lua_table) {
+      if (model && lua.type(model) == lua_table &&
+          (player_turn || (lua.flag(model, "needStartRound") && lua.flag(model, "needTriggerRoundEnd")))) {
         if (const auto map = lua.number(model, "mapID"))
           snapshot["map_id"] = *map;
         try {
@@ -740,7 +755,6 @@ Json perform_choice(LuaState *state, const Json &args) {
     }
     lua.restore(result);
   }
-  const auto trace_mode = args.value("event_trace", std::string{});
   if (trace_mode == "sample" || trace_mode == "stop")
     snapshot["event_trace"] = read_event_trace(state, trace_mode);
   const auto observed_subject = lua.number(result, "subject_id").value_or(0);
