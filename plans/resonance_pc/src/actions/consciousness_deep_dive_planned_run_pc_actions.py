@@ -1380,7 +1380,7 @@ async def _begin_node(state, app, image, observation, action):
         context['native_entry_submitted'] = True
         if owner == 'player_move_node' and observation.get('source') == 'bridge':
             context['entry_event_check'] = {}
-        if kind == 'healing' and occupant == 'none' and observation.get('source') == 'bridge':
+        if kind in {'healing', 'vortex'} and occupant == 'none' and observation.get('source') == 'bridge':
             context['node_event_probe'] = {}
     state['event_stack'].append(context)
     state['pending_action']['phase'] = 'node_entered'
@@ -1641,14 +1641,17 @@ async def _battle_node_consumed_after_reward(state, app, observation, context, n
     )
 
 
-def _event_trace_idle(trace):
+def _event_trace_quiet(trace):
     return (trace.get('pending_rewards') == 0
             and all(trace.get(flag) is False for flag in ('network_busy', 'role_moving', 'option_panel_visible',
-                                                          'option_controls_visible', 'awaiting_reward_trigger',
-                                                          'need_start_round')))
+                                                          'option_controls_visible', 'awaiting_reward_trigger')))
 
 
-def _recover_missing_node_event(state, context, observation, hud, now):
+def _event_trace_idle(trace):
+    return trace.get('need_start_round') is False and _event_trace_quiet(trace)
+
+
+async def _recover_missing_node_event(state, app, context, observation, hud, now):
     probe = context.get('node_event_probe')
     if probe is None or context['flow'].get('event_seen'):
         return False
@@ -1660,6 +1663,20 @@ def _recover_missing_node_event(state, context, observation, hud, now):
     destination = (move.get('binding') or {}).get('native_cell')
     if not destination or move.get('action_id') != context['source_action_id']:
         return False
+    refresh = probe.get('vortex_refresh')
+    if refresh:
+        outcome = trace.get('vortex_recovery_outcome')
+        if trace.get('vortex_recovery_request') != refresh['request'] or outcome == 'refresh_pending':
+            return False
+        if outcome != refresh.get('outcome'):
+            refresh['outcome'] = outcome
+            _log(state, 'vortex_refresh_result', request=refresh['request'], outcome=outcome, native_cell=destination)
+        if outcome != 'round_end':
+            return False
+        hud = refresh['hud']
+        _confirm_missing_node_event(state, context, destination, refresh['request'], hud, 'round_end')
+        _enemy_wait(state, before=hud, actions_exhausted=True)
+        return True
 
     # Requests are collected after the verified move submission and matched to this cell.
     coord = '{row}:{col}:{face}'.format(**destination)
@@ -1693,10 +1710,20 @@ def _recover_missing_node_event(state, context, observation, hud, now):
         probe['saw_event'] = True
     before = move['before_hud']
     map_id = ((state.get('layout') or {}).get('native_board') or {}).get('map_id')
-    idle = observation['scene'] == 'board' and observation.get('player_turn') is True and _event_trace_idle(trace)
+    idle = (observation['scene'] == 'board' and observation.get('player_turn') is True
+            and trace.get('need_start_round') is False)
+    template_id = player.get('template_id')
+    round_end = (context['event_type'] == 'vortex' and observation['scene'] == 'unknown'
+                 and trace.get('panel_url') == 'UI/CubeRogue/Main/CubeRogueMain'
+                 and trace.get('need_start_round') is True and trace.get('need_trigger_round_end') is True
+                 and type(template_id) is int and template_id > 0
+                 and type(trace.get('round')) is int and trace['round'] == hud.get('rounds_used')
+                 and trace.get('moves') == hud.get('moves_used') == hud.get('moves_total')
+                 and trace.get('rotations') == hud.get('rotations_used') == hud.get('rotations_total'))
     if not (probe.get('move_finished') and probe.get('response') and probe.get('callback_finished')
-            and not probe.get('saw_event') and idle
+            and not probe.get('saw_event') and (idle or round_end) and _event_trace_quiet(trace)
             and type(map_id) is int and map_id > 0 and observation.get('map_id') == map_id
+            and trace.get('map_id') == map_id
             and all(player.get(key) == value for key, value in destination.items())
             and all(type(hud.get(key)) is int for key in HUD_KEYS)
             and all(hud[key] == before[key] for key in TURN_FIELDS if key != 'moves_used')
@@ -1706,15 +1733,19 @@ def _recover_missing_node_event(state, context, observation, hud, now):
     if now - probe.setdefault('quiet_since', now) < 2.0:
         return False
 
-    state['event_stack'].pop()
-    state['event_history'].append(dict(context_id=context['context_id'], event_type=context['event_type'],
-                                       owner=context['owner'], source_action_id=context['source_action_id'],
-                                       outcome='node_event_missing', request=probe['request']))
-    _commit_action(state, dict(quota=hud, registered_selection=True, node_event_missing=True))
-    _progress_ledger(state, hud)
+    if round_end:
+        status = await _execute_native_action(
+            app, 'recover_missing_vortex', **destination, map_id=map_id, round=trace['round'],
+            move_request=probe['move_request'], event_request=probe['request'], template_id=template_id)
+        if status == 'submitted':
+            probe['vortex_refresh'] = dict(request=probe['request'], hud=hud)
+            context['flow']['vortex_progress_at'] = now
+            state['phase_started'] = now
+            _log(state, 'vortex_refresh_requested', request=probe['request'], native_cell=destination)
+        return False
+
     rotate = hud['rotations_used'] < hud['rotations_total']
-    _log(state, 'node_event_missing', native_cell=destination, request=probe['request'],
-         recovery='rotate' if rotate else 'restart')
+    _confirm_missing_node_event(state, context, destination, probe['request'], hud, 'rotate' if rotate else 'restart')
     turn = {key: hud[key] for key in (*TURN_FIELDS, 'rounds_used') if key in hud}
     if rotate:
         state['node_event_rotation'] = dict(map_id=map_id, turn=turn)
@@ -1724,6 +1755,16 @@ def _recover_missing_node_event(state, context, observation, hud, now):
         state['node_event_restart'] = dict(map_id=map_id, turn=turn, submitted=[])
         _phase(state, 'node_event_restart')
     return True
+
+
+def _confirm_missing_node_event(state, context, destination, request, hud, recovery):
+    state['event_stack'].pop()
+    state['event_history'].append(dict(context_id=context['context_id'], event_type=context['event_type'],
+                                       owner=context['owner'], source_action_id=context['source_action_id'],
+                                       outcome='node_event_missing', request=request))
+    _commit_action(state, dict(quota=hud, registered_selection=True, node_event_missing=True))
+    _progress_ledger(state, hud)
+    _log(state, 'node_event_missing', native_cell=destination, request=request, recovery=recovery)
 
 
 def _apply_entered_node_event(state, context, resolved, now):
@@ -1754,7 +1795,7 @@ async def _events(state, app, image, observation, hud=None):
     now = business_monotonic(time.monotonic)
     if 'entry_event_check' in context and observation.get('resolved_node_event'):
         context = _apply_entered_node_event(state, context, observation['resolved_node_event'], now)
-    if _recover_missing_node_event(state, context, observation, hud or {}, now):
+    if await _recover_missing_node_event(state, app, context, observation, hud or {}, now):
         return
     flow = context['flow']
     pending = flow.get('vortex_pending') or {}
