@@ -95,7 +95,7 @@ auto_cycle_trade_pc:
         additionalProperties: true
         required: false
         default: {}
-        description: 空表允许调度所有可调度车型。填写后仅允许表内车型，可填相对开局每个方向的调度上限，或用 mounted 与 reserve 分别限制可卸和可装节数。实际数量以盘点为准。
+        description: 开启盘点时生效。空表允许调度所有可调度车型。填写后仅允许表内车型，可填相对开局每个方向的调度上限，或用 mounted 与 reserve 分别限制可卸和可装节数。
       - name: book_budget
         type: number
         strict_integer: true
@@ -1541,7 +1541,8 @@ auto_cycle_trade_pc:
       action: aura.run_task
       params:
         task_ref: tasks:trade_start_preflight_pc.yaml:trade_start_preflight_pc
-        inputs: {}
+        inputs:
+          read_carriages: "{{ (inputs.trade_mode == 'free' and inputs.auto_passenger) or 'carriages' in (inputs.startup_refresh | default([], true)) }}"
         result_assertions:
           ok: true
     run:

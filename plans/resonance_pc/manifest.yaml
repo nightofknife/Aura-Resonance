@@ -4572,7 +4572,7 @@ exports:
   - id: trade_start_preflight_pc/trade_start_preflight_pc
     title: 跑商起始界面检查
     source: tasks/trade_start_preflight_pc.yaml
-    description: 检查客户区尺寸和站场主界面，盘点列车和车库并确认回站。
+    description: 检查客户区尺寸和站场主界面，按设置盘点列车和车库并确认回站。
     role: internal
     domain: 商贸运输
   - id: use_trailer_service_pc/use_trailer_service_pc

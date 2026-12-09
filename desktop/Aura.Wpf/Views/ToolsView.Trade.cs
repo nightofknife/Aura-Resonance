@@ -259,7 +259,7 @@ public partial class ToolsView
         var facts = TradeFacts(payload, run.Inputs);
         var notes = TradeNotes(payload);
         if (adopted && Field(payload, "formation_source") == "live_data_required")
-            notes.Add("试算采用填写的开局货舱容量。正式运行会盘点列车和车库后再计算换厢。");
+            notes.Add("试算采用填写的开局货舱容量。正式运行开启盘点时，会根据列车和车库库存计算换厢。");
         if (!string.IsNullOrWhiteSpace(failureReason))
             notes.Insert(0, failureReason);
         var groups = TradeExtraDetails(payload);
