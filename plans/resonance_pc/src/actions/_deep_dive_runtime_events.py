@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from packages.resonance_shared.deep_dive_run_limits import DEFAULT_BATTLE_TIMEOUT_SEC
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy, shop_candidate
 
 from . import _deep_dive_event_flow as healing
@@ -238,7 +239,8 @@ def _reward_step(context, o, now, resume_scenes):
     return _issue(reward, kind, target, now, visual=o.get('result_visual'), result_scene=scene)
 
 
-def advance_context(context, observation, now, *, event_option_policy=None):
+def advance_context(context, observation, now, *, event_option_policy=None,
+                    battle_timeout_sec=DEFAULT_BATTLE_TIMEOUT_SEC):
     """Return one guarded input or an owner completion; never mutate game quotas."""
     boss_boundary = (context.get('last_player_action') and context['owner'] == 'player_move_node'
                      and observation.get('scene') == 'event_entry'
@@ -272,7 +274,7 @@ def advance_context(context, observation, now, *, event_option_policy=None):
         # a newer panel for the same battle before either command can complete.
         if not result or result['revision'] <= submitted['revision']:
             limit, reason = ((600, 'battle_retry_result_timeout') if retrying else
-                             (180, 'battle_start_transition_timeout'))
+                             (battle_timeout_sec, 'battle_start_transition_timeout'))
             return _step('blocked', reason=reason) if now - pending['at'] >= limit else _step()
         context.update(phase='battle_wait', pending=None, progress_at=now)
     if scene == 'battle_defeat':

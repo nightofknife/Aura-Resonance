@@ -86,11 +86,6 @@ public partial class ToolsView
 
         var plannedOptions = Stack();
         plannedOptions.Children.Add(Caption("从当前棋盘或位面间隙开始，每回合按所选打法重新规划。无法补齐五人时停在结算画面。"));
-        var safety = new IntegerBox("自动运行回合安全上限", 1, 100, 100)
-        {
-            ToolTip = "跨位面累计棋盘回合。达到上限后停在关卡内。完整循环的每局默认上限为 100 回合。"
-        };
-        Row(plannedOptions, "自动运行回合安全上限", safety);
         content.Children.Add(plannedOptions);
 
         var runStrategy = Choice(DiveRunStrategies.Select(pair => new Option<string>(pair.Key, pair.Value)),
@@ -102,12 +97,40 @@ public partial class ToolsView
             ToolTip = "每场分别计数。完整循环在结算后继续下一局。"
         };
         Row(content, "每场最多重打次数（0 直接结算）", retry);
+
+        var advancedOptions = Stack();
+        var battleTimeout = new IntegerBox("战斗超时", 1, 600, Int(Get(config, "battle_timeout_sec")) ?? 180)
+        {
+            ToolTip = "每场从首次开战到识别胜负结算的最长等待时间。"
+        };
+        var boardTimeout = new IntegerBox("棋盘读取超时", 1, 600, Int(Get(config, "board_read_timeout_sec")) ?? 120)
+        {
+            ToolTip = "每回合等待桥接器返回可用棋盘的时间上限。"
+        };
+        var safety = new IntegerBox("单局回合上限", 1, 100, Int(Get(config, "safety_round_limit")) ?? 100)
+        {
+            ToolTip = "同一局内跨位面累计棋盘回合。达到上限后停止自动运行。"
+        };
+        Row(advancedOptions, "战斗超时（秒）", battleTimeout);
+        Row(advancedOptions, "棋盘读取超时（秒）", boardTimeout);
+        Row(advancedOptions, "单局回合上限", safety);
+        content.Children.Add(new Expander
+        {
+            Header = "高级运行参数",
+            Content = advancedOptions,
+            IsExpanded = false,
+            Margin = new Thickness(0, 8, 0, 0)
+        });
+
         IndependentDivePolicies? policies = null;
         JsonObject Persisted()
         {
             var inputs = policies!.Collect();
             inputs["strategy"] = Pick<string>(runStrategy);
             inputs["battle_retry_limit"] = retry.Value;
+            inputs["battle_timeout_sec"] = battleTimeout.Value;
+            inputs["board_read_timeout_sec"] = boardTimeout.Value;
+            inputs["safety_round_limit"] = safety.Value;
             inputs["count_failed_runs"] = countFailed.IsChecked == true;
             return inputs;
         }
@@ -121,6 +144,9 @@ public partial class ToolsView
             Margin = new Thickness(0, 8, 0, 0)
         });
         retry.Changed += Persist;
+        battleTimeout.Changed += Persist;
+        boardTimeout.Changed += Persist;
+        safety.Changed += Persist;
         runStrategy.SelectionChanged += async (_, _) =>
         {
             Persist();
@@ -142,7 +168,6 @@ public partial class ToolsView
         {
             var inputs = Persisted();
             inputs.Remove("count_failed_runs");
-            inputs["safety_round_limit"] = safety.Value;
             return inputs;
         }
 

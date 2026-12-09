@@ -10,6 +10,7 @@ from packages.aura_core.utils.exceptions import StopTaskException
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
+from packages.resonance_shared.deep_dive_run_limits import validate_safety_round_limit, validate_timeout_sec
 from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from ._deep_dive_opening_options import DEFAULT_DIVE_DEPTH, DEFAULT_OPENING_STRATEGY, validate_opening_options
 from ._deep_dive_board_progress import progress_reason
@@ -119,6 +120,7 @@ async def initialize_loop(
     dive_depth: int = 1, opening_strategy: str = 'source', interval_policy: dict | None = None,
     battle_retry_limit: int = 0, shop_policy: dict | None = None, event_option_policy: list | None = None,
     count_failed_runs: bool = False, context=None, strategy: str = 'encounter_then_inspiration',
+    battle_timeout_sec: int = 180, board_read_timeout_sec: int = 120, safety_round_limit: int = 100,
 ):
     count = validate_count(loop_count)
     depth, opening_strategy = validate_opening_options(dive_depth, opening_strategy)
@@ -140,6 +142,9 @@ async def initialize_loop(
         'shop_policy': normalize_shop_policy(shop_policy),
         'event_option_policy': normalize_event_option_policy(event_option_policy),
         'battle_retry_limit': battle_retry_limit,
+        'battle_timeout_sec': validate_timeout_sec(battle_timeout_sec, '战斗超时'),
+        'board_read_timeout_sec': validate_timeout_sec(board_read_timeout_sec, '棋盘读取超时'),
+        'safety_round_limit': validate_safety_round_limit(safety_round_limit),
     }
     bridge = app.controller.bridge
     for _ in range(2):

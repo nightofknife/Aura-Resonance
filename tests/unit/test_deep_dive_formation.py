@@ -1,11 +1,16 @@
 import asyncio
 from copy import deepcopy
+from pathlib import Path
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 
+from packages.aura_core.config.template import TemplateRenderer
+from packages.aura_core.scheduler.validation import InputValidator
+from packages.resonance_desktop_host.tasks import prepare_tool
 from plans.aura_base.src.platform.contracts import TargetRuntimeError
 from plans.resonance_pc.src.actions import consciousness_deep_dive_loop_pc_actions as loop
 from plans.resonance_pc.src.actions import consciousness_deep_dive_planned_run_pc_actions as runtime
@@ -67,6 +72,98 @@ def test_native_battle_waits_three_minutes_for_unclassified_combat():
     advance_context(continuing, victory, 180)
     assert advance_context(continuing, victory, 181)['action'] == 'battle_next'
     assert advance_context(context, combat, 181)['reason'] == 'battle_start_transition_timeout'
+
+
+@pytest.mark.parametrize("mode", ["loop", "planned_run"])
+@pytest.mark.parametrize("timeout_sec", [75, 240])
+def test_desktop_deep_dive_modes_honor_configured_battle_timeout(mode, timeout_sec, monkeypatch):
+    settings = Mock()
+    settings.input_bridge_enabled.return_value = True
+    limits = dict(battle_timeout_sec=timeout_sec, board_read_timeout_sec=135, safety_round_limit=72)
+    settings.get.return_value = limits
+    request = prepare_tool(settings, "consciousness_deep_dive", mode, {})
+    task_dir = Path(__file__).resolve().parents[2] / "plans/resonance_pc/tasks"
+    renderer = TemplateRenderer(None, None)
+    validator = InputValidator(None)
+
+    def task_def(task_ref):
+        _, filename, task_name = task_ref.split(":")
+        return yaml.safe_load((task_dir / filename).read_text(encoding="utf-8"))[task_name]
+
+    def validated_inputs(spec, supplied):
+        ok, values = validator.validate_inputs_against_meta(spec["meta"]["inputs"], supplied)
+        assert ok, values
+        return values
+
+    state_by_key = {}
+    store = AsyncMock()
+    store.get.side_effect = lambda key: deepcopy(state_by_key.get(key))
+    store.set.side_effect = lambda key, state, **kwargs: state_by_key.update({key: deepcopy(state)})
+    snapshot = dict(kind="none", status="absent", scene="board", player_turn=True)
+    bridge = SimpleNamespace(
+        read_deep_dive_screen=Mock(side_effect=lambda *args, **kwargs: snapshot),
+        execute_deep_dive_action=Mock(return_value="ready"),
+        execute_deep_dive_choice=Mock(return_value="submitted"),
+    )
+    app = SimpleNamespace(controller=SimpleNamespace(bridge=bridge))
+    clock = [0.0]
+    monkeypatch.setattr(runtime, "business_monotonic", lambda _clock: clock[0])
+    monkeypatch.setattr(runtime, "business_sleep", AsyncMock())
+
+    async def run():
+        spec = task_def(request.task_ref)
+        inputs = validated_inputs(spec, request.inputs)
+        loop_key = None
+        if mode == "loop":
+            snapshot.update(kind="opening", status="ready", page="activity_home", scene="unknown", player_turn=False)
+            params = await renderer.render(spec["steps"]["initialize"]["params"], {"inputs": inputs})
+            started = await loop.initialize_loop(**params, app=app, state_store=store)
+            loop_key = started["session_key"]
+            assert started["status"] == "running"
+            await loop.begin_loop_run(loop_key, state_store=store)
+            await loop.checkpoint_loop(loop_key, "entry", {"deep_dive": {
+                "status": "completed", "success": True, "page_state": "deep_dive_board",
+            }}, state_store=store)
+            cycle_ref = spec["steps"]["cycles"]["params"]["task_ref"]
+            child = await renderer.render(task_def(cycle_ref)["steps"]["single"]["params"], {
+                "inputs": {"session_key": loop_key}, "state": state_by_key,
+            })
+            spec = task_def(child["task_ref"])
+            inputs = validated_inputs(spec, child["inputs"])
+            snapshot.update(kind="none", status="absent", scene="board", player_turn=True)
+
+        params = await renderer.render(spec["steps"]["initialize"]["params"], {"inputs": inputs})
+        started = await runtime.initialize_deep_dive_planned_run(**params, app=app, state_store=store)
+        key = started["session_key"]
+        assert started["status"] == "running"
+        state = state_by_key[key]
+        assert {name: state[name] for name in limits} == limits
+
+        state.update(phase="event_dispatch", event_stack=[create_context("boss_battle", "enemy_move_encounter", 0)])
+        snapshot.update(kind="formation_start", status="ready", scene="battle_formation",
+                        player_turn=False, revision=1, subject_id=20102161,
+                        rows=[dict(id=20102161, index=1, disabled=False, selected=False)])
+        for moment in (0, 1):
+            clock[0] = moment
+            result = await runtime.advance_deep_dive_planned_run(key, app=app, state_store=store)
+            assert result["status"] == "running"
+        bridge.execute_deep_dive_choice.assert_called_once()
+        assert state_by_key[key]["event_stack"][-1]["pending"]["action"] == "battle_start"
+
+        snapshot.update(kind="none", status="absent", scene="unknown", panel_url="UI/Battle/TestLevel")
+        clock[0] = 1 + timeout_sec - 0.01
+        result = await runtime.advance_deep_dive_planned_run(key, app=app, state_store=store)
+        assert result["status"] == "running"
+        clock[0] = 1 + timeout_sec
+        result = await runtime.advance_deep_dive_planned_run(key, app=app, state_store=store)
+        assert result["status"] == "blocked"
+        assert result["reason"] == "battle_start_transition_timeout"
+        if loop_key:
+            await loop.checkpoint_loop(loop_key, "single", {"deep_dive_planned_run": result}, state_store=store)
+            assert state_by_key[loop_key]["status"] == "blocked"
+            assert state_by_key[loop_key]["completed_runs"] == 0
+
+    asyncio.run(run())
 
 
 def test_roster_failure_detail_is_logged_without_changing_wait_status(monkeypatch, tmp_path):

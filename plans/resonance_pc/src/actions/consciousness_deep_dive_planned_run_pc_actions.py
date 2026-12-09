@@ -6,7 +6,6 @@ from copy import deepcopy
 from contextvars import ContextVar
 import json
 import math
-from numbers import Integral
 from pathlib import Path
 import threading
 import time
@@ -25,6 +24,9 @@ from packages.resonance_shared.deep_dive_interval import (
 )
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
+from packages.resonance_shared.deep_dive_run_limits import (
+    DEFAULT_BATTLE_TIMEOUT_SEC, validate_safety_round_limit, validate_timeout_sec,
+)
 from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 
@@ -697,10 +699,13 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
                                           app: Any = None, state_store: Any = None, event_bus: Any = None,
                                           scan_route: str = 'cells', interval_policy: dict | None = None,
                                           battle_retry_limit: int = 0, shop_policy: dict | None = None,
-                                          event_option_policy: list | None = None, context=None):
+                                          event_option_policy: list | None = None, context=None,
+                                          battle_timeout_sec: int = 180, board_read_timeout_sec: int | None = None):
     strategy = normalize_run_strategy(strategy)
-    if isinstance(safety_round_limit, bool) or not isinstance(safety_round_limit, Integral) or not 1 <= safety_round_limit <= 100:
-        raise ValueError('safety_round_limit must be an integer from 1 to 100')
+    safety_round_limit = validate_safety_round_limit(safety_round_limit)
+    battle_timeout_sec = validate_timeout_sec(battle_timeout_sec, '战斗超时')
+    if board_read_timeout_sec is not None:
+        board_read_timeout_sec = validate_timeout_sec(board_read_timeout_sec, '棋盘读取超时')
     scan_route = normalize_scan_route(scan_route)
     interval_policy = normalize_interval_policy(interval_policy)
     shop_policy = normalize_shop_policy(shop_policy)
@@ -717,9 +722,11 @@ async def initialize_deep_dive_planned_run(strategy: str = 'encounter_then_inspi
     run_cid = context.data.get('cid') if context is not None else current_cid()
     state = dict(schema=SCHEMA, session_key=key, cid=str(run_cid or ''), sequence=0,
                  parent_cid=str(context.data.get('parent_cid') or '') if context is not None else '',
-                 strategy=strategy, safety_round_limit=int(safety_round_limit),
+                 strategy=strategy, safety_round_limit=safety_round_limit,
                  scan_route=scan_route, scan_time_budget_sec=scan_budget, interval_policy=interval_policy,
-                 battle_retry_limit=battle_retry_limit, shop_policy=shop_policy, event_option_policy=preferences,
+                 battle_timeout_sec=battle_timeout_sec, board_read_timeout_sec=board_read_timeout_sec,
+                 battle_retry_limit=battle_retry_limit,
+                 shop_policy=shop_policy, event_option_policy=preferences,
                  planning_time_budget_sec=min(float(planning_time_budget_sec), REALTIME_BUDGET_SEC),
                  post_scan_recognition_elapsed_sec=0.,
                  status='running', phase='scan_turn', phase_started=business_monotonic(time.monotonic), reason='',
@@ -1851,7 +1858,10 @@ async def _events(state, app, image, observation, hud=None):
     if await _battle_node_consumed_after_reward(state, app, observation, context, now):
         observation = dict(observation, move_node_returned=True)
     step = ({'status': 'completed'} if direct_boss else
-            advance_context(working, observation, now, event_option_policy=state.get('event_option_policy')))
+            advance_context(
+                working, observation, now, event_option_policy=state.get('event_option_policy'),
+                battle_timeout_sec=state.get('battle_timeout_sec', DEFAULT_BATTLE_TIMEOUT_SEC),
+            ))
     desktop_choice.accepted(state, context, working, observation)
     desktop_choice.observe(state, working, observation)
     if step['status'] == 'input_requested':
@@ -2598,7 +2608,11 @@ def _check_phase_timeout(state, image=None):
         return
     limit = PHASE_LIMITS.get(state['phase'], 45)
     if state['phase'] == 'scan_turn':
-        limit = max(limit, resolve_scan_budget(state.get('scan_route', 'cells'), state['scan_time_budget_sec']) + 30)
+        board_timeout = state.get('board_read_timeout_sec')
+        if state.get('observation_backend') == 'bridge' and board_timeout is not None:
+            limit = board_timeout
+        else:
+            limit = max(limit, resolve_scan_budget(state.get('scan_route', 'cells'), state['scan_time_budget_sec']) + 30)
     elif state['phase'] == 'planning':
         limit = max(limit, state['planning_time_budget_sec'] + 15)
     if business_monotonic(time.monotonic) - state['phase_started'] >= limit:

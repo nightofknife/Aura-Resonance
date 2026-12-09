@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from packages.resonance_desktop import logic
+from packages.resonance_desktop.config_repository import PORTABLE_SETTINGS_FILENAME
 from packages.resonance_desktop_host import bridge as bridge_module
 from packages.resonance_desktop_host.bridge import RunnerBridge
 from packages.resonance_desktop_host.host import DesktopHost
@@ -178,3 +179,52 @@ sys.addaudithook(local_only)
     if shutdown:
         assert replies[2]["result"]["accepted"] is True
     assert not marker.exists()
+
+
+def test_deep_dive_advanced_options_survive_host_restart(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    env = {
+        **os.environ,
+        "AURA_BASE_PATH": str(tmp_path),
+        "AURA_LOG_ROOT": str(tmp_path / "logs"),
+    }
+    for key in ("AURA_LOG_DESCRIPTOR", "AURA_LOG_SESSION_ID"):
+        env.pop(key, None)
+
+    get_config = {"id": "config", "command": "get_config", "args": {"section": "tools"}}
+    shutdown = {"id": "exit", "command": "shutdown"}
+
+    def run_host(*requests):
+        completed = subprocess.run(
+            [sys.executable, "-B", "-m", "packages.resonance_desktop_host"],
+            cwd=root,
+            env=env,
+            input="".join(json.dumps(request) + "\n" for request in (*requests, shutdown)).encode(),
+            capture_output=True,
+            timeout=30,
+        )
+        assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+        replies = [json.loads(line) for line in completed.stdout.splitlines()]
+        results = {reply["id"]: reply for reply in replies if "id" in reply}
+        assert set(results) == {request["id"] for request in (*requests, shutdown)}
+        assert all(reply["ok"] for reply in results.values()), results
+        assert results["exit"]["result"]["accepted"]
+        return results["config"]["result"]["value"]["deep_dive"]
+
+    # Preserve the existing retry preference also found in older installations.
+    settings = tmp_path / PORTABLE_SETTINGS_FILENAME
+    settings.write_text("[deep_dive]\nbattle_retry_limit=2\n", encoding="utf-8")
+    values = {"battle_timeout_sec": 360, "board_read_timeout_sec": 150, "safety_round_limit": 73}
+
+    save_config = {
+        "id": "save",
+        "command": "save_config",
+        "args": {"section": "tools", "value": {"deep_dive": values}},
+    }
+    before_restart = run_host(get_config, save_config)
+    assert {key: before_restart[key] for key in values} == {
+        "battle_timeout_sec": 180, "board_read_timeout_sec": 120, "safety_round_limit": 100,
+    }
+    after_restart = run_host(get_config)
+    assert {key: after_restart[key] for key in values} == values
+    assert after_restart["battle_retry_limit"] == 2

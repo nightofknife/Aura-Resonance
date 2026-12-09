@@ -1994,6 +1994,18 @@ exports:
       type: Any
       required: false
       default: encounter_then_inspiration
+    - name: battle_timeout_sec
+      type: Any
+      required: false
+      default: 180
+    - name: board_read_timeout_sec
+      type: Any
+      required: false
+      default: 120
+    - name: safety_round_limit
+      type: Any
+      required: false
+      default: 100
   - name: resonance_pc.deep_dive_loop_begin
     module: plans.resonance_pc.src.actions.consciousness_deep_dive_loop_pc_actions
     function: begin_loop_run
@@ -2126,6 +2138,14 @@ exports:
       required: false
       default: null
     - name: event_option_policy
+      type: Any
+      required: false
+      default: null
+    - name: battle_timeout_sec
+      type: Any
+      required: false
+      default: 180
+    - name: board_read_timeout_sec
       type: Any
       required: false
       default: null
@@ -4590,4 +4610,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-06T15:02:49Z'
+  generated_at: '2026-12-09T08:52:35Z'
