@@ -94,7 +94,7 @@ preview_trade_plan_pc:
         additionalProperties: true
         required: false
         default: {}
-        description: 正式运行的车厢调度限制，空表允许调度所有可调度车型。试算使用填写的货舱容量，开局盘点后才计算换厢。
+        description: 正式运行并开启盘点时使用的车厢调度限制。空表允许调度所有可调度车型。试算使用填写的货舱容量。
       - name: book_budget
         type: number
         strict_integer: true

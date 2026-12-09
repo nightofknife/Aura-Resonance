@@ -4054,7 +4054,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     passenger_active = bool(passenger_summary and passenger_summary["status"] == "active")
     stock = None
     occupied = passenger_startup is not None and passenger_startup["occupied_seats"] > 0
-    if carriage_snapshot is None and ((carriage_pool and not occupied) or "carriages" in selected_startup):
+    if carriage_snapshot is None and (auto_passenger or "carriages" in selected_startup):
         if context is None or engine is None:
             raise RuntimeError("列车盘点需要当前任务上下文与执行引擎")
         carriage_snapshot = await engine.bind_execution(context).run_task(COUNT_TASK, {})

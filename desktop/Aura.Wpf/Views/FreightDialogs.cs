@@ -47,7 +47,7 @@ public partial class FreightEditor
         if (types.Length == 0) throw new InvalidOperationException("无法读取可调度车型。");
         var current = Object(draft["carriage_pool"]);
         var panel = new StackPanel();
-        panel.Children.Add(Label("正式运行会盘点列车和车库。关闭全部调度后，按车型设置相对开局的可卸、可装上限。填 0 禁止该方向。"));
+        panel.Children.Add(Label("开启附加客运或勾选开局识别的「列车和车库」后，正式运行会盘点并使用以下限制。可按车型设置相对开局的可卸、可装上限。填 0 禁止该方向。"));
         var allowAll = Check("允许调度全部可调度车厢");
         allowAll.IsChecked = current.Count == 0;
         panel.Children.Add(allowAll);

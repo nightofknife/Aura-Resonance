@@ -55,7 +55,7 @@ def required_startup_refresh(inputs: Mapping[str, Any]) -> set[str]:
             ("fatigue", water or bento or inputs.get("use_fatigue_medicine")),
             ("sparkling_water", water),
             ("bento_count", bento),
-            ("carriages", True),
+            ("carriages", passenger),
             ("passenger", passenger and passenger_startup_skip_reason(inputs.get("passenger_options") or {}) is None),
         ) if required
     }

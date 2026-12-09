@@ -3,8 +3,14 @@ trade_start_preflight_pc:
     role: internal
     domain: 商贸运输
     title: 跑商起始界面检查
-    description: 检查客户区尺寸和站场主界面，盘点列车和车库并确认回站。
+    description: 检查客户区尺寸和站场主界面，按设置盘点列车和车库并确认回站。
     entry_point: false
+    inputs:
+      - name: read_carriages
+        type: boolean
+        required: false
+        default: false
+        description: 在出发前盘点列车和车库。
   steps:
     require_resolution:
       action: resonance_pc.require_client_resolution
@@ -14,6 +20,7 @@ trade_start_preflight_pc:
     read_carriage_snapshot:
       action: aura.run_task
       depends_on: require_start_screen
+      when: "{{ inputs.read_carriages }}"
       params:
         task_ref: tasks:read_train_carriage_counts_pc.yaml:read_train_carriage_counts_pc
         inputs: {}
@@ -25,4 +32,4 @@ trade_start_preflight_pc:
     ok: "{{ nodes.require_start_screen.output.ok }}"
     resolution: "{{ nodes.require_resolution.output }}"
     start_screen: "{{ nodes.require_start_screen.output }}"
-    carriage_snapshot: "{{ nodes.read_carriage_snapshot.output }}"
+    carriage_snapshot: "{{ nodes.read_carriage_snapshot.output if inputs.read_carriages else none }}"

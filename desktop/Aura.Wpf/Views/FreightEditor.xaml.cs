@@ -744,7 +744,7 @@ public partial class FreightEditor : UserControl
             ["fatigue"] = water || bento || Checked("use_fatigue_medicine"),
             ["sparkling_water"] = water,
             ["bento_count"] = bento,
-            ["carriages"] = true,
+            ["carriages"] = passengerEnabled,
             ["passenger"] = passengerEnabled && !skipsRecruitment,
         };
         foreach (var (key, check) in startupRefreshChecks)
@@ -894,7 +894,7 @@ public partial class FreightEditor : UserControl
             : (Name: item.Key, Unload: Int(item.Value), Install: Int(item.Value)));
         var allowed = string.Join("、", limits.Where(item => item.Unload > 0 || item.Install > 0)
             .Select(item => $"{item.Name}（卸 {item.Unload} / 装 {item.Install}）"));
-        carriageHint.Text = pool.Count == 0 ? "按实物库存调度" : allowed.Length == 0 ? "禁止调度" : allowed;
+        carriageHint.Text = pool.Count == 0 ? "开启盘点时按实物库存调度" : allowed.Length == 0 ? "禁止调度" : allowed;
         routeSummary.Text = RouteSummary(includeMode: false);
         var fixedEnd = Text(draft["fixed_end_city_id"]);
         Choice[] fixedEndOptions = [new("", "由程序自动选择"), .. fixedRoute.DistinctBy(city => city.Key)];

@@ -85,15 +85,14 @@ internal sealed partial class FreightProgress
         bool attached = Text(Summary["trade_mode"] ?? inputs["trade_mode"]) != "fixed" &&
             Flag(inputs["auto_passenger"] ?? Summary["auto_passenger"]);
         bool passengerCheck = selected.Contains("passenger") || attached;
-        // The desktop refreshes profile data in its preceding workflow step. The
-        // public task always passes the preflight carriage inventory into the flow.
+        // The desktop refreshes profile data in its preceding workflow step.
         bool Expected(string key) => preparationFacts.ContainsKey(PreparationId + "/" + key) || (key switch
         {
             "startup_profile" => !desktopPreflight && inputs["startup_refresh"] != null &&
                 inputs["recovery_snapshot"] == null && FreightEditor.HasStartupProfileRefresh(inputs),
             "passenger_startup" => passengerCheck,
-            "carriages" => desktopPreflight || selected.Contains("carriages") ||
-                inputs["preflight_carriage_snapshot"] is JsonObject || (!passengerCheck && inputs["carriage_pool"] is JsonObject { Count: > 0 }),
+            "carriages" => attached || selected.Contains("carriages") ||
+                inputs["preflight_carriage_snapshot"] is JsonObject,
             _ => true
         });
         var expected = previewOnly ? PreviewPreparation : RunPreparation.Where(Expected).ToArray();
