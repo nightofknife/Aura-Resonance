@@ -52,6 +52,9 @@ consciousness_deep_dive_loop_pc:
           fill_party: {name: fill_party, type: boolean}
           fixed_party: {name: fixed_party, type: boolean}
       - {name: battle_retry_limit, type: number, default: 0, strict_integer: true, min: 0}
+      - {name: battle_timeout_sec, type: number, default: 180, strict_integer: true, min: 1, max: 600}
+      - {name: board_read_timeout_sec, type: number, default: 120, strict_integer: true, min: 1, max: 600}
+      - {name: safety_round_limit, type: number, default: 100, strict_integer: true, min: 1, max: 100}
       - name: shop_policy
         type: dict
         default: {}
@@ -98,6 +101,9 @@ consciousness_deep_dive_loop_pc:
         strategy: "{{ inputs.strategy | default('encounter_then_inspiration') }}"
         interval_policy: "{{ inputs.interval_policy | default({}) }}"
         battle_retry_limit: "{{ inputs.battle_retry_limit | default(0) }}"
+        battle_timeout_sec: "{{ inputs.battle_timeout_sec }}"
+        board_read_timeout_sec: "{{ inputs.board_read_timeout_sec }}"
+        safety_round_limit: "{{ inputs.safety_round_limit }}"
         shop_policy: "{{ inputs.shop_policy | default({}) }}"
         event_option_policy: "{{ inputs.event_option_policy | default([]) }}"
     cycles:
@@ -162,6 +168,9 @@ deep_dive_cycle_pc:
           strategy: "{{ state[inputs.session_key].strategy | default('encounter_then_inspiration') }}"
           interval_policy: "{{ state[inputs.session_key].interval_policy | default({}) }}"
           battle_retry_limit: "{{ state[inputs.session_key].battle_retry_limit | default(0) }}"
+          battle_timeout_sec: "{{ state[inputs.session_key].battle_timeout_sec | default(180) }}"
+          board_read_timeout_sec: "{{ state[inputs.session_key].board_read_timeout_sec | default(120) }}"
+          safety_round_limit: "{{ state[inputs.session_key].safety_round_limit | default(100) }}"
           shop_policy: "{{ state[inputs.session_key].shop_policy | default({}) }}"
           event_option_policy: "{{ state[inputs.session_key].event_option_policy | default([]) }}"
     check_single:

@@ -52,6 +52,8 @@ consciousness_deep_dive_planned_run_pc:
           fill_party: {name: fill_party, type: boolean}
           fixed_party: {name: fixed_party, type: boolean}
       - {name: battle_retry_limit, type: number, default: 0, strict_integer: true, min: 0}
+      - {name: battle_timeout_sec, type: number, default: 180, strict_integer: true, min: 1, max: 600}
+      - {name: board_read_timeout_sec, type: number, nullable: true, default: null, strict_integer: true, min: 1, max: 600}
       - name: shop_policy
         type: dict
         default: {}
@@ -99,6 +101,8 @@ consciousness_deep_dive_planned_run_pc:
         planning_time_budget_sec: "{{ inputs.planning_time_budget_sec }}"
         interval_policy: "{{ inputs.interval_policy | default({}) }}"
         battle_retry_limit: "{{ inputs.battle_retry_limit | default(0) }}"
+        battle_timeout_sec: "{{ inputs.battle_timeout_sec }}"
+        board_read_timeout_sec: "{{ inputs.board_read_timeout_sec }}"
         shop_policy: "{{ inputs.shop_policy | default({}) }}"
         event_option_policy: "{{ inputs.event_option_policy | default([]) }}"
     advance:

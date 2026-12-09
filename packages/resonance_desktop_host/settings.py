@@ -12,6 +12,9 @@ from packages.resonance_desktop.hotkeys import validate_hotkeys
 from packages.resonance_desktop.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS, selected_reward_components
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
+from packages.resonance_shared.deep_dive_run_limits import (
+    DEFAULT_BATTLE_TIMEOUT_SEC, DEFAULT_BOARD_READ_TIMEOUT_SEC, MAX_TIMEOUT_SEC,
+)
 from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
 
@@ -30,6 +33,11 @@ GAME_DEFAULTS = {
 GAME_INTEGER_RANGES = {
     "window_timeout_sec": (1, 600), "max_settle_rounds": (1, 3600),
     "graceful_timeout_sec": (0, 120), "arrival_timeout_seconds": (60, 14400),
+}
+DEEP_DIVE_RUN_LIMITS = {
+    "battle_timeout_sec": (DEFAULT_BATTLE_TIMEOUT_SEC, 1, MAX_TIMEOUT_SEC, "战斗超时"),
+    "board_read_timeout_sec": (DEFAULT_BOARD_READ_TIMEOUT_SEC, 1, MAX_TIMEOUT_SEC, "棋盘读取超时"),
+    "safety_round_limit": (100, 1, 100, "单局回合上限"),
 }
 TOOL_KEYS = {
     "player_data": ("player_data/inputs_json", "player_data/inputs_schema_version"),
@@ -193,6 +201,8 @@ class Settings:
             "battle_retry_limit": self._read_int("deep_dive/battle_retry_limit", 0, 0, 2_147_483_647),
             "count_failed_runs": bool_setting(self.storage.value("deep_dive/count_failed_runs", False)),
         }
+        for key, (default, low, high, _) in DEEP_DIVE_RUN_LIMITS.items():
+            result[key] = self._read_int(f"deep_dive/{key}", default, low, high)
         for key in DEEP_DIVE_POLICIES:
             raw = self.storage.value(f"deep_dive/{key}_json", "")
             if raw:
@@ -367,6 +377,12 @@ class Settings:
             count_failed = value["count_failed_runs"]
             if type(count_failed) is not bool:
                 raise ValueError("失败局是否记录必须为布尔值。")
+            limits = {
+                key: integer(value[key], low, high, label)
+                for key, (_, low, high, label) in DEEP_DIVE_RUN_LIMITS.items()
+            }
+            for key, limit in limits.items():
+                self.storage.setValue(f"deep_dive/{key}", limit)
             self.storage.setValue("deep_dive/strategy", strategy)
             self.storage.setValue("deep_dive/battle_retry_limit", retries)
             self.storage.setValue("deep_dive/count_failed_runs", count_failed)
