@@ -30,6 +30,7 @@ _REWARD_TITLE = NavigationTemplateProfile("templates/rewards/daily/reward_title.
 _REWARD_EXIT = NavigationTemplateProfile("templates/rewards/daily/reward_exit.png", (520, 645, 240, 75),
                                          .85, preprocess="blur", mask="templates/rewards/daily/reward_exit.mask.png")
 _PAGE_TIMEOUT = 18.
+_COLLECT_RETRY_DELAY = 2.
 
 
 class IslandGarbageError(RuntimeError):
@@ -139,7 +140,17 @@ def _collect(app, ocr, vision, engine, scope):
         logger.info("蜃息岛垃圾一键收取 暂存=%s 容量=%s", before.stored, before.capacity)
         click(before)
         detail["collect_submitted"] = True
-        after = confirm("settlement", accept=lambda page: page.kind in {"reward", "empty"})
+        retry_delay = scope.child(_COLLECT_RETRY_DELAY)
+        settled_kinds = {"reward", "empty"}
+        after = confirm("settlement", accept=lambda page: (
+            page.kind in settled_kinds
+            or (retry_delay.expired and page.frame.id != before.frame.id and page.identity() == before.identity())
+        ))
+        if after.kind == "stock":
+            logger.info("蜃息岛垃圾暂存未变化，补点一键收取 暂存=%s 容量=%s", after.stored, after.capacity)
+            click(after)
+            detail["collect_retried"] = True
+            after = confirm("settlement", accept=lambda page: page.kind in settled_kinds)
         if after.kind == "reward":
             click(after)
             after = confirm("settled_storage", accept=lambda page: page.kind == "empty")
