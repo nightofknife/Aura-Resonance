@@ -34,6 +34,10 @@ foreach(target IN ITEMS resonance_bridge_loader resonance_bridge_bootstrap)
   target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/trust" "${CMAKE_CURRENT_BINARY_DIR}/trust"
                                         "${CMAKE_CURRENT_BINARY_DIR}/trust/$<CONFIG>")
   target_link_libraries(${target} PRIVATE bcrypt pathcch)
+  if(MINGW)
+    # The file identity check uses FileIdInfo, declared for Windows 8 and later.
+    target_compile_definitions(${target} PRIVATE _WIN32_WINNT=0x0602)
+  endif()
 endforeach()
 
 # Each consumer embeds the digest of the exact dependency it ships with, including on incremental builds.
@@ -49,9 +53,11 @@ pin_bridge_component(resonance_bridge_loader resonance_bridge_bootstrap trusted_
 pin_bridge_component(resonance_bridge_loader resonance_bridge_host trusted_host_hash)
 add_dependencies(resonance_bridge_loader resonance_bridge_bootstrap)
 if(MINGW)
-  target_link_options(resonance_bridge_bootstrap PRIVATE -static-libgcc -static-libstdc++)
-  target_link_options(resonance_bridge_host PRIVATE -static-libgcc -static-libstdc++)
-  target_link_options(resonance_bridge_loader PRIVATE -municode -static-libgcc -static-libstdc++)
+  foreach(target IN ITEMS resonance_bridge_bootstrap resonance_bridge_host resonance_bridge_loader)
+    # Strip release binaries at link time, before generating the loader's DLL hashes.
+    target_link_options(${target} PRIVATE -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
+  endforeach()
+  target_link_options(resonance_bridge_loader PRIVATE -municode)
 endif()
 add_custom_command(TARGET resonance_bridge_bootstrap POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/profiles" "$<TARGET_FILE_DIR:resonance_bridge_bootstrap>/profiles")
 install(TARGETS resonance_bridge_bootstrap resonance_bridge_host resonance_bridge_loader RUNTIME DESTINATION . COMPONENT Runtime LIBRARY DESTINATION . COMPONENT Runtime)

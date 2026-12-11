@@ -1,0 +1,14 @@
+{
+  "id": "resonance-pc-3a658c13",
+  "unity": "2019.4.40f1c1",
+  "game_assembly_sha256": "3A658C13581D21D504C2C378691C1B924E37E35B4518260F2421816901A06FAD",
+  "unity_player_sha256": "92CF1F8D45D82CD7E56E4C2AAE7E3FDB45CC83E4547D8D4BAE16FF41EBA72A15",
+  "metadata_sha256": "2AB6AEEDA4ADA54B298146F260C282F0B0C716EF1721E4FE5C855E9F6541F334",
+  "qualified_capabilities": {
+    "absolute_pointer": true,
+    "direct_drag": true,
+    "scroll": true,
+    "background_input": true,
+    "frame_stream": true
+  }
+}

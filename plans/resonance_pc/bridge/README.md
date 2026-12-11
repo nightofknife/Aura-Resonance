@@ -230,8 +230,19 @@ versions during development; the installed runtime needs no network download.
 ## Version and lifecycle
 
 Profiles match SHA256 of GameAssembly, UnityPlayer and IL2CPP metadata. Unsupported
-updates fail closed. Capability flags represent qualified native behavior, not
-merely successful DLL loading; changing hashes alone is not an update procedure.
+updates fail closed. Adding a profile requires reviewing the native interfaces
+behind its capability flags. The loader and bootstrap both embed these profiles
+and must be rebuilt when a profile changes.
+
+The `resonance-pc-3a658c13` and `resonance-pc-6b6f9189` profiles reuse the original
+UnityPlayer binary. Static comparison found the same bridge-facing IL2CPP
+exports, input wrappers and PlayerLoop layout in both builds. The existing
+runtime checks still apply. The input and frame stream flags are enabled for
+these builds based on that comparison. In-game input, frame capture and
+game-specific features have yet to be verified.
+The supplied files don't establish the game executable name or window title.
+If either differs from the defaults, set the process name and title for the
+installed client under `runtime.target` in the plan configuration.
 
 The bootstrap owns the Unity hook entry points and the pipe server. The host
 owns a frame snapshot and executes Unity operations on the main thread.
