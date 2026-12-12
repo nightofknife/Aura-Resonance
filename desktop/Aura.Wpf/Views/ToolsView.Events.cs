@@ -233,7 +233,8 @@ public partial class ToolsView
                 var state = framework == "cancelled" || Field(resultData, "status") == "cancelled" ? "cancelled"
                     : framework == "success" && failure.Length == 0 && Field(resultData, "status") == "completed"
                       && Bool(resultData["success"]) != false ? "success" : "failed";
-                return WitchesReport(run, Combined(run.Progress, resultData), state,
+                var sample = resultData["run_index"] is not null ? resultData : Combined(run.Progress, resultData);
+                return WitchesReport(run, sample, state,
                     state == "failed" ? Incomplete(resultData, "书林迷津未返回完整结果。") : "");
             }
             case Scuffle:

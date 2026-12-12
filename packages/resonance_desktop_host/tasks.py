@@ -18,7 +18,7 @@ from packages.resonance_desktop.run_failure import present_run_failure
 from packages.resonance_shared.freight_parameters import validate_fixed_end_city, validate_freight_recovery_thresholds
 from packages.resonance_shared.freight_startup import startup_profile_sections
 from packages.resonance_shared.scuffle_priorities import PRIORITY_LABELS, normalize_priority_ids
-from packages.resonance_shared.witches_strategy import normalize_witches_strategy
+from packages.resonance_shared.witches_strategy import normalize_witches_strategy, validate_witches_run_count
 
 from .settings import (
     GAME_EXECUTABLE, GAME_INTEGER_RANGES, WORKFLOW_LABELS, Settings, csv_ids, integer, object_value,
@@ -94,7 +94,7 @@ TOOLS = (
          result_key="calculation_recording", progress=RECORDING_PROGRESS, requires_completed=True),
     Tool("witches", "inspect", logic.PC_WITCHES_TASK_REF, "书林迷津 · 只读查看",
          result_key="witches", progress=WITCHES_PROGRESS, requires_completed=True),
-    Tool("witches", "run", logic.PC_WITCHES_TASK_REF, "书林迷津 · 单局巡游",
+    Tool("witches", "run", logic.PC_WITCHES_TASK_REF, "书林迷津 · 奇妙巡游",
          result_key="witches", progress=WITCHES_PROGRESS, requires_completed=True),
     Tool("eternal_scuffle", "run", logic.PC_ETERNAL_SCUFFLE_TASK_REF, "无垠乱斗", True,
          result_key="eternal_scuffle", progress=SCUFFLE_PROGRESS, requires_completed=True),
@@ -302,15 +302,18 @@ def prepare_tool(settings: Settings, task_ref: str, mode: str, supplied: dict[st
             raise ValueError("书林迷津操作与所选模式不一致，请重新选择。")
         if tool.mode == "inspect":
             if inputs:
-                raise ValueError("只读查看不接受巡游策略。")
+                raise ValueError("只读查看不接受巡游局数或策略。")
             inputs = {"mode": "inspect"}
         else:
             # An explicit run may provide the editor's flat snapshot or the
             # workflow's nested form. Neither form can change the selected mode.
+            saved = settings.get("tools", "witches")
+            saved_count = saved.pop("run_count", 1)
+            run_count = validate_witches_run_count(inputs.pop("run_count", saved_count))
             if inputs.keys() == {"strategy"}:
                 inputs = object_value(inputs["strategy"], "书林迷津策略")
-            strategy = normalize_witches_strategy(inputs, saved=settings.get("tools", "witches"))
-            inputs = {"mode": "run", "strategy": strategy}
+            strategy = normalize_witches_strategy(inputs, saved=saved)
+            inputs = {"mode": "run", "run_count": run_count, "strategy": strategy}
     elif tool.task_id == "trade_preview":
         inputs = freight_inputs(settings, supplied, preview=True)
         kind = "trade_preview"

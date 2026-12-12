@@ -4077,8 +4077,8 @@ exports:
     public: true
     read_only: false
     timeout: null
-    description: Inspect or complete a single Witches book labyrinth run via the input
-      bridge.
+    description: Inspect or complete the requested number of Witches book labyrinth
+      runs via the input bridge.
     parameters:
     - name: mode
       type: Any
@@ -4088,6 +4088,10 @@ exports:
       type: Any
       required: false
       default: null
+    - name: run_count
+      type: Any
+      required: false
+      default: 1
   tasks:
   - id: admit_prisoners_pc/admit_prisoners_pc
     title: Admit Prisoners (PC)
@@ -4622,7 +4626,7 @@ exports:
   - id: witches_pc/witches_pc
     title: 书林迷津
     source: tasks/witches_pc.yaml
-    description: 使用桥接器查看当前状态，或开始、接续一局奇妙巡游。默认只读。
+    description: 使用桥接器查看当前状态，或按设定局数完成奇妙巡游。默认只读。
     role: user_task
     domain: 活动玩法
   - id: withdraw_product_warehouse_to_train_pc/withdraw_product_warehouse_to_train_pc
@@ -4633,4 +4637,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-12T10:24:21Z'
+  generated_at: '2026-12-12T14:36:53Z'

@@ -66,7 +66,7 @@ public partial class ToolsView : UserControl
             "用最新角色和仓库装备数据匹配固定配队。只展示五名角色均满足最低觉醒要求的配队。", "编队 组队 仓库"),
         new(Dive, "识海深潜", ActivityGroup, "\uE81E", "完成整局循环，或接手当前关卡。",
             "从活动首页完成整局循环，或接手当前关卡。", "深潜 魔方"),
-        new(Witches, "书林迷津", ActivityGroup, "\uE82D", "查看许可与进度，或完成一局奇妙巡游。",
+        new(Witches, "书林迷津", ActivityGroup, "\uE82D", "查看许可与进度，或按设定局数完成奇妙巡游。",
             "请开启桥接输入器，将游戏停在书林迷津活动页或未完成的对局中。", "奇妙巡游 禁书篇 撰文迷宫 书籍 火焰"),
         new(Calculation, "虚演刻录", ActivityGroup, "\uE958", "按目标进度挑战所选关卡。",
             "打开游戏内的关卡选择页后，可按目标进度挑战。战斗沿用当前编队和出牌设置。", "战斗 关卡"),
@@ -221,7 +221,7 @@ public partial class ToolsView : UserControl
     private bool IsOccupied => _run is not null || _hostBusy || _hostWorkflowActive;
     private bool CanEdit => _initialized && !IsOccupied && !_hostShuttingDown;
     private bool CanRun => CanEdit && _session.RuntimeBlockReason.Length == 0;
-    // Keep single-run reports read-only even after the host returns to idle.
+    // Keep the parade report read-only even after the host returns to idle.
     private bool ShowingWitchesRunReport => _selected == Witches && _showingReport && _displayedPage?.Action.Mode == "run";
     internal bool HasUpdateBlockingRun => IsOccupied;
     internal bool HasUpdateBlockingDraft => _pendingConfig.Count > 0 || _invalidConfigDrafts.Count > 0 ||

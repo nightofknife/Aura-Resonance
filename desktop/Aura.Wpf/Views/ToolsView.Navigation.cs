@@ -170,7 +170,7 @@ public partial class ToolsView
         EnsureToolPage(id);
         if (id == Witches && !restoreSelection && _run?.PageId != Witches && _pages.TryGetValue(id, out var page))
         {
-            // Entering from the catalog or quick jump never re-arms a single run.
+            // Entering from the catalog or quick jump always defaults to inspection.
             page.Mode = 0;
             page.OpenReports.Clear();
         }

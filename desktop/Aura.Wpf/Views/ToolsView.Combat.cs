@@ -101,23 +101,57 @@ public partial class ToolsView
     private ToolPage BuildWitches(JsonNode? config)
     {
         var content = Stack();
+        var options = Stack();
+        var countRow = Stack();
+        var count = new IntegerBox("巡游局数", 1, 9999, Int(Get(config, "run_count")) ?? 1);
+        Row(countRow, "巡游局数", count);
+        var countError = Caption("巡游局数必须是 1～9999 的整数。");
+        countError.SetResourceReference(TextBlock.ForegroundProperty, "ErrorBrush");
+        countError.Visibility = Visibility.Collapsed;
+        countRow.Children.Add(countError);
+        options.Children.Add(countRow);
         var instructions = Text();
-        content.Children.Add(Group("", instructions));
-        var editor = new WitchesStrategyEditor(_session.RootPath, config);
-        editor.Changed += () => QueueConfig(Witches, editor.Collect);
+        options.Children.Add(instructions);
+        content.Children.Add(Group("", options));
+        var strategy = config?.DeepClone() as JsonObject;
+        strategy?.Remove("run_count");
+        var editor = new WitchesStrategyEditor(_session.RootPath, strategy);
+        JsonObject Snapshot(int runCount)
+        {
+            var values = editor.Collect();
+            values["run_count"] = runCount;
+            return values;
+        }
+        var lastValidCount = count.Value;
+        count.Changed += () =>
+        {
+            QueueConfig(Witches, () =>
+            {
+                lastValidCount = count.Value;
+                return Snapshot(lastValidCount);
+            });
+            countError.Visibility = _invalidConfigDrafts.Contains(Witches) ? Visibility.Visible : Visibility.Collapsed;
+            RefreshActions();
+        };
+        editor.Changed += () => QueueConfig(Witches, () => Snapshot(lastValidCount), clearsInvalidDraft: false);
         content.Children.Add(editor);
         WitchesSceneView? scene = null;
         var inspect = new ToolAction("读取当前状态", WitchesRef, "inspect", () => new JsonObject(), "正在读取书林迷津……");
-        var run = new ToolAction("开始或接续一局", WitchesRef, "run", editor.Collect, "正在核对许可与对局状态……");
+        var run = new ToolAction("开始或接续巡游", WitchesRef, "run", () => Snapshot(count.Value), "正在核对许可与对局状态……",
+            Valid: () => !_invalidConfigDrafts.Contains(Witches));
         return new ToolPage("书林迷津", Scroll(content), inspect, run)
         {
-            Modes = [new(0, "只读查看"), new(1, "单局巡游")],
+            Modes = [new(0, "只读查看"), new(1, "奇妙巡游")],
             ResultContent = index => index == 1 ? scene ??= new WitchesSceneView(_session.RootPath) : null,
-            ModeChanged = index => instructions.Text = index == 0
-                ? "查看剩余许可和当前进度，不点击、不消耗许可。以下策略仅在「单局巡游」中生效。"
-                : "优先接续已有对局，结算后停止。新开局最多消耗一张现有许可，赠送许可用完后会用已购许可。\n" +
-                  "只选免费的 100 点行动点，可用局内道具与书页，不购票、不花桦石。\n" +
-                  "请提前开启游戏内自动战斗。沿用当前编队，战斗消耗精力。精力紧张时可使用已有的不可读典籍跳过适用关卡。"
+            ModeChanged = index =>
+            {
+                countRow.Visibility = index == 0 ? Visibility.Collapsed : Visibility.Visible;
+                instructions.Text = index == 0
+                    ? "查看剩余许可和当前进度，不点击、不消耗许可。以下策略仅在「奇妙巡游」中生效。"
+                    : "优先接续已有对局，计入总局数。通关并返回首页后继续，许可不足或未通关时停止。\n" +
+                      "每新开一局使用一张许可，先用赠送许可，再用已购许可。不购票、不花桦石，只选免费的 100 点行动点。\n" +
+                      "请提前开启游戏内自动战斗。沿用当前编队，战斗消耗精力。可使用局内道具与书页，精力紧张时可用已有的不可读典籍跳过适用关卡。";
+            }
         };
     }
 
@@ -127,13 +161,18 @@ public partial class ToolsView
         var headline = state switch
         {
             "running" => First(Field(sample, "message"), run.Action.InitialHeadline),
-            "success" => First(Field(sample, "message"), inspect ? "已读取书林迷津状态" : "本局已结算"),
+            "success" => First(Field(sample, "message"), inspect ? "已读取书林迷津状态" : "巡游已结算"),
             "cancelled" => "书林迷津已停止",
-            _ => inspect ? "未能读取书林迷津状态" : "本局尚未确认完成"
+            _ => inspect ? "未能读取书林迷津状态" : "巡游未完成"
         };
         if (!inspect && sample["parade"] is JsonObject)
-            return new Report(state, headline, reason, Parade: sample);
-        var facts = new List<(string, string)> { ("本次操作", inspect ? "只读查看" : "单局巡游") };
+        {
+            var target = Int(sample["run_count"] ?? run.Inputs["run_count"]);
+            var completed = Int(sample["completed_runs"]);
+            return new Report(state, headline, reason, Parade: sample,
+                Meter: target is > 1 && completed.HasValue ? ("已完成巡游", completed.Value, target.Value, "局") : null);
+        }
+        var facts = new List<(string, string)> { ("本次操作", inspect ? "只读查看" : "奇妙巡游") };
         if (Int(sample["tickets"]) is int tickets && tickets >= 0)
             facts.Add(("剩余许可", $"{tickets} 张"));
         if (Int(sample["stamina"]) is int stamina && stamina >= 0)
