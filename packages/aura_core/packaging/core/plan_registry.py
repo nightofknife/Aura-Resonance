@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Dict, List, Optional
 
 import yaml
 
 from packages.aura_core.observability.logging.core_logger import logger
+
+from ..manifest.parser import PlanYamlReads
 
 
 class PlanRegistry:
@@ -15,10 +18,19 @@ class PlanRegistry:
         self._scheduler = scheduler
 
     def load_all(self):
-        self._scheduler.plan_manager.initialize()
-        self.load_plan_specific_data()
+        manager = self._scheduler.plan_manager
+        # Scope reuse to one load cycle. Hot reload always starts from disk.
+        for _ in range(2):
+            reads = PlanYamlReads() if manager.package_manager.auto_sync_manifest else None
+            manager.initialize(reads=reads)
+            self.load_plan_specific_data(reads=reads)
+            if reads is None or not reads.release_changed:
+                break
+            # The fast path only runs on first load. Repeat once with the
+            # normal scanner before any task consumer can see stale exports.
+            logger.warning("Release YAML changed during startup, rebuilding the plan catalog")
 
-    def load_plan_specific_data(self):
+    def load_plan_specific_data(self, *, reads: PlanYamlReads | None = None):
         config_service = self._scheduler.config_service
 
         def load_core():
@@ -46,13 +58,14 @@ class PlanRegistry:
                 self.load_schedule_file(manifest.path, plan_name)
                 self.load_interrupt_file(manifest.path, plan_name)
 
-            self.load_all_tasks_definitions()
+            self.load_all_tasks_definitions(reads=reads)
 
         with self._scheduler.fallback_lock:
             load_core()
 
-    def load_all_tasks_definitions(self):
+    def load_all_tasks_definitions(self, *, reads: PlanYamlReads | None = None):
         logger.info("--- Loading all task definitions ---")
+        started = perf_counter()
         self._scheduler.state.all_tasks_definitions.clear()
         self._scheduler.state.task_load_errors.clear()
         plans = self._scheduler.plan_manager.plans
@@ -62,7 +75,7 @@ class PlanRegistry:
 
         for plan_name, orchestrator in plans.items():
             try:
-                task_definitions = orchestrator.task_loader.get_all_task_definitions()
+                task_definitions = orchestrator.task_loader.get_all_task_definitions(reads=reads)
             except Exception as exc:
                 logger.error(f"Failed to load task definitions for plan '{plan_name}': {exc}")
                 continue
@@ -91,9 +104,12 @@ class PlanRegistry:
                 self._scheduler.state.all_tasks_definitions[full_task_id] = task_definition
 
         logger.info(
-            "Task definitions loaded: %s, task load errors: %s",
+            "[Startup] phase=task_catalog elapsed_ms=%.1f tasks=%d errors=%d yaml_reused_total=%d yaml_accelerated=%d",
+            (perf_counter() - started) * 1000,
             len(self._scheduler.state.all_tasks_definitions),
             len(self._scheduler.state.task_load_errors),
+            reads.reused if reads is not None else 0,
+            reads.accelerated if reads is not None else 0,
         )
 
     def _warn_task_export_mismatch(self, plan_name: str, manifest: Any, task_definitions: Dict[str, Any]):

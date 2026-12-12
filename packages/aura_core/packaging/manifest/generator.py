@@ -11,6 +11,7 @@ import yaml
 
 from packages.aura_core.observability.logging.core_logger import logger
 
+from .parser import PlanYamlReads, read_plan_yaml
 from .scanner import ExportScanner
 from ..core.task_catalog import task_role
 
@@ -18,8 +19,9 @@ from ..core.task_catalog import task_role
 class ManifestGenerator:
     """Generate ``manifest.yaml`` from declarative code metadata."""
 
-    def __init__(self, package_path: Path):
+    def __init__(self, package_path: Path, *, reads: PlanYamlReads | None = None):
         self.package_path = package_path
+        self._reads = reads
         self.src_path = package_path / "src"
         self.task_paths = [package_path / "tasks"]
         self.tasks_path = self.task_paths[0]
@@ -47,8 +49,7 @@ class ManifestGenerator:
         manifest_path = self.package_path / "manifest.yaml"
         if manifest_path.exists():
             try:
-                with open(manifest_path, "r", encoding="utf-8") as f:
-                    return yaml.safe_load(f) or {}
+                return read_plan_yaml(manifest_path, self._reads) or {}
             except Exception as exc:
                 logger.warning("Existing manifest is unreadable for '%s': %s", self.package_path, exc)
         return {}
@@ -103,8 +104,7 @@ class ManifestGenerator:
                 continue
             for yaml_file in task_dir.rglob("*.yaml"):
                 try:
-                    with open(yaml_file, "r", encoding="utf-8") as f:
-                        task_data = yaml.safe_load(f)
+                    task_data = read_plan_yaml(yaml_file, self._reads)
                     rel_path = yaml_file.resolve().relative_to(package_root)
                     relative_id = yaml_file.relative_to(task_dir).with_suffix("").as_posix()
                     source = str(rel_path).replace("\\", "/")

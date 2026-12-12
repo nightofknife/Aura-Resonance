@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import threading
-from typing import Optional
+import time
+from typing import TYPE_CHECKING, Optional
 
 from packages.aura_core.config.loader import get_config_value
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.runtime.profiles import resolve_runtime_profile
-from packages.aura_core.scheduler import Scheduler
+
+if TYPE_CHECKING:
+    from packages.aura_core.scheduler import Scheduler
 
 _lock = threading.RLock()
 _runtime: Optional[Scheduler] = None
@@ -27,9 +30,15 @@ def create_runtime(profile: str = "embedded_full") -> Scheduler:
     resolved = resolve_runtime_profile(profile)
     with _lock:
         if _runtime is None:
+            # A desktop host only owns the pipe. Import native vision dependencies
+            # in the process that will actually construct the scheduler.
+            started = time.perf_counter()
+            from packages.aura_core.scheduler import Scheduler
+
             logger.info("Creating runtime with profile: %s", resolved.name)
             _runtime = Scheduler(runtime_profile=resolved.name)
             _runtime_profile = resolved.name
+            logger.info("[Startup] phase=runtime_created elapsed_ms=%.1f", (time.perf_counter() - started) * 1000)
         elif _runtime_profile != resolved.name:
             raise RuntimeError(
                 f"Runtime already created with profile '{_runtime_profile}', "

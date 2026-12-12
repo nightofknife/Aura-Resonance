@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+import hashlib
 from pathlib import Path
-from typing import List
+from typing import Any, List
 
 import yaml
 from packaging.version import Version
@@ -25,13 +27,82 @@ from .schema import (
 )
 
 
+class PlanYamlReads:
+    """Hand off unchanged YAML once, from manifest sync to discovery/indexing."""
+
+    def __init__(self):
+        self._pending: dict[Path, tuple[bytes, Any]] = {}
+        self._verified: dict[Path, str] = {}
+        self._verified_task_dirs: set[Path] = set()
+        self._release_changed = False
+        self._syncing = True
+        self.reused = 0
+        self.accelerated = 0
+
+    def accept_verified_inputs(self, plan: Path, files: dict[str, str]) -> None:
+        self._verified_task_dirs.add((plan / "tasks").resolve())
+        self._verified.update({
+            (plan / name).resolve(): digest for name, digest in files.items()
+            if name.endswith(".yaml")
+        })
+
+    @property
+    def release_changed(self) -> bool:
+        # Unread entries include files deleted between sync and indexing.
+        return self._release_changed or bool(self._verified)
+
+    def finish_sync(self) -> None:
+        # Discovery and indexing only consume existing snapshots. A release
+        # fingerprint hit never needs a second copy of the parsed YAML.
+        self._syncing = False
+
+    def read(self, path: Path, contents: bytes | None = None) -> Any:
+        # Always re-read external files. A generated manifest or an editor may
+        # have changed the contents in between, even with matching timestamps.
+        key = path.resolve()
+        if contents is None:
+            contents = path.read_bytes()
+        digest = self._verified.pop(key, None)
+        if digest is not None:
+            if hashlib.sha256(contents).hexdigest() != digest:
+                self._release_changed = True
+            elif hasattr(yaml, "CSafeLoader"):
+                try:
+                    parsed = yaml.load(contents, Loader=yaml.CSafeLoader)
+                except (yaml.YAMLError, ValueError, RecursionError, OverflowError):
+                    pass
+                else:
+                    self.accelerated += 1
+                    return parsed
+            return yaml.safe_load(contents.decode("utf-8"))
+
+        if any(key.is_relative_to(root) for root in self._verified_task_dirs):
+            self._release_changed = True  # New task file since the fingerprint check.
+        previous = self._pending.pop(key, None)
+        if previous is not None and previous[0] == contents:
+            self.reused += 1
+            return previous[1]
+
+        parsed = yaml.safe_load(contents.decode("utf-8"))
+        if self._syncing and len(self._pending) < 128:
+            self._pending[key] = (contents, deepcopy(parsed))
+        return parsed
+
+
+def read_plan_yaml(path: Path, reads: PlanYamlReads | None = None, contents: bytes | None = None) -> Any:
+    if reads is not None:
+        return reads.read(path, contents)
+    if contents is None:
+        contents = path.read_bytes()
+    return yaml.safe_load(contents.decode("utf-8"))
+
+
 class ManifestParser:
     """Parse and validate ``manifest.yaml`` files."""
 
     @staticmethod
-    def parse(manifest_path: Path) -> PluginManifest:
-        with open(manifest_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+    def parse(manifest_path: Path, *, reads: PlanYamlReads | None = None) -> PluginManifest:
+        data = read_plan_yaml(manifest_path, reads) or {}
 
         package = PackageInfo(**data["package"])
 

@@ -2,6 +2,7 @@
 """Runtime lifecycle domain service for Scheduler."""
 
 import asyncio
+import time
 from asyncio import TaskGroup
 from typing import TYPE_CHECKING
 
@@ -44,7 +45,9 @@ class RuntimeLifecycleService:
         logger.info("Scheduler runtime loop started.")
         try:
             await self.async_reload_subscriptions()
+            preload_start = time.perf_counter()
             await scheduler.lifecycle.preload_configured_services()
+            logger.info("[Startup] phase=services_preloaded elapsed_ms=%.1f", (time.perf_counter() - preload_start) * 1000)
             async with TaskGroup() as tg:
                 tg.create_task(self.consume_interrupt_queue())
                 tg.create_task(self.consume_main_task_queue())

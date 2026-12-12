@@ -506,13 +506,18 @@ class RunStore:
             ),
         )
 
-    def get_run(self, cid: str) -> Dict[str, Any]:
+    def get_run(self, cid: str, *, summarize_active: bool = False) -> Dict[str, Any]:
+        """Read an active run without its timeline when polling, and always return complete receipts."""
         with self._lock:
             row = self._conn.execute("SELECT * FROM runs WHERE cid = ?", (cid,)).fetchone()
             if not row:
                 return {}
             run = dict(row)
             final_result_raw = run.pop("final_result_json", None)
+            # Decide from this same row, so a concurrent finish cannot turn a summary
+            # into a terminal status without the matching final result and nodes.
+            if summarize_active and run["status"] in {"queued", "running"}:
+                return run
             if final_result_raw:
                 try:
                     run["final_result"] = json.loads(final_result_raw)

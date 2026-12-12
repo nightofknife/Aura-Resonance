@@ -28,11 +28,13 @@ _SUBPROCESS_START_MARGIN_SEC = 30.0
 _SUBPROCESS_REQUEST_MIN_TIMEOUT_SEC = 30.0
 
 
-def _startup_timeout_sec() -> int:
+def _startup_timeout_sec(base_path: str | None = None) -> int:
+    root = base_path or os.environ.get("AURA_BASE_PATH") or None
     return int(
         get_config_value(
             "runtime.startup_timeout_sec",
-            get_config_value("backend.scheduler_startup_timeout_sec", 10),
+            get_config_value("backend.scheduler_startup_timeout_sec", 10, base_path=root),
+            base_path=root,
         )
     )
 
@@ -365,16 +367,27 @@ class EmbeddedGameRunner:
             current_plan_name.reset(token)
 
     def get_run(self, cid: str) -> Dict[str, Any]:
+        return self._run_snapshot(cid, polling=False)
+
+    def get_run_for_poll(self, cid: str) -> Dict[str, Any]:
+        """Read live control state while reserving full diagnostics for terminal runs."""
+        return self._run_snapshot(cid, polling=True)
+
+    def _run_snapshot(self, cid: str, *, polling: bool) -> Dict[str, Any]:
         runtime = self._ensure_runtime()
         from packages.aura_core.scheduler.cancellation import has_pending_sync_actions
         from packages.aura_core.scheduler.run_control import get_pause_snapshot
-        from packages.aura_core.observability.runtime_trace import pending_activities
+        from packages.aura_core.observability.runtime_trace import has_pending_activities, pending_activities
 
-        row = _normalize_run_row(runtime.get_run_detail(cid))
+        read = getattr(runtime, "get_run_for_poll", None) if polling else None
+        row = _normalize_run_row((read or runtime.get_run_detail)(cid))
         # A terminal scheduler status can precede async nodes and raw workers.
-        pending = pending_activities(cid)
-        row["pending_activities"] = pending
-        row["execution_pending"] = bool(pending) or has_pending_sync_actions(cid)
+        if polling and str(row.get("status") or "").lower() not in _TERMINAL_STATUSES:
+            pending = has_pending_activities(cid)
+        else:
+            row["pending_activities"] = pending_activities(cid)
+            pending = bool(row["pending_activities"])
+        row["execution_pending"] = pending or has_pending_sync_actions(cid)
         pause = get_pause_snapshot(cid)
         if pause is not None:
             row["pause"] = pause
@@ -580,8 +593,8 @@ class SubprocessGameRunner:
         env_overrides: Mapping[str, str] | None = None,
     ):
         self.profile = profile
-        self.startup_timeout_sec = int(startup_timeout_sec or _startup_timeout_sec())
         self.env_overrides = {str(key): str(value) for key, value in dict(env_overrides or {}).items()}
+        self.startup_timeout_sec = int(startup_timeout_sec or _startup_timeout_sec(self.env_overrides.get("AURA_BASE_PATH")))
         self._ctx = multiprocessing.get_context("spawn")
         self._parent_conn = None
         self._process: Optional[multiprocessing.Process] = None
@@ -643,10 +656,13 @@ class SubprocessGameRunner:
             args=(child_conn, self.profile, self.startup_timeout_sec, descriptor),
             daemon=True,
         )
+        started = time.perf_counter()
         self._start_process_with_env(process)
         child_conn.close()
         self._parent_conn = parent_conn
         self._process = process
+        logger.info("[Startup] phase=worker_spawn elapsed_ms=%.1f timeout_sec=%s",
+                    (time.perf_counter() - started) * 1000, self.startup_timeout_sec)
 
     def _request_timeout_sec(self, op: str, kwargs: Mapping[str, Any]) -> Optional[float]:
         if op == "start":
@@ -752,6 +768,9 @@ class SubprocessGameRunner:
 
     def get_run(self, cid: str) -> Dict[str, Any]:
         return self._request("get_run", cid=cid)
+
+    def get_run_for_poll(self, cid: str) -> Dict[str, Any]:
+        return self._request("get_run_for_poll", cid=cid)
 
     def close_task_input(self, cid: str) -> bool:
         return self._request("close_task_input", cid=cid)
