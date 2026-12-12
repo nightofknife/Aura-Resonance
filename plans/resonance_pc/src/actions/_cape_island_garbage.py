@@ -23,7 +23,7 @@ _TITLE = NavigationTemplateProfile(_ROOT + "production_title.png", (760, 0, 215,
                                    cv2.TM_SQDIFF_NORMED)
 _COLLECT = NavigationTemplateProfile(_ROOT + "collect_all.png", (1084, 608, 170, 79), .96, False,
                                      cv2.TM_SQDIFF_NORMED)
-_HOME = replace(MIRAGE_ISLAND_ADVOCACY, mask="templates/commerce/investment/cape_island/controls/advocacy_button.mask.png")
+_HOME = MIRAGE_ISLAND_ADVOCACY
 _COUNT_ROI = (1110, 178, 128, 25)
 _REWARD_TITLE = NavigationTemplateProfile("templates/rewards/daily/reward_title.png", (475, 155, 340, 115),
                                           .90, mask="templates/rewards/daily/reward_title.mask.png")
