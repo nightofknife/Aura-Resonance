@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[2]
      {"tag": "v1.12.2-E.9", "current_tag": "v1.12.2-E.10"}),
     ({"tag": "v1.12.2-E.9", "current_tag": "v1.12.2-E.11"}, "v1.12.2-E.10", None),
     ({"tag": "v1.12.2-E.8"}, "v1.12.2-E.10", "reject"),
+    ({"tag": "v1.12.2-E.25"}, "v1.12.2-E.26", {"tag": "v1.12.2-E.26"}),
+    ({"tag": "v1.12.2-E.26"}, "v1.12.2-E.25", None),
+    ({"tag": "v1.12.2-E.9", "current_tag": "v1.12.2-E.25"}, "v1.12.2-E.26",
+     {"tag": "v1.12.2-E.9", "current_tag": "v1.12.2-E.26"}),
 ])
 def test_channel_publication_preserves_the_compatibility_target(tmp_path, active, candidate, expected):
     shell = shutil.which("pwsh")

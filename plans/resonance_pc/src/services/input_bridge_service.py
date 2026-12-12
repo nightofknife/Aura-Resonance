@@ -40,6 +40,28 @@ _BOOTSTRAP_ABIS = (_PINNED_BOOTSTRAP_ABI, _RELOADABLE_BOOTSTRAP_ABI)
 _HOST_ABI = 1
 
 
+def _witches_preferences(strategy: dict | None) -> dict:
+    """Transmit only the preferences evaluated by native Witches panels."""
+    if strategy is None:
+        return {}
+    if not isinstance(strategy, dict):
+        raise TargetRuntimeError("witches_invalid", "书林迷津策略格式不正确。")
+    panel = {}
+    for key in ("upgrade_follow_books", "free_refresh"):
+        value = strategy.get(key, True)
+        if type(value) is not bool:
+            raise TargetRuntimeError("witches_invalid", "书林迷津策略开关值不正确。")
+        panel[key] = value
+    for key in ("book_priority", "upgrade_priority", "blocked_books", "flame_priority", "tea_priority"):
+        ids = strategy.get(key, [])
+        if (not isinstance(ids, list) or len(ids) > (11 if key == "tea_priority" else 35)
+                or any(type(i) is not int or not 0 < i <= 99_999_999 for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise TargetRuntimeError("witches_invalid", "书林迷津优先级列表格式不正确。")
+        panel[key] = ids.copy()
+    return {"strategy": panel}
+
+
 def finite(value):
     number = float(value)
     if not math.isfinite(number):
@@ -575,6 +597,54 @@ class ResonancePcInputBridgeService:
                 or result.get("status") not in {"submitted", "blocked"}):
             raise TargetRuntimeError("input_result_unknown", "桥接器返回了无效的原生战斗操作结果。")
         return result
+
+    def read_witches_snapshot(self, run_id: str, *, include_map: bool = False,
+                              strategy: dict | None = None) -> dict:
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", "书林迷津需要启用桥接输入器。")
+        args = {"run_id": run_id, "include_map": include_map, **_witches_preferences(strategy)}
+        with self._business_read(), target_operation_guard(self.target_runtime), activity(
+                "data", "bridge.witches_snapshot", log_lifecycle=False), self._lock:
+            self._ready()
+            if not self._capabilities.get("witches"):
+                raise TargetRuntimeError("witches_unsupported", "当前桥接宿主未提供书林迷津接口。")
+            reply = self._client.request("witches_snapshot", args, viewport=self._viewport, timeout=5.0)
+            data = reply["result"].get("witches")
+            if (not isinstance(data, dict) or data.get("schema") != "resonance_pc.witches.v1"
+                    or data.get("activity_id") != 86000384 or not isinstance(data.get("kind"), str)
+                    or data.get("status") not in {"waiting", "ready", "submitted"}
+                    or not isinstance(data.get("rows"), list)
+                    or any(not isinstance(row, dict) or row.get("index") != n or not row.get("action")
+                           or "id" not in row for n, row in enumerate(data["rows"], 1))
+                    or (data["status"] == "ready" and (not data["rows"] or not data.get("revision")))):
+                raise TargetRuntimeError("witches_invalid", "书林迷津页面数据不完整。")
+            if strategy is not None and data.get("strategy_version") != 1:
+                raise TargetRuntimeError("witches_strategy_unsupported", "当前桥接宿主不支持巡游策略，请更新桥接器。")
+            if data.get("wait_reason") == "strategy_changed":
+                raise TargetRuntimeError("witches_invalid", "巡游策略在运行中发生变化，已停止本次任务。")
+            data["session_generation"] = self._session_generation
+            return data
+
+    def execute_witches_action(self, run_id: str, snapshot: dict, row: dict, request_id: str, *,
+                               strategy: dict | None = None) -> str:
+        if not self.enabled or snapshot.get("status") != "ready" or row not in snapshot.get("rows", ()):
+            raise TargetRuntimeError("witches_invalid", "书林迷津操作需要当前页面的可用选项。")
+        if strategy is not None and snapshot.get("strategy_version") != 1:
+            raise TargetRuntimeError("witches_strategy_unsupported", "当前桥接宿主不支持巡游策略，请更新桥接器。")
+        args = {"run_id": run_id, "request_id": request_id, "revision": snapshot["revision"],
+                "kind": snapshot["kind"], "index": row["index"], "action": row["action"], "id": row["id"],
+                **_witches_preferences(strategy)}
+        with target_operation_guard(self.target_runtime), self._lock:
+            self._ready()
+            if self._session_generation != snapshot["session_generation"]:
+                raise TargetRuntimeError("session_invalid", "桥接会话已变化，书林迷津操作已取消。")
+            reply = self._execute("witches_action", args, capability="witches", timeout=5.0, complete=True)
+        result = reply["result"].get("witches")
+        if (not isinstance(result, dict) or result.get("schema") != "resonance_pc.witches.v1"
+                or result.get("request_id") != request_id
+                or result.get("status") not in {"submitted", "changed", "waiting"}):
+            raise TargetRuntimeError("input_result_unknown", "书林迷津操作未获得有效回执，已停止。")
+        return result["status"]
 
     def read_deep_dive_board(self) -> dict:
         return self._read_deep_dive("board")

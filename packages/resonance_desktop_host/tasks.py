@@ -18,6 +18,7 @@ from packages.resonance_desktop.run_failure import present_run_failure
 from packages.resonance_shared.freight_parameters import validate_fixed_end_city, validate_freight_recovery_thresholds
 from packages.resonance_shared.freight_startup import startup_profile_sections
 from packages.resonance_shared.scuffle_priorities import PRIORITY_LABELS, normalize_priority_ids
+from packages.resonance_shared.witches_strategy import normalize_witches_strategy
 
 from .settings import (
     GAME_EXECUTABLE, GAME_INTEGER_RANGES, WORKFLOW_LABELS, Settings, csv_ids, integer, object_value,
@@ -65,16 +66,19 @@ TOOLS = (
     Tool("consciousness_deep_dive", "plan", logic.PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF,
          "识海深潜移动规划", result_key="deep_dive_plan"),
     Tool("calculation_recording", "run", logic.PC_CALCULATION_RECORDING_TASK_REF, "虚演刻录", result_key="calculation_recording"),
+    Tool("witches", "inspect", logic.PC_WITCHES_TASK_REF, "书林迷津 · 只读查看", result_key="witches"),
+    Tool("witches", "run", logic.PC_WITCHES_TASK_REF, "书林迷津 · 单局巡游", result_key="witches"),
     Tool("eternal_scuffle", "run", logic.PC_ETERNAL_SCUFFLE_TASK_REF, "无垠乱斗", True, "eternal_scuffle"),
     Tool("affix_refresh", "run", logic.PC_AFFIX_REFRESH_TASK_REF, "刷新词缀", result_key="affix_refresh"),
     Tool("affix_refresh", "read", logic.PC_AFFIX_REFRESH_READ_TASK_REF, "读取词缀替换界面", result_key="affix_refresh"),
     Tool("daily_rewards", "daily_mission", logic.PC_DAILY_MISSION_REWARDS_TASK_REF, "每日任务奖励"),
     Tool("daily_rewards", "battle_pass", logic.PC_BATTLE_PASS_REWARDS_TASK_REF, "通行证奖励"),
 )
-TOOLS_BY_REF = {tool.task_ref: tool for tool in TOOLS}
+TOOLS_BY_REF = {}
 TOOLS_BY_MODE = {(tool.task_id, tool.mode): tool for tool in TOOLS}
 DEFAULT_TOOLS = {}
 for _tool in TOOLS:
+    TOOLS_BY_REF.setdefault(_tool.task_ref, _tool)
     DEFAULT_TOOLS.setdefault(_tool.task_id, _tool)
 
 
@@ -241,6 +245,9 @@ def _affix_config(inputs: dict[str, Any]) -> dict[str, Any]:
 
 def prepare_tool(settings: Settings, task_ref: str, mode: str, supplied: dict[str, Any]) -> RunRequest:
     mode = {"planned": "planned_run", "latest": "cache"}.get(mode, mode)
+    # Both Witches modes share one task. Only an explicit run route may start a game.
+    if task_ref == logic.PC_WITCHES_TASK_REF:
+        task_ref = "witches"
     tool = TOOLS_BY_REF.get(task_ref)
     if tool is None:
         tool = TOOLS_BY_MODE.get((task_ref, mode)) if mode else DEFAULT_TOOLS.get(task_ref)
@@ -256,7 +263,23 @@ def prepare_tool(settings: Settings, task_ref: str, mode: str, supplied: dict[st
     kind = "workflow_task"
     timeout = nonnegative_timeout(settings.preferences().timeout_sec) if tool.use_generic_timeout else 0.0
     inputs = dict(supplied)
-    if tool.task_id == "trade_preview":
+    if tool.task_id == "witches":
+        if not settings.input_bridge_enabled():
+            raise ValueError("书林迷津需要在「设置 → 游戏与启动」中开启「使用桥接输入器」。")
+        if inputs.pop("mode", tool.mode) != tool.mode:
+            raise ValueError("书林迷津操作与所选模式不一致，请重新选择。")
+        if tool.mode == "inspect":
+            if inputs:
+                raise ValueError("只读查看不接受巡游策略。")
+            inputs = {"mode": "inspect"}
+        else:
+            # An explicit run may provide the editor's flat snapshot or the
+            # workflow's nested form. Neither form can change the selected mode.
+            if inputs.keys() == {"strategy"}:
+                inputs = object_value(inputs["strategy"], "书林迷津策略")
+            strategy = normalize_witches_strategy(inputs, saved=settings.get("tools", "witches"))
+            inputs = {"mode": "run", "strategy": strategy}
+    elif tool.task_id == "trade_preview":
         inputs = freight_inputs(settings, supplied, preview=True)
         kind = "trade_preview"
         timeout = nonnegative_timeout(settings.preferences().timeout_sec)

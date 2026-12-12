@@ -19,6 +19,7 @@ public partial class ToolsView : UserControl
     private const string Carriages = "read_train_carriage_counts";
     private const string Team = "team_recommendation";
     private const string Dive = "consciousness_deep_dive";
+    private const string Witches = "witches";
     private const string Calculation = "calculation_recording";
     private const string Scuffle = "eternal_scuffle";
     private const string Affix = "affix_refresh";
@@ -38,6 +39,7 @@ public partial class ToolsView : UserControl
     private const string DiveScanRef = "tasks:consciousness_deep_dive_scan_pc.yaml:consciousness_deep_dive_scan_pc";
     private const string DivePlanRef = "tasks:consciousness_deep_dive_plan_pc.yaml:consciousness_deep_dive_plan_pc";
     private const string CalculationRef = "tasks:calculation_recording_pc.yaml:calculation_recording_pc";
+    private const string WitchesRef = "tasks:witches_pc.yaml:witches_pc";
     private const string ScuffleRef = "tasks:eternal_scuffle_pc.yaml:eternal_scuffle_pc";
     private const string AffixRunRef = "tasks:affix_refresh_pc.yaml:affix_refresh_pc";
     private const string AffixReadRef = "tasks:affix_refresh_pc.yaml:affix_refresh_read_pc";
@@ -64,6 +66,8 @@ public partial class ToolsView : UserControl
             "用最新角色和仓库装备数据匹配固定配队。只展示五名角色均满足最低觉醒要求的配队。", "编队 组队 仓库"),
         new(Dive, "识海深潜", ActivityGroup, "\uE81E", "完成整局循环，或接手当前关卡。",
             "从活动首页完成整局循环，或接手当前关卡。", "深潜 魔方"),
+        new(Witches, "书林迷津", ActivityGroup, "\uE82D", "查看许可与进度，或完成一局奇妙巡游。",
+            "请开启桥接输入器，将游戏停在书林迷津活动页或未完成的对局中。", "奇妙巡游 禁书篇 撰文迷宫 书籍 火焰"),
         new(Calculation, "虚演刻录", ActivityGroup, "\uE958", "按目标进度挑战所选关卡。",
             "打开游戏内的关卡选择页后，可按目标进度挑战。战斗沿用当前编队和出牌设置。", "战斗 关卡"),
         new(Scuffle, "无垠乱斗", ActivityGroup, "\uE7FC", "按投币数和局数执行乱斗。",
@@ -105,7 +109,7 @@ public partial class ToolsView : UserControl
         IReadOnlyList<(string Label, string Value)>? Facts = null,
         IReadOnlyList<DetailGroup>? Groups = null,
         (string Label, double Done, double Total, string Unit)? Meter = null,
-        bool AwaitingGameConfirmation = false, DiveScene? Dive = null);
+        bool AwaitingGameConfirmation = false, DiveScene? Dive = null, JsonObject? Parade = null);
 
     private sealed record DetailGroup(string Name, IReadOnlyList<(string Label, string Value)> Rows);
 
@@ -206,6 +210,8 @@ public partial class ToolsView : UserControl
 
     private bool IsOccupied => _run is not null || Bool(_state["busy"]) == true || Bool(_state["workflow_active"]) == true;
     private bool CanRun => _initialized && !IsOccupied && Bool(_state["shutting_down"]) != true;
+    // Keep single-run reports read-only even after the host returns to idle.
+    private bool ShowingWitchesRunReport => _selected == Witches && _showingReport && _displayedPage?.Action.Mode == "run";
     internal bool HasUpdateBlockingRun => IsOccupied;
     internal bool HasUpdateBlockingDraft => _pendingConfig.Count > 0 || _invalidConfigDrafts.Count > 0 ||
         _configSave.CurrentCount == 0 || _freight is { HasUnsavedChanges: true } or { IsSaving: true };
@@ -248,6 +254,7 @@ public partial class ToolsView : UserControl
                 new ToolAction("开始盘点", CarriagesRef, "read", () => new JsonObject(), "正在盘点列车车厢……"));
             _pages[Team] = BuildTeam();
             _pages[Dive] = BuildDive(Get(config, "deep_dive") ?? Get(config, Dive));
+            _pages[Witches] = BuildWitches(Get(config, Witches));
             _pages[Calculation] = BuildCalculation(Get(config, Calculation));
             _pages[Scuffle] = BuildScuffle(Get(config, Scuffle));
             _pages[Affix] = BuildAffix(Get(config, Affix));
@@ -277,7 +284,7 @@ public partial class ToolsView : UserControl
         var currentRun = _run is { } run && run.PageId == _selected && ReferenceEquals(run.Action, page?.Action);
         var report = _showingReport ? page?.CurrentReport : null;
         var awaitingAffixConfirmation = report?.AwaitingGameConfirmation == true;
-        var showAction = _initialized && page is not null && !currentRun && !awaitingAffixConfirmation;
+        var showAction = _initialized && page is not null && !currentRun && !awaitingAffixConfirmation && !ShowingWitchesRunReport;
         var islandPage = _selected == Island ? page : null;
         var primary = islandPage?.Actions[0] ?? page?.Action;
         var label = primary?.Label ?? "";
@@ -387,7 +394,8 @@ public partial class ToolsView : UserControl
     {
         if (!CanRun || !IsDetailVisible || pageId != _selected || !_pages.TryGetValue(pageId, out var page) ||
             !ReferenceEquals(action, page.Action) || (pageId == Developer && !DeveloperAvailable) ||
-            (_showingReport && page.CurrentReport?.AwaitingGameConfirmation == true) || action.Valid?.Invoke() == false)
+            (_showingReport && page.CurrentReport?.AwaitingGameConfirmation == true) || ShowingWitchesRunReport ||
+            action.Valid?.Invoke() == false)
             return;
 
         ToolRun? run = null;
@@ -660,10 +668,15 @@ public partial class ToolsView : UserControl
     {
         if (!_pages.TryGetValue(_selected, out var page) || page.CurrentReport is null)
             return;
-        if (!page.OpenReports.Remove(page.Action.Mode))
-            page.OpenReports.Add(page.Action.Mode);
-        RefreshReport();
-        RefreshActions();
+        if (ShowingWitchesRunReport)
+            OpenTool(Witches, animate: false);
+        else
+        {
+            if (!page.OpenReports.Remove(page.Action.Mode))
+                page.OpenReports.Add(page.Action.Mode);
+            RefreshReport();
+            RefreshActions();
+        }
         if (animate)
             SurfaceMotion.Reveal(_showingReport ? ReportView : EditorHost, backwards: !_showingReport);
     }
@@ -692,8 +705,10 @@ public partial class ToolsView : UserControl
         EditorHost.Visibility = showReport ? Visibility.Collapsed : Visibility.Visible;
         ReportView.Visibility = showReport ? Visibility.Visible : Visibility.Collapsed;
         ReportSummary.Visibility = report is null ? Visibility.Collapsed : Visibility.Visible;
-        ReportToggle.Visibility = report is null || showSnapshot ? Visibility.Collapsed : Visibility.Visible;
-        ReportToggle.Content = showReport ? "返回设置" : report?.State == "running" ? "查看进度" : "查看结果";
+        ReportToggle.Visibility = report is null || showSnapshot || (ShowingWitchesRunReport && _run?.PageId == Witches)
+            ? Visibility.Collapsed : Visibility.Visible;
+        ReportToggle.Content = ShowingWitchesRunReport ? "返回只读查看" : showReport ? "返回设置"
+            : report?.State == "running" ? "查看进度" : "查看结果";
         DetailCommands.Visibility = report is not null || page.Modes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshFooter();
         if (!showReport)
@@ -733,6 +748,8 @@ public partial class ToolsView : UserControl
         _renderedReport = report;
         if (result is DiveSceneView diveView)
             diveView.Present(report.Dive, _session.RootPath);
+        if (result is WitchesSceneView parade)
+            parade.Present(report.Parade, report.State);
         var recovery = RecoveryText(_selected, page.Action, report);
         RecoveryHint.Text = recovery;
         RecoveryHint.Visibility = recovery.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -781,6 +798,8 @@ public partial class ToolsView : UserControl
             Dive when action.Mode == "loop" => "确认游戏处于识海深潜活动首页后重试。",
             Dive => "确认当前仍在要接手的识海关卡，再重试。",
             Scuffle => "确认游戏处于无垠乱斗活动首页后重试。",
+            Witches when action.Mode == "run" => "保留游戏当前页面，切换到「只读查看」核对许可和对局进度后再决定是否继续。",
+            Witches => "请检查桥接输入器是否开启，并确认游戏处于书林迷津活动页或局内。",
             Calculation => "确认游戏处于虚演刻录关卡选择页后重试。",
             Trade when report.State is "no_plan" or "stale" => "返回设置检查城市和预算，再试算。",
             _ => ""

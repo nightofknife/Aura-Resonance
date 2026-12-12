@@ -89,6 +89,12 @@ public partial class ToolsView
                 run.Observe(sample, replace: false);
                 current = RecordingReport(Combined(run.Inputs, run.Progress), "running");
                 break;
+            case Witches when kind == "task.resonance_pc_witches_progress":
+                if (Int(sample["sequence"]) is { } step && Int(run.Progress["sequence"]) is { } last && step < last)
+                    break;
+                run.Observe(sample, replace: true);
+                current = WitchesReport(run, run.Progress, "running");
+                break;
             case Scuffle when MatchesProgress(kind, "task.resonance_pc_eternal_scuffle_progress"):
                 run.Observe(sample, replace: false);
                 current = ScuffleReport(run, run.Progress, "running");
@@ -220,6 +226,15 @@ public partial class ToolsView
                 var merged = Combined(Combined(run.Inputs, run.Progress), recording);
                 return RecordingReport(merged, state,
                     state == "success" ? "" : Incomplete(recording, "任务未确认完成虚演刻录。"));
+            }
+            case Witches:
+            {
+                var resultData = ResultObject(Witches);
+                var state = framework == "cancelled" || Field(resultData, "status") == "cancelled" ? "cancelled"
+                    : framework == "success" && failure.Length == 0 && Field(resultData, "status") == "completed"
+                      && Bool(resultData["success"]) != false ? "success" : "failed";
+                return WitchesReport(run, Combined(run.Progress, resultData), state,
+                    state == "failed" ? Incomplete(resultData, "书林迷津未返回完整结果。") : "");
             }
             case Scuffle:
             {

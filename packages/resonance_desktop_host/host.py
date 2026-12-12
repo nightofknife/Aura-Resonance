@@ -82,7 +82,7 @@ class DesktopHost:
         self._bridge.on("closeCompleted", self._bridge_closed)
         self._bridge.on("closeFailed", self._bridge_close_failed)
         for event in ("battleProgress", "tradeProgress", "calculationRecordingProgress", "eternalScuffleProgress",
-                      "affixRefreshProgress", "deepDiveLoopProgress", "deepDivePlannedRunProgress"):
+                      "affixRefreshProgress", "deepDiveLoopProgress", "deepDivePlannedRunProgress", "witchesProgress"):
             self._bridge.on(event, self._backend_progress)
         self._commands = {
             "get_state": self._get_state, "get_config": self._get_config, "save_config": self._save_config,
@@ -564,7 +564,7 @@ class DesktopHost:
             or business.get("status") not in {"collected", "nothing_to_claim", "skipped_no_reminder"}
         ):
             state = "failed"
-        elif active.task_id in {"calculation_recording", "eternal_scuffle"} and business.get("status") != "completed":
+        elif active.task_id in {"calculation_recording", "eternal_scuffle", "witches"} and business.get("status") != "completed":
             state = "failed"
         elif active.mode == "planned_run" and (
             business.get("success") is not True or business.get("terminal_reached") is not True

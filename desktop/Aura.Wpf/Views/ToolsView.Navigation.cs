@@ -154,7 +154,7 @@ public partial class ToolsView
 
     private bool CanOpenTool(string id) => id == Developer ? DeveloperAvailable : _navigation.ContainsKey(id);
 
-    private void OpenTool(string id, bool animate, bool fromCatalog = false)
+    private void OpenTool(string id, bool animate, bool fromCatalog = false, bool restoreSelection = false)
     {
         if (!CanOpenTool(id))
             return;
@@ -166,6 +166,12 @@ public partial class ToolsView
             _catalogSelection = id;
         if (id == Developer && _initialized && !_pages.ContainsKey(Developer))
             _pages[Developer] = BuildDiveDeveloper();
+        if (id == Witches && !restoreSelection && _run?.PageId != Witches && _pages.TryGetValue(id, out var page))
+        {
+            // Entering from the catalog or quick jump never re-arms a single run.
+            page.Mode = 0;
+            page.OpenReports.Clear();
+        }
 
         var changed = _selected != id;
         ShowTask(id);

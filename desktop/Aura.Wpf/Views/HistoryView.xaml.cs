@@ -509,6 +509,7 @@ public partial class HistoryView : UserControl
         "affix_refresh_pc" => "刷新装备词缀",
         "affix_refresh_read_pc" => "读取装备词缀",
         "calculation_recording_pc" => "虚演刻录",
+        "witches_pc" => "书林迷津",
         "eternal_scuffle_pc" => "无垠乱斗",
         "consciousness_deep_dive_plan_pc" => "识海深潜移动规划",
         "consciousness_deep_dive_scan_pc" or "consciousness_deep_dive_read_board_pc" => "读取识海深潜布局",

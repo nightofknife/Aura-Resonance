@@ -201,6 +201,40 @@ def _record(p: Mapping, inputs: Mapping, state: str) -> dict:
     return _view(title, note=_error(p), focus=focus, meter=meter, groups=[("本轮挑战", rows)])
 
 
+def _witches(p: Mapping, inputs: Mapping, state: str) -> dict:
+    inspect = (p.get("mode") or inputs.get("mode", "inspect")) == "inspect"
+    title = {"idle": "等待查看书林迷津", "cancelled": "书林迷津已停止", "failed": "书林迷津未完成",
+             "success": "已读取当前状态" if inspect else "本局已结算"}.get(state, "正在读取书林迷津")
+    if state in {"running", "success"}:
+        title = p.get("message") or title
+    fields = (("剩余许可", "tickets"), ("行动点", "stamina"), ("战斗精力", "energy"),
+              ("连战所需精力（含当前关）", "chain_energy_left"), ("书页", "coin"))
+    rows = [(label, p[key]) for label, key in fields if type(p.get(key)) in (int, float) and p[key] >= 0]
+    if type(p.get("equipped")) is int and type(p.get("books")) is int:
+        rows.append(("已装配 / 藏书", f"{p['equipped']} / {p['books']}"))
+    if type(p.get("flames")) is int:
+        rows.append(("火焰", f"{p['flames']} / 4"))
+    if type(p.get("boss_times")) is int and (p["boss_times"] < 3 or p.get("floor") == 20):
+        rows.append(("首领剩余挑战", f"{p['boss_times']} 次"))
+    if type(p.get("damage")) in (int, float) and p["damage"] > 0:
+        rows.append(("首领最高伤害", f"{p['damage']:,}"))
+    if p.get("reward_text"):
+        rows.append(("巡游结算奖励", p["reward_text"]))
+    parade = _map(p.get("parade"))
+    decision = _map(p.get("decision"))
+    if parade.get("preset_name"):
+        rows.append(("巡游策略", parade["preset_name"]))
+    if decision.get("title"):
+        rows.append(("本步选择", decision["title"]))
+        rows.append(("选择依据", decision.get("reason", "")))
+    if parade.get("history"):
+        recent = [d["title"] for d in parade["history"][:3] if isinstance(d, Mapping) and d.get("title")]
+        if recent:
+            rows.append(("此前选择", " → ".join(reversed(recent))))
+    return _view(title, rows, note=_error(p) if state == "failed" else "",
+                 meter=("迷宫层数", p.get("floor"), 20, "层"))
+
+
 def _affix(p: Mapping, inputs: Mapping, state: str) -> dict:
     snapshot = _map(p.get("snapshot"))
     read = (p.get("mode") or inputs.get("mode")) == "read"
@@ -267,7 +301,7 @@ def _rewards(p: Mapping, inputs: Mapping, state: str) -> dict:
                  focus=focus, groups=[("结束状态", rows)])
 
 
-_VIEWS = {"player_data_refresh": _player, "trade_preview": _trade, "team_recommendation": _team,
+_VIEWS = {"player_data_refresh": _player, "trade_preview": _trade, "team_recommendation": _team, "witches": _witches,
           "calculation_recording": _record, "affix_refresh": _affix, "daily_rewards": _rewards}
 
 
@@ -275,8 +309,8 @@ def independent_view(task_id: str, payload: Mapping, *, inputs: Mapping, state: 
     """Project a progress event body or the unwrapped business result.
 
     Results are player_data, the trade plan, team_recommendation, calculation_recording,
-    affix_refresh, or the rewards result itself. Use inputs.mode='read' for an affix
-    observation and inputs.component for the requested rewards entry.
+    witches, affix_refresh, or the rewards result itself. Use inputs.mode='inspect' for
+    Witches, inputs.mode='read' for an affix observation, and inputs.component for rewards.
     """
     render = _VIEWS.get(task_id)
     if render is None:

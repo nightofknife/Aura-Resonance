@@ -30,6 +30,7 @@ public partial class MainWindow
         new("read_train_carriage_counts", "盘点列车车厢", "独立功能", "\uE7C0", "编组 挂载 数量 货运"),
         new("team_recommendation", "配队推荐", "独立功能", "\uE716", "编队 阵容"),
         new("consciousness_deep_dive", "识海深潜", "独立功能", "\uE773", "活动 关卡"),
+        new("witches", "书林迷津", "独立功能", "\uE82D", "活动 奇妙巡游 撰文迷宫"),
         new("calculation_recording", "虚演刻录", "独立功能", "\uE7BC", "活动 关卡"),
         new("eternal_scuffle", "无垠乱斗", "独立功能", "\uE945", "活动 挑战"),
         new("affix_refresh", "刷新词缀", "独立功能", "\uE72C", "词缀 刷词条"),

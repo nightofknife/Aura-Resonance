@@ -133,6 +133,7 @@ void Runtime::observe() {
     capabilities_["deep_dive_board"] = deep_dive_board_available();
     capabilities_["island_layout"] = capabilities_["deep_dive_board"];
     capabilities_["island_shop"] = capabilities_["deep_dive_board"];
+    capabilities_["witches"] = capabilities_["deep_dive_board"];
     capabilities_["combat_snapshot"] = capabilities_["deep_dive_board"];
     capabilities_["combat_strategy"] = capabilities_["combat_snapshot"];
     capabilities_["combat_actions"] = true;
@@ -455,6 +456,21 @@ void Runtime::begin(const std::shared_ptr<Command> &c) {
   }
   if (!owned_)
     throw Error("session_invalid", "Input ownership not acquired");
+  if (op_ == "witches_snapshot" || op_ == "witches_action") {
+    const bool submit = op_ == "witches_action";
+    try {
+      if (!capabilities_.value("witches", false))
+        throw Error("witches_unsupported", "The client lacks the Witches bridge");
+      if (submit)
+        verify_viewport(c->request.value("viewport", Json::object()));
+      finish("completed", "", "", execute_witches(a, submit));
+    } catch (const Error &e) {
+      finish(submit && e.code == "witches_failed" ? "unknown" : "rejected", e.code, e.what());
+    } catch (const std::exception &e) {
+      finish(submit ? "unknown" : "rejected", "witches_failed", e.what());
+    }
+    return;
+  }
   if (op_ == "island_shop") {
     bool committing = false;
     try {
@@ -727,7 +743,8 @@ void Runtime::finish(const std::string &status, const std::string &code,
                        (failed_hello && !background_saved_ && !owner_process_);
   Json r = result();
   if (!board.is_null()) {
-    const auto key = op_ == "combat_snapshot" ? "combat" : op_ == "combat_action" ? "combat_action" :
+    const auto key = op_ == "witches_snapshot" || op_ == "witches_action" ? "witches" :
+                     op_ == "combat_snapshot" ? "combat" : op_ == "combat_action" ? "combat_action" :
                      op_ == "deep_dive_choice" ? "choice" :
                      op_ == "deep_dive_action" ? "action" : op_ == "island_shop" ? "island_shop" :
                      op_ == "island_inventory" || op_ == "island_placement" ? "island" : "board";

@@ -26,6 +26,9 @@ from packages.resonance_desktop.logic import (
     CALCULATION_RECORDING_PROGRESS_EVENT,
     CALCULATION_RECORDING_PROGRESS_SCHEMA,
     PC_CALCULATION_RECORDING_TASK_REF,
+    WITCHES_PROGRESS_EVENT,
+    WITCHES_PROGRESS_SCHEMA,
+    PC_WITCHES_TASK_REF,
     ETERNAL_SCUFFLE_PROGRESS_EVENT,
     DEEP_DIVE_LOOP_PROGRESS_EVENT,
     PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF,
@@ -74,6 +77,7 @@ class RunnerBridge:
         self._busy = False
         self._current_cid = ""
         self._recording_sequence = -1
+        self._witches_sequence = 0
         self._battle_execution = BattleExecutionProgress("")
         self._scuffle_sequence = -1
         self._affix_sequence = -1
@@ -449,6 +453,7 @@ class RunnerBridge:
         self._current_cid = ""
         self._current_item = item
         self._recording_sequence = -1
+        self._witches_sequence = 0
         self._scuffle_sequence = -1
         self._affix_sequence = -1
         self._cancel_sent = False
@@ -547,6 +552,19 @@ class RunnerBridge:
                     continue
                 self._recording_sequence = sequence
                 self._emit("calculationRecordingProgress", dict(event))
+                continue
+            if name == WITCHES_PROGRESS_EVENT:
+                payload = event.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+                sequence = payload.get("sequence")
+                if (not self._current_cid or self.current_task_ref != PC_WITCHES_TASK_REF
+                        or payload.get("schema") != WITCHES_PROGRESS_SCHEMA
+                        or payload.get("cid") != self._current_cid
+                        or type(sequence) is not int or sequence <= self._witches_sequence):
+                    continue
+                self._witches_sequence = sequence
+                self._emit("witchesProgress", dict(event))
                 continue
             if name == AFFIX_REFRESH_PROGRESS_EVENT:
                 payload = event.get("payload")
@@ -794,6 +812,7 @@ class RunnerBridge:
         self._deep_child_sample = {}
         self._deep_opening_sample = {}
         self._recording_sequence = -1
+        self._witches_sequence = 0
         self._scuffle_sequence = -1
         self._affix_sequence = -1
         self._current_cid = ""

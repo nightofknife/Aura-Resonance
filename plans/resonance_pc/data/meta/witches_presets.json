@@ -1,0 +1,96 @@
+{
+  "routes": [
+    {"id": "convoy", "name": "车队", "description": "追踪生效后，优先前往能与车队相遇的格子。可获得扭蛋币、书页和火焰。"},
+    {"id": "npc", "name": "角色邂逅", "description": "和角色交谈，获得扭蛋币、书页及随机道具。"},
+    {"id": "book", "name": "选书", "description": "直接选择一本书，扩充藏书。"},
+    {"id": "cauldron", "name": "哲人釜", "description": "获得火焰，可用本局书页补满或复制火焰。"},
+    {"id": "tea", "name": "茶歇", "description": "在喷泉选择本局增益，按茶歇优先级挑选。"},
+    {"id": "upgrade", "name": "装帧", "description": "在书架、树屋或食堂升级已装配的书籍，每次消耗 50 书页。"},
+    {"id": "treasure", "name": "宝箱", "description": "可随机获得书页、扭蛋币、火焰或道具。"},
+    {"id": "lantern", "name": "提灯", "description": "下一步可免行动点移动，并能选择更多目的地。"},
+    {"id": "tracker", "name": "广场与学生中心", "description": "获得火焰和追踪道具，寻找车队。"},
+    {"id": "common", "name": "普通战斗", "description": "包含交易品怪。消耗 10 或 20 点精力，胜利后可选书。"},
+    {"id": "timed", "name": "灯油营地", "description": "限时 180 秒，消耗 20 点精力。"},
+    {"id": "chain", "name": "调律室", "description": "连续挑战 5 关，完整出战共需 60 点精力。"},
+    {"id": "shop", "name": "商店", "description": "经过商店时直接离开，不购买商品。"},
+    {"id": "broken_lantern", "name": "破提灯", "description": "经过破提灯时拒绝随机传送。"}
+  ],
+  "presets": [
+    {
+      "id": "balanced",
+      "name": "智能均衡",
+      "description": "根据可达路线、精力、书页和已有增益综合选择。",
+      "strategy": {
+        "preset": "balanced",
+        "route_priority": [],
+        "book_priority": [],
+        "upgrade_priority": [],
+        "upgrade_follow_books": true,
+        "blocked_books": [],
+        "free_refresh": true,
+        "flame_priority": [],
+        "tea_priority": [],
+        "boss_attempts": 3,
+        "boss_mode": "score",
+        "boss_target": 10000000000
+      }
+    },
+    {
+      "id": "tokens",
+      "name": "扭蛋币优先",
+      "description": "优先寻找车队、角色邂逅和宝箱，兼顾获取追踪道具。",
+      "strategy": {
+        "preset": "tokens",
+        "route_priority": ["convoy", "npc", "treasure", "tracker"],
+        "book_priority": [],
+        "upgrade_priority": [],
+        "upgrade_follow_books": true,
+        "blocked_books": [],
+        "free_refresh": true,
+        "flame_priority": [],
+        "tea_priority": [],
+        "boss_attempts": 3,
+        "boss_mode": "score",
+        "boss_target": 10000000000
+      }
+    },
+    {
+      "id": "score",
+      "name": "冲击高分",
+      "description": "优先选书、装帧、哲人釜和茶歇，为首领战积累增益。",
+      "strategy": {
+        "preset": "score",
+        "route_priority": ["book", "upgrade", "cauldron", "tea"],
+        "book_priority": [],
+        "upgrade_priority": [],
+        "upgrade_follow_books": true,
+        "blocked_books": [],
+        "free_refresh": true,
+        "flame_priority": [],
+        "tea_priority": [],
+        "boss_attempts": 3,
+        "boss_mode": "score",
+        "boss_target": 10000000000
+      }
+    },
+    {
+      "id": "energy",
+      "name": "节省精力",
+      "description": "优先经过无需战斗的格子，尽量减少额外精力消耗。",
+      "strategy": {
+        "preset": "energy",
+        "route_priority": ["book", "npc", "tea", "upgrade", "cauldron", "tracker", "treasure", "lantern", "shop", "broken_lantern"],
+        "book_priority": [],
+        "upgrade_priority": [],
+        "upgrade_follow_books": true,
+        "blocked_books": [],
+        "free_refresh": true,
+        "flame_priority": [],
+        "tea_priority": [],
+        "boss_attempts": 3,
+        "boss_mode": "score",
+        "boss_target": 10000000000
+      }
+    }
+  ]
+}

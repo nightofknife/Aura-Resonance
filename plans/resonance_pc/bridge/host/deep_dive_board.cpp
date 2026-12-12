@@ -12,9 +12,14 @@
 #include "il2cpp.hpp"
 #include "island_layout.hpp"
 #include "island_shop.hpp"
+#include "witches.hpp"
+#include "witches_battle.hpp"
+#include "witches_events.hpp"
+#include "witches_map.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <string_view>
@@ -1155,14 +1160,14 @@ nlohmann::json execute_deep_dive_choice(const nlohmann::json &args) {
   return snapshot;
 }
 namespace {
-Json execute_island_script(const Json &args, const char *script, const char *registry_key,
+Json execute_panel_script(const Json &args, const char *script, const char *registry_key,
                            const char *unavailable_code, const char *failed_code) {
   auto state = current_lua_state();
   if (!state)
     throw Error(unavailable_code, "The game Lua state is unavailable");
   const LuaView lua(lua_api(), state);
   if (lua.api.load_string(state, script) != 0)
-    throw Error(failed_code, "Could not load the island handler");
+    throw Error(failed_code, "Could not load the panel handler");
   const auto encoded = args.dump();
   lua.api.push_string(state, encoded.c_str());
   auto tracking = lua.field(registry, registry_key);
@@ -1179,11 +1184,11 @@ Json execute_island_script(const Json &args, const char *script, const char *reg
   const auto raw = lua.api.string(state, lua.top(), &length);
   if (failed || !raw || length > 60 * 1024)
     throw Error(failed_code, failed && raw ? std::string(raw, std::min(length, size_t(240))) :
-                                          "Invalid island response");
+                                          "Invalid panel response");
   try {
     return Json::parse(raw, raw + length);
   } catch (const Json::parse_error &) {
-    throw Error(failed_code, "Malformed island response");
+    throw Error(failed_code, "Malformed panel response");
   }
 }
 
@@ -1240,7 +1245,7 @@ nlohmann::json execute_island_layout(const nlohmann::json &args) {
     throw Error("island_layout_invalid", "Unknown island layout command");
   }
 
-  auto result = execute_island_script(args, island_layout_script, "AuraResonance.IslandLayout.v1",
+  auto result = execute_panel_script(args, island_layout_script, "AuraResonance.IslandLayout.v1",
                                       "island_layout_unavailable", "island_layout_failed");
   for (const auto key : {"inventory", "islands", "placements", "placed", "moved", "stored", "skipped", "blocked_floor_cells"}) {
     if (result.contains(key) && result[key].is_object() && result[key].empty())
@@ -1281,10 +1286,94 @@ nlohmann::json execute_island_shop(const nlohmann::json &args) {
       }
     }
   }
-  auto result = execute_island_script(args, island_shop_script, "AuraResonance.IslandShop.v1",
+  auto result = execute_panel_script(args, island_shop_script, "AuraResonance.IslandShop.v1",
                                       "island_shop_unavailable", "island_shop_failed");
   if (result.contains("instance_ids") && result["instance_ids"].is_object() && result["instance_ids"].empty())
     result["instance_ids"] = Json::array();
+  return result;
+}
+
+namespace {
+Json witches_preferences(const Json &args) {
+  // Park 60600003. A preference ranks known choices; it cannot supply a new
+  // target, callback name, price, or command to any game panel.
+  static constexpr int books[] = {
+      60200059, 60200064, 60200065, 60200092, 60200103, 60200105, 60200106, 60200107, 60200108,
+      60200116, 60200119, 60200120, 60200121, 60200123, 60200125, 60200126, 60200127, 60200129,
+      60200135, 60200136, 60200137, 60200140, 60200142, 60200143, 60200147, 60200148, 60200152,
+      60200153, 60200154, 60200155, 60200160, 60200164, 60200165, 60200166, 60200173};
+  Json result = {{"book_priority", Json::array()}, {"upgrade_priority", Json::array()},
+                 {"blocked_books", Json::array()}, {"tea_priority", Json::array()},
+                 {"flame_priority", Json::array()}, {"free_refresh", true}, {"upgrade_follow_books", true}};
+  if (!args.contains("strategy")) return result;
+  const auto &strategy = args.at("strategy");
+  if (!strategy.is_object() || strategy.size() > result.size())
+    throw Error("witches_invalid", "Invalid strategy");
+  for (const auto &[key, value] : strategy.items()) {
+    if (!result.contains(key))
+      throw Error("witches_invalid", "Unsupported strategy field");
+    if (result[key].is_boolean()) {
+      if (!value.is_boolean()) throw Error("witches_invalid", "Invalid strategy switch");
+      result[key] = value;
+      continue;
+    }
+    const bool tea = key == "tea_priority", flame = key == "flame_priority";
+    if (!value.is_array() || value.size() > (tea ? 11u : 35u))
+      throw Error("witches_invalid", "Invalid strategy list");
+    auto &ids = result[key];
+    for (const auto &entry : value) {
+      if (!entry.is_number_integer() || entry < 1 || entry > 99999999)
+        throw Error("witches_invalid", "Invalid strategy ID");
+      const auto item = entry.get<int>();
+      const bool known = tea ? (item >= 12303136 && item <= 12303146)
+                         : flame ? (item >= 60800045 && item <= 60800079)
+                                 : std::binary_search(std::begin(books), std::end(books), item);
+      if (!known || std::find(ids.begin(), ids.end(), entry) != ids.end())
+        throw Error("witches_invalid", "Unknown or duplicate strategy ID");
+      ids.push_back(item);
+    }
+  }
+  return result;
+}
+} // namespace
+
+Json execute_witches(const Json &args, bool submit) {
+  const auto id = args.value("run_id", std::string{});
+  if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos)
+    throw Error("witches_invalid", "Invalid run identity");
+  // Only the action RPC can authorize a callback. No caller-supplied code or button paths.
+  Json request = {{"run_id", id}, {"commit", submit}, {"include_map", !submit && args.value("include_map", false)}};
+  request["strategy"] = witches_preferences(args);
+  request["strategy_key"] = request.at("strategy").dump();
+  if (submit) {
+    for (auto key : {"kind", "action", "id", "index", "revision", "request_id"}) {
+      if (!args.contains(key) || !args[key].is_primitive() || args[key].dump().size() > 100)
+        throw Error("witches_invalid", "Missing or invalid action target");
+      request[key] = args[key];
+    }
+    if (!request["index"].is_number_integer() || !request["revision"].is_number_integer() ||
+        !request["request_id"].is_string() || request["request_id"].empty())
+      throw Error("witches_invalid", "Invalid action version or request identity");
+  }
+  static const auto script = std::string(witches_prelude) + witches_map_script + witches_events_script +
+                             witches_battle_script + witches_dispatch;
+  auto result = execute_panel_script(request, script.c_str(), "AuraResonance.Witches.v1",
+                                     "witches_unavailable", "witches_failed");
+  for (auto key : {"rows", "book_ids", "wearing_ids", "placed_ids", "seals", "map", "route_ids",
+                   "extra_moves", "rewards", "convoy_path", "book_layout", "preview_layout",
+                   "book_candidates", "upgrade_candidates"}) {
+    if (result.contains(key) && result[key].is_object() && result[key].empty())
+      result[key] = Json::array();
+  }
+  if (result.contains("map")) {
+    for (auto &cell : result["map"]) {
+      if (cell.is_array()) {
+        for (size_t edge = 6; edge < cell.size(); ++edge) {
+          if (cell[edge].is_object() && cell[edge].empty()) cell[edge] = Json::array();
+        }
+      }
+    }
+  }
   return result;
 }
 } // namespace bridge

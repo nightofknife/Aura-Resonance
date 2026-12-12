@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     private static readonly HashSet<string> ToolPages =
     [
         "trade_preview", "read_train_carriage_counts", "player_data_refresh", "team_recommendation", "affix_refresh", "calculation_recording",
-        "consciousness_deep_dive", "eternal_scuffle", "daily_rewards"
+        "consciousness_deep_dive", "witches", "eternal_scuffle", "daily_rewards"
     ];
 
     private enum NavigationSource { Pane, Picker, Link, Back }
