@@ -3,15 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Threading;
 using static Aura.Wpf.IndependentUi;
 
 namespace Aura.Wpf;
@@ -41,22 +38,6 @@ public partial class ToolsView
     };
 
     private StackPanel _recordingResults = null!;
-    private sealed class AffixLogView(Expander panel, TextBox text, Button open)
-    {
-        internal Expander Panel { get; } = panel;
-        internal TextBox Text { get; } = text;
-        internal Button Open { get; } = open;
-        internal Queue<string> Lines { get; } = new();
-        internal string Path { get; set; } = "";
-        internal string Cid { get; set; } = "";
-        internal long Offset { get; set; }
-        internal byte[] Remainder { get; set; } = [];
-        internal bool Reading { get; set; }
-    }
-
-    private readonly Dictionary<string, AffixLogView> _affixLogs = new(StringComparer.Ordinal);
-    private DispatcherTimer _affixLogTimer = null!;
-
     private ToolPage BuildCalculation(JsonNode? config)
     {
         var content = Stack();
@@ -359,14 +340,7 @@ public partial class ToolsView
         AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
         form.Children.Add(summary);
 
-        _affixLogs["run"] = BuildAffixLog();
-        _affixLogs["read"] = BuildAffixLog();
-        _affixLogTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _affixLogTimer.Tick += async (_, _) =>
-        {
-            if (_run is { PageId: Affix } active)
-                await ReadAffixLogAsync(_affixLogs[active.Action.Mode]);
-        };
+        InitializeAffixLogs();
 
         JsonObject Collect(bool forRun)
         {
@@ -479,157 +453,6 @@ public partial class ToolsView
             !decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number))
             throw new InvalidOperationException("数值要求必须填写非负十进制数字。");
         return number;
-    }
-
-    private AffixLogView BuildAffixLog()
-    {
-        var open = Button("打开日志文件");
-        open.IsEnabled = false;
-        var text = new TextBox
-        {
-            IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Height = 165
-        };
-        AutomationProperties.SetName(text, "OCR 原文、置信度和解析结果");
-        var content = Stack();
-        content.Children.Add(open);
-        content.Children.Add(text);
-        var panel = new Expander { Header = "OCR 日志", Content = content, Margin = new Thickness(0, 6, 0, 0) };
-        var log = new AffixLogView(panel, text, open);
-        open.Click += (_, _) => OpenLocalFile(log.Path, "OCR 日志");
-        panel.Expanded += async (_, _) => await ReadAffixLogAsync(log);
-        return log;
-    }
-
-    private static void ResetAffixLog(AffixLogView log)
-    {
-        log.Path = log.Cid = "";
-        log.Offset = 0;
-        log.Remainder = [];
-        log.Lines.Clear();
-        log.Text.Clear();
-        log.Open.IsEnabled = false;
-        log.Open.ToolTip = null;
-    }
-
-    private void UpdateAffixLog(ToolRun run, JsonObject data, bool active)
-    {
-        var log = _affixLogs[run.Action.Mode];
-        var raw = Field(data, "ocr_log_path");
-        var cid = First(Field(data, "cid"), run.Cid);
-        if (raw.Length > 0 && cid.Length > 0)
-        {
-            try
-            {
-                var path = Path.GetFullPath(raw, _session.RootPath);
-                if (log.Path != path || log.Cid != cid)
-                {
-                    ResetAffixLog(log);
-                    log.Path = path;
-                    log.Cid = cid;
-                }
-                log.Open.IsEnabled = File.Exists(path);
-                log.Open.ToolTip = path;
-                if (active)
-                    _affixLogTimer.Start();
-            }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException) { }
-        }
-        if (!active)
-        {
-            _affixLogTimer.Stop();
-            _ = ReadAffixLogAsync(log);
-        }
-    }
-
-    private void AppendAffixHostLog(ToolRun run, JsonObject data)
-    {
-        var log = _affixLogs[run.Action.Mode];
-        if (log.Path.Length != 0)
-            return;
-        var line = First(Field(data, "message"), Field(data, "text"));
-        if (run.Cid.Length > 0 && IsAffixLine(line, run.Cid))
-        {
-            AddAffixLine(log, line);
-            PaintAffixLog(log);
-        }
-    }
-
-    private static bool IsAffixLine(string line, string cid) =>
-        line.Contains("[AffixRefreshOCR]", StringComparison.Ordinal)
-        && (line.Contains($"[cid:{cid}]", StringComparison.Ordinal) || line.Contains($"cid={cid} ", StringComparison.Ordinal));
-
-    private static void AddAffixLine(AffixLogView log, string line)
-    {
-        log.Lines.Enqueue(line);
-        while (log.Lines.Count > 2000)
-            log.Lines.Dequeue();
-    }
-
-    private static void PaintAffixLog(AffixLogView log)
-    {
-        var text = log.Text;
-        var follow = text.VerticalOffset >= text.ExtentHeight - text.ViewportHeight - 2;
-        var offset = text.VerticalOffset;
-        text.Text = string.Join(Environment.NewLine, log.Lines);
-        if (follow)
-            text.ScrollToEnd();
-        else
-            text.ScrollToVerticalOffset(offset);
-    }
-
-    private async Task ReadAffixLogAsync(AffixLogView log)
-    {
-        if (log.Reading || !log.Panel.IsExpanded || log.Path.Length == 0)
-            return;
-        log.Reading = true;
-        var path = log.Path;
-        var cid = log.Cid;
-        try
-        {
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            if (stream.Length < log.Offset)
-            {
-                log.Offset = 0;
-                log.Remainder = [];
-            }
-            stream.Position = log.Offset;
-            var buffer = new byte[65536];
-            for (var chunk = 0; chunk < 4; chunk++)
-            {
-                var count = await stream.ReadAsync(buffer.AsMemory());
-                if (path != log.Path || cid != log.Cid)
-                    return;
-                if (count <= 0)
-                    break;
-                log.Offset = stream.Position;
-                var data = new byte[log.Remainder.Length + count];
-                Buffer.BlockCopy(log.Remainder, 0, data, 0, log.Remainder.Length);
-                Buffer.BlockCopy(buffer, 0, data, log.Remainder.Length, count);
-                var start = 0;
-                for (var index = 0; index < data.Length; index++)
-                {
-                    if (data[index] != (byte)'\n')
-                        continue;
-                    var line = Encoding.UTF8.GetString(data, start, index - start).TrimEnd('\r');
-                    if (IsAffixLine(line, cid))
-                        AddAffixLine(log, line);
-                    start = index + 1;
-                }
-                log.Remainder = data.Length - start <= 262144 ? data[start..] : [];
-            }
-            log.Open.IsEnabled = true;
-            PaintAffixLog(log);
-            if (stream.Position < stream.Length && !(_run is { PageId: Affix } active && ReferenceEquals(_affixLogs[active.Action.Mode], log)))
-                _ = Dispatcher.InvokeAsync(async () => await ReadAffixLogAsync(log), DispatcherPriority.Background);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            if (log.Path == path && log.Cid == cid)
-                log.Open.IsEnabled = false;
-        }
-        finally { log.Reading = false; }
     }
 
     private Report AffixReport(ToolRun run, JsonObject data, string outcome, string reason = "")

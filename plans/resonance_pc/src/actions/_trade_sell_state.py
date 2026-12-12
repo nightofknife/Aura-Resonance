@@ -173,7 +173,8 @@ class SellSession:
             o = self.observe(('shop', 'back', 'all', 'cancel', 'commit'))
             stable = stable+1 if o['shop']['found'] else 0
             if stable >= 2:
-                return {'success': True, 'page_state': 'shop_page', 'clicked': clicked}
+                return {'success': True, 'page_state': 'shop_page', 'clicked': clicked,
+                        'stable_matches': stable, 'source': 'sell_return'}
             if not sold and not clicked and not o['shop']['found'] and o['back']['found'] and o['all']['found'] and not o['cancel']['found'] and o['commit']['found']:
                 try:
                     self.click(o['back'])

@@ -86,6 +86,25 @@ def test_sale_only_returns_to_main_after_settlement(rig):
     assert result["buy"] is None
 
 
+@pytest.mark.parametrize("change,reuse", [
+    ({}, True), ({"source": "sell_return"}, True), ({"source": "investment_return"}, False),
+    ({"stable_matches": 1}, False), ({"stable_matches": True}, False), ({"success": False}, False),
+    ({"page_state": "sell_page"}, False),
+])
+def test_only_stable_sale_returns_can_replace_the_extra_menu_wait(rig, change, reuse):
+    ready = {"success": True, "source": "settlement_return", "page_state": "shop_page",
+             "stable_matches": 2, **change}
+    result = trade._execute_city_trade_inside_current_city(
+        current_city="city-a", buy_products=["goods"], books_used=0, perform_sale=False,
+        buy_bargain_to_cap=True, app=object(), ocr=object(), vision=object(), city_shop_data=object(),
+        shop_entry={"success": True, "page_state": "shop_page", "sale_return_menu_ready": ready},
+    )
+    assert result["success"] is True
+    assert rig.calls == ([] if reuse else ["ready"]) + [
+        "buy_node", "buy_negotiation", "buy_settlement_closed", "main",
+    ]
+
+
 @pytest.mark.parametrize("main", [{"success": False, "page_state": "unknown"}])
 def test_failed_main_navigation_is_not_reported_as_completed_trade(rig, main):
     rig.main = main

@@ -106,27 +106,32 @@ internal static partial class ProgressIntegrity
                 }
                 """)
         };
-        foreach (var inputs in new[] { cachedInputs, new JsonObject { ["carriage_pool"] = new JsonObject { ["标准货厢"] = 2 } } })
-        {
-            var preflight = new FreightProgress(inputs);
-            Send(preflight, "task", "started", 1);
-            Order(preflight, "carriages", "target", "city", "market", "planning");
-            Require(Node(preflight, PreparationPrefix + "carriages").State == "waiting", "inputs alone confirmed a carriage count");
-        }
+        var preflight = new FreightProgress(cachedInputs);
+        Send(preflight, "task", "started", 1);
+        Order(preflight, "carriages", "target", "city", "market", "planning");
+        Require(Node(preflight, PreparationPrefix + "carriages").State == "waiting", "inputs alone confirmed a carriage count");
+        // A pool limits formation choices. It does not itself request a fresh inventory.
+        var pool = new FreightProgress(new() { ["carriage_pool"] = new JsonObject { ["标准货厢"] = 2 } });
+        Send(pool, "task", "started", 1);
+        Order(pool, basic);
         var passengers = new FreightProgress(new()
         {
             ["auto_passenger"] = true, ["carriage_pool"] = new JsonObject { ["标准货厢"] = 2 }
         });
         Send(passengers, "task", "started", 1);
-        Order(passengers, "passenger_startup", "target", "city", "market", "planning");
+        Order(passengers, "passenger_startup", "carriages", "target", "city", "market", "planning");
 
-        // The desktop runs the selected profile refresh in its own workflow step and always passes its carriage preflight.
+        // Desktop profile refresh runs in its own workflow step. Inventory is selected separately.
         var desktop = new FreightProgress(new() { ["startup_refresh"] = new JsonArray("cargo") }, desktopPreflight: true);
         Send(desktop, "task", "started", 1);
-        Order(desktop, "carriages", "target", "city", "market", "planning");
+        Order(desktop, basic);
         Send(desktop, "startup_profile", "completed", 2, cargo);
         Focus(desktop, "startup_profile", "completed", "个人数据", cargo);
-        Order(desktop, "startup_profile", "carriages", "target", "city", "market", "planning");
+        Order(desktop, "startup_profile", "target", "city", "market", "planning");
+        var withInventory = new FreightProgress(new() { ["startup_refresh"] = new JsonArray("cargo", "carriages") },
+            desktopPreflight: true);
+        Send(withInventory, "task", "started", 1);
+        Order(withInventory, "carriages", "target", "city", "market", "planning");
 
         var preview = new FreightProgress(Selected(), desktopPreflight: true);
         Send(preview, "task", "started", 1, kind: "preview");
@@ -191,8 +196,8 @@ internal static partial class ProgressIntegrity
         Require(children.First().Id == id && children.Count(n => n.Id == id) == 1 &&
             children.First().State == "completed" && children.First().Detail.Contains("货舱容量 420"),
             "the trade handoff repeated or discarded the external profile receipt");
-        Require(children.Any(n => n.Id == PreparationPrefix + "carriages" && n.State == "waiting"),
-            "the public desktop entry did not await a separate inventory receipt");
+        Require(children.All(n => n.Id != PreparationPrefix + "carriages"),
+            "profile refresh implicitly requested an inventory without passenger service or a selected inventory");
         Require(errors.Count == 0, "desktop rejected the preparation replay: " + string.Join(", ", errors));
     }
 }

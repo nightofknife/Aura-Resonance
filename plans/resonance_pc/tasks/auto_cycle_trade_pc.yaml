@@ -1458,6 +1458,14 @@ auto_cycle_trade_pc:
                 name: fatigue_observed_at
                 type: string
                 required: false
+              cargo_window:
+                name: cargo_window
+                type: string
+                required: false
+              cargo_observed_at:
+                name: cargo_observed_at
+                type: string
+                required: false
       - name: book_waste_limit
         type: number
         strict_integer: true

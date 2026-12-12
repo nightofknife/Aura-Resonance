@@ -104,8 +104,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter by log level. Repeat the flag to include multiple levels.",
     )
     parser.add_argument("--cid", help="Filter by correlation id.")
-    parser.add_argument("--bridge-chain", action="store_true",
-                        help="Replay BridgeRPC reads, sends and receipts. --cid also includes children of a root task.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--bridge-chain", action="store_true",
+                      help="Replay BridgeRPC reads, sends and receipts. --cid also includes children of a root task.")
+    mode.add_argument("--startup", action="store_true",
+                      help="Summarize desktop startup timings from --file or the latest --limit session logs.")
     parser.add_argument("--keyword", help="Case-insensitive keyword filter on log message text.")
     parser.add_argument(
         "--limit",
@@ -120,12 +123,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def resolve_log_file(explicit_file: Path | None, logs_dir: Path) -> Path:
+def _session_logs(explicit_file: Path | None, logs_dir: Path) -> list[Path]:
     if explicit_file is not None:
         file_path = explicit_file.expanduser().resolve()
         if not file_path.is_file():
             raise FileNotFoundError(f"Log file not found: {file_path}")
-        return file_path
+        return [file_path]
 
     log_dir = logs_dir.expanduser().resolve()
     if not log_dir.is_dir():
@@ -138,7 +141,11 @@ def resolve_log_file(explicit_file: Path | None, logs_dir: Path) -> Path:
     )
     if not candidates:
         raise FileNotFoundError(f"No session logs found under: {log_dir}")
-    return candidates[0]
+    return candidates
+
+
+def resolve_log_file(explicit_file: Path | None, logs_dir: Path) -> Path:
+    return _session_logs(explicit_file, logs_dir)[0]
 
 
 def parse_log_file(file_path: Path) -> tuple[list[ParsedLogEntry], int]:
@@ -548,6 +555,13 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     levels = normalize_levels(args.level)
 
     try:
+        if args.startup:
+            from tools.desktop_startup_report import format_startup_report, summarize_startups
+
+            paths = _session_logs(args.file, args.logs_dir)[:args.limit]
+            report = summarize_startups(paths)
+            print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_startup_report(report))
+            return 0
         file_path = resolve_log_file(args.file, args.logs_dir)
         entries, unparsable_lines = parse_log_file(file_path)
     except FileNotFoundError as exc:

@@ -21,6 +21,7 @@ public partial class HistoryView : UserControl
     private HistoryRow? _selectedRow;
     private HistoryRow? _detailRow;
     private bool _refreshing;
+    private bool _refreshAgain;
     private bool _replacingRows;
     private bool _showingLatest;
     private bool _stacked;
@@ -39,7 +40,7 @@ public partial class HistoryView : UserControl
             ApplyFilter();
         };
         Runs.SelectionChanged += RunChanged;
-        _session.Received += Receive;
+        _session.Subscribe(Receive, "state", "history", "result", "failure");
     }
 
     internal async Task RefreshAsync()
@@ -65,6 +66,11 @@ public partial class HistoryView : UserControl
             _refreshing = false;
             RefreshButton.IsEnabled = true;
             UpdateListStatus();
+            if (_refreshAgain)
+            {
+                _refreshAgain = false;
+                if (IsVisible) _ = RefreshAsync();
+            }
         }
     }
 
@@ -97,6 +103,11 @@ public partial class HistoryView : UserControl
         LatestButton.Visibility = Visibility.Visible;
         if (_showingLatest)
             ShowResult(HistoryRow.From(data, _taskTitles));
+        if (IsVisible && _session.LastState.ContainsKey("runtime_preparing"))
+        {
+            if (_refreshing) _refreshAgain = true;
+            else _ = RefreshAsync();
+        }
     }
 
     private void UpdateTaskCatalog(JsonArray? tasks)

@@ -214,11 +214,19 @@ async def tracked_to_thread(function, /, *args, **kwargs):
     return await asyncio.shield(future)
 
 
+def has_pending_activities(cid) -> bool:
+    """Check a task and its descendants without copying diagnostic records."""
+    key = _cid(cid)
+    with _lock:
+        return any(key == row["cid"] or key == row["root_cid"] for row in _active.values())
+
+
 def pending_activities(cid) -> list[dict]:
+    key = _cid(cid)
     now = time.monotonic_ns()
     with _lock:
         return [{**row, "elapsed_ms": round((now - row["started_ns"]) / 1e6, 3)}
-                for row in _active.values() if _cid(cid) in (row["cid"], row["root_cid"])]
+                for row in _active.values() if key == row["cid"] or key == row["root_cid"]]
 
 
 def update_runtime(fields: dict, cid=None):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from datetime import datetime, timezone
 import sys
 from types import SimpleNamespace
 
@@ -192,11 +193,11 @@ def harness(monkeypatch):
     monkeypatch.setattr(trade, "resonance_pc_trade_route_execution_update", update)
     monkeypatch.setattr(trade, "resonance_pc_trade_route_execution_summary", summary)
     monkeypatch.setattr(trade, "resonance_pc_trade_route_execution_cleanup", noop)
-    monkeypatch.setattr(trade, "_sleep_with_cancel_async", noop)
     monkeypatch.setattr(trade, "_call_recovery_action", recovery_action)
     monkeypatch.setattr(trade, "load_pc_user_info", lambda store: snapshot(remaining=state["local_quota"]))
     monkeypatch.setattr(trade, "resonance_pc_drink_sparkling_water_from_city_panel", drink)
     monkeypatch.setattr(trade, "resonance_pc_open_city_panel_from_main", open_panel)
+    monkeypatch.setattr(trade, "_open_city_panel_from_main", open_panel)
     monkeypatch.setattr(trade, "resonance_pc_go_city_main_direct",
                         lambda **kwargs: {"success": True, "page_state": "city_main"})
     monkeypatch.setattr(trade, "resonance_pc_read_city_name_on_city_panel",
@@ -322,6 +323,47 @@ def test_startup_profile_reads_manual_or_required_sections_once(harness, auto_wa
     assert operations.count("startup_profile") == 1 and operations[0] == "startup_profile"
     if not auto_water:
         assert not water_operations(operations) and "refresh_fatigue" not in operations
+
+
+@pytest.mark.parametrize("cargo,selected,window,skip", [
+    (0, True, "123:456", True), (0, True, "123:789", False), (0, False, "123:456", False),
+    (1, True, "123:456", False), (0, True, None, False),
+])
+def test_only_a_confirmed_empty_start_bypasses_the_first_sale(harness, monkeypatch, cargo, selected, window, skip):
+    operations, _ = harness
+    app = SimpleNamespace(target_runtime=SimpleNamespace(target_summary=lambda: {"pid": 123, "hwnd": 456}))
+    profile = {"metadata": {"persisted": True, "cargo_window": window,
+                            "cargo_observed_at": datetime.now(timezone.utc).isoformat()},
+               "status": {"cargo": {"current": cargo, "max": 928}}, "recovery": {}}
+    legs = routes()
+    legs[0].update(buy_products=["棉花"], buy_product_ids=["4"])
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route", scripted_planner(legs))
+    result = run_harness(harness, app=app, auto_sparkling_water=False, startup_refresh=["cargo"] if selected else [],
+                         recovery_snapshot=profile)
+    assert result["status"] == "completed"
+    assert ("trade:0" not in operations) is skip
+    assert "travel:0" in operations and "trade:1" in operations and "final_sale" in operations
+    first = result["execution"]["leg_results"][0]["city_trade"]
+    assert first["buy"]["bought_confirmed"]
+    if skip:
+        assert first["sell"]["selection"]["source"] == "startup_profile"
+        assert first["sell"]["sold_confirmed"] is False
+
+
+def test_arrivals_yield_to_cancellation_then_open_the_panel_without_reidentifying(harness, monkeypatch):
+    waits, panel_calls = [], []
+    real_sleep = asyncio.sleep
+    async def pause(delay):
+        waits.append(delay)
+        await real_sleep(0)
+    def panel(**kwargs):
+        panel_calls.append(kwargs["identify_city"])
+        return {"success": True, "page_state": "city_panel"}
+    monkeypatch.setattr(trade.asyncio, "sleep", pause)
+    monkeypatch.setattr(trade, "_open_city_panel_from_main", panel)
+    result = run_harness(harness, auto_sparkling_water=False)
+    assert result["status"] == "completed" and panel_calls == [False, False]
+    assert waits.count(0) >= 2 and not any(delay > 0 for delay in waits)
 
 
 @pytest.mark.parametrize(("manual", "expected"), [([], 750), (["cargo"], 1048)])

@@ -57,8 +57,16 @@ def test_trade_start_polls_for_stable_departure_button(monkeypatch, layout, expe
     assert all(region == departure.REGION for region in captures)
 
 
-@pytest.mark.parametrize("auto_passenger", [False, True])
-def test_freight_waits_for_preflight_and_preflight_requires_resolution_first(auto_passenger):
+@pytest.mark.parametrize("trade_mode,auto_passenger,startup_refresh,read_carriages", [
+    ("free", False, [], False),
+    ("free", True, [], True),
+    ("free", False, ["carriages"], True),
+    ("fixed", False, ["cargo"], False),
+    ("fixed", False, ["carriages"], True),
+    ("fixed", True, [], False),
+])
+def test_freight_waits_for_preflight_and_preflight_requires_resolution_first(
+        trade_mode, auto_passenger, startup_refresh, read_carriages):
     tasks = Path(__file__).resolve().parents[2] / "plans/resonance_pc/tasks"
     freight = yaml.safe_load((tasks / "auto_cycle_trade_pc.yaml").read_text(encoding="utf-8"))
     steps = freight["auto_cycle_trade_pc"]["steps"]
@@ -69,15 +77,21 @@ def test_freight_waits_for_preflight_and_preflight_requires_resolution_first(aut
     params = preflight_step["params"]
     assert params["task_ref"] == "tasks:trade_start_preflight_pc.yaml:trade_start_preflight_pc"
     assert params["result_assertions"] == {"ok": True}
-    assert params["inputs"] == {}
+    inputs = {"trade_mode": trade_mode, "auto_passenger": auto_passenger, "startup_refresh": startup_refresh}
+    assert set(params["inputs"]) == {"read_carriages"}
+    guard_inputs = {"read_carriages": env.from_string(params["inputs"]["read_carriages"]).render(inputs=inputs)}
+    assert guard_inputs["read_carriages"] is read_carriages
     guard = yaml.safe_load((tasks / "trade_start_preflight_pc.yaml").read_text(encoding="utf-8"))
+    read_flag, = guard["trade_start_preflight_pc"]["meta"]["inputs"]
+    assert read_flag["name"] == "read_carriages" and read_flag["type"] == "boolean"
+    assert read_flag["required"] is False and read_flag["default"] is False
     checks = guard["trade_start_preflight_pc"]["steps"]
     assert checks["require_resolution"]["action"] == "resonance_pc.require_client_resolution"
     assert checks["require_start_screen"]["depends_on"] == "require_resolution"
     assert checks["require_start_screen"]["action"] == "resonance_pc.require_trade_start_screen"
     inventory_step = checks["read_carriage_snapshot"]
     assert inventory_step["depends_on"] == "require_start_screen"
-    assert "when" not in inventory_step
+    assert env.from_string(inventory_step["when"]).render(inputs=guard_inputs) is read_carriages
     assert inventory_step["action"] == "aura.run_task"
     assert inventory_step["params"] == {
         "task_ref": "tasks:read_train_carriage_counts_pc.yaml:read_train_carriage_counts_pc",
@@ -90,14 +104,14 @@ def test_freight_waits_for_preflight_and_preflight_requires_resolution_first(aut
                "train_capacity": 9, "carriage_counts": counts,
                "garage_counts": {**dict.fromkeys(CARRIAGE_NAMES, 0), "基础客厢": 2},
                "garage_used": 2, "garage_capacity": 8}
-    nodes = {"read_carriage_snapshot": {"output": receipt}}
+    nodes = {"read_carriage_snapshot": {"output": receipt}} if read_carriages else {}
     snapshot = env.from_string(guard["trade_start_preflight_pc"]["returns"]["carriage_snapshot"]).render(
-        nodes=nodes)
+        inputs=guard_inputs, nodes=nodes)
+    assert snapshot == (receipt if read_carriages else None)
     forwarded = env.from_string(steps["run"]["params"]["preflight_carriage_snapshot"]).render(
         nodes={"preflight": {"output": {"carriage_snapshot": snapshot}}})
-    assert forwarded == receipt
-    assert env.from_string(steps["run"]["params"]["auto_passenger"]).render(
-        inputs={"auto_passenger": auto_passenger}) is auto_passenger
+    assert forwarded == snapshot
+    assert env.from_string(steps["run"]["params"]["auto_passenger"]).render(inputs=inputs) is auto_passenger
 
 
 def test_carriage_inventory_pauses_before_releasing_the_drag(monkeypatch):

@@ -7,11 +7,14 @@ import logging
 import sys
 from graphlib import TopologicalSorter
 from pathlib import Path
+from time import perf_counter
 from typing import Dict, Iterable, List, Optional
 
 from ...api import ACTION_REGISTRY, ActionDefinition, ServiceDefinition, service_registry
 from ...config.loader import get_config_value
 from ..manifest import ManifestGenerator, ManifestParser, PluginManifest
+from ..manifest.fingerprints import read_release_fingerprints, verified_release_inputs
+from ..manifest.parser import PlanYamlReads
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,7 @@ class PackageManager:
         )
 
         self.loaded_packages: Dict[str, PluginManifest] = {}
+        self._first_sync = True
 
     @property
     def _is_hybrid_mode(self) -> bool:
@@ -64,20 +68,36 @@ class PackageManager:
                 manifest_path = item / "manifest.yaml"
                 # An importable source package may opt into manifest generation.
                 # Cache, screenshots and abandoned empty layouts are not packages.
-                has_runtime_source = (item / "__init__.py").is_file() and (
+                if manifest_path.is_file():
+                    yield item
+                    continue
+                if (item / "__init__.py").is_file() and (
                     any((item / "src").rglob("*.py")) or any((item / "tasks").rglob("*.yaml"))
-                )
-                if manifest_path.is_file() or has_runtime_source:
+                ):
                     yield item
 
-    def _auto_sync_manifests(self):
+    def _auto_sync_manifests(self, reads: PlanYamlReads | None = None):
         if not self.auto_sync_manifest:
             return
 
+        started = perf_counter()
+        fingerprints = {}
+        if self._first_sync and getattr(sys, "frozen", False):
+            fingerprints = read_release_fingerprints(self.plans_dir)
+        self._first_sync = False  # Hot reload always runs the full scanner.
+        matched_count = 0
         synced_count = 0
+        written_count = 0
         for package_dir in self._iter_package_dirs():
+            if fingerprints and package_dir.parent == self.plans_dir:
+                verified = verified_release_inputs(package_dir, fingerprints)
+                if verified is not None:
+                    if reads is not None:
+                        reads.accept_verified_inputs(package_dir, verified)
+                    matched_count += 1
+                    continue
             try:
-                generator = ManifestGenerator(package_dir)
+                generator = ManifestGenerator(package_dir, reads=reads)
                 try:
                     manifest_data = generator.generate(preserve_manual_edits=True)
                 except Exception as e:
@@ -90,7 +110,8 @@ class PackageManager:
                     )
                     manifest_data = generator.generate(preserve_manual_edits=False)
 
-                generator.save(manifest_data)
+                if generator.save(manifest_data):
+                    written_count += 1
                 synced_count += 1
             except Exception as e:
                 if self._is_hybrid_mode:
@@ -98,8 +119,10 @@ class PackageManager:
                     continue
                 raise
 
-        if synced_count:
-            logger.info("Manifest auto-sync completed: %s package(s)", synced_count)
+        logger.info(
+            "[Startup] phase=manifest_sync elapsed_ms=%.1f packages=%d written=%d fingerprint_hits=%d",
+            (perf_counter() - started) * 1000, synced_count + matched_count, written_count, matched_count,
+        )
 
     def _build_fallback_manifest(self, package_dir: Path, reason: str) -> Optional[PluginManifest]:
         try:
@@ -113,17 +136,26 @@ class PackageManager:
             logger.error("Fallback manifest generation failed for '%s': %s", package_dir, e)
             return None
 
-    def load_all_packages(self):
+    def load_all_packages(self, *, reads: PlanYamlReads | None = None):
         logger.info("======= PackageManager: start loading all packages =======")
 
         self._unload_loaded_packages()
 
         if self.auto_sync_manifest:
-            self._auto_sync_manifests()
+            self._auto_sync_manifests(reads)
+        if reads is not None:
+            reads.finish_sync()
 
-        manifests = self._discover_packages()
+        started = perf_counter()
+        manifests = self._discover_packages(reads)
         self._validate_manifests(manifests)
         load_order = self._resolve_dependencies(manifests)
+        logger.info(
+            "[Startup] phase=manifest_discovery elapsed_ms=%.1f packages=%d",
+            (perf_counter() - started) * 1000, len(manifests),
+        )
+
+        started = perf_counter()
         self._load_in_order(load_order, manifests)
 
         try:
@@ -132,7 +164,10 @@ class PackageManager:
             logger.error("Service dependency validation failed: %s", e)
             raise
 
-        logger.info("======= loaded %s packages =======", len(self.loaded_packages))
+        logger.info(
+            "[Startup] phase=package_registration elapsed_ms=%.1f packages=%d",
+            (perf_counter() - started) * 1000, len(self.loaded_packages),
+        )
 
     def _unload_loaded_packages(self):
         if not self.loaded_packages:
@@ -143,7 +178,7 @@ class PackageManager:
             service_registry.remove_services_by_prefix(f"{package_id}/")
         self.loaded_packages.clear()
 
-    def _discover_packages(self) -> Dict[str, PluginManifest]:
+    def _discover_packages(self, reads: PlanYamlReads | None = None) -> Dict[str, PluginManifest]:
         manifests: Dict[str, PluginManifest] = {}
         discovered_dirs: set[Path] = set()
 
@@ -155,7 +190,7 @@ class PackageManager:
                 for manifest_path in base_dir.rglob(manifest_name):
                     discovered_dirs.add(manifest_path.parent.resolve())
                     try:
-                        manifest = ManifestParser.parse(manifest_path)
+                        manifest = ManifestParser.parse(manifest_path, reads=reads)
                         package_id = manifest.package.canonical_id
                         if package_id in manifests:
                             logger.warning(

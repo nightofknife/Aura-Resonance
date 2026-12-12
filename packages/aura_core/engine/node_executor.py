@@ -122,7 +122,11 @@ class NodeExecutor:
 
         try:
             node_data = self.engine.nodes[node_id]
-            step_note, _ = await self._resolve_step_note(node_id, node_data, node_context)
+            # Rendering the note snapshots state and evaluates params before
+            # 'when'. Without a note only the real action needs those values.
+            step_note = None
+            if node_data.get("step_note") is not None:
+                step_note, _ = await self._resolve_step_note(node_id, node_data, node_context)
             if step_note:
                 logger.info("Step note | node='%s' note=%s", node_id, step_note, extra=log_context)
             if self.engine.event_callback:

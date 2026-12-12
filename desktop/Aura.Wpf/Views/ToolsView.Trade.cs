@@ -114,7 +114,7 @@ public partial class ToolsView
         finally
         {
             _freightLoading = false;
-            _tradeReload.IsEnabled = CanRun;
+            _tradeReload.IsEnabled = CanEdit;
         }
     }
 

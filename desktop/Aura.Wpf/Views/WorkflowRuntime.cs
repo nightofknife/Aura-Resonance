@@ -12,10 +12,7 @@ namespace Aura.Wpf;
 
 public partial class WorkflowView
 {
-    private sealed record StepRow(TreeViewItem Tree, string Label, string Parent)
-    {
-        internal string State { get; set; } = "waiting";
-    }
+    private sealed record StepRow(TreeViewItem Tree, string Label, string Parent);
 
     private readonly Dictionary<string, StepRow> stepRows = new();
     private readonly Queue<string> logLines = new();
@@ -25,11 +22,30 @@ public partial class WorkflowView
     private string activeStep = "";
     private string runOutcome = "";
     private string runAttention = "";
-    private string failureText = "";
     private JsonObject? failurePayload;
     private string operationIdentity = "";
     private DateTimeOffset? operationStart;
     private int logCount;
+
+    private string RunStatusMessage
+    {
+        get => runtimeState.Status;
+        set
+        {
+            if (runtimeState.Status == value) return;
+            RunStatus.Text = runtimeState.Status = value;
+        }
+    }
+
+    private string OperationMessage
+    {
+        get => runtimeState.Operation;
+        set
+        {
+            if (runtimeState.Operation == value) return;
+            OperationText.Text = runtimeState.Operation = value;
+        }
+    }
 
     private void Receive(JsonObject message)
     {
@@ -96,12 +112,12 @@ public partial class WorkflowView
             if (restoring)
                 foreach (var row in Objects(data["workflow_steps"])) HandleStep(row, restoring: true);
             if (data["workflow_results"]?["battle"] is JsonObject pastBattle &&
-                Text(pastBattle["workflow_id"]) == workflowId && stepRows.TryGetValue("battle", out var battleStep) &&
+                Text(pastBattle["workflow_id"]) == workflowId && stepRows.ContainsKey("battle") &&
                 Text(pastBattle["cid"]) == runtimeStepCids.GetValueOrDefault("battle", ""))
             {
                 battleProgress ??= battle.CreateProgress();
                 battleProgress.ObserveResult(pastBattle);
-                battleProgress.Finish(battleStep.State);
+                battleProgress.Finish(runtimeState.StateOf("battle"));
             }
             if (!cached && (restoring || activeStep.Length == 0 || activeStep == step) &&
                 (Titles.ContainsKey(step) || step == "refresh_recovery") && BindWorkflowStepCid(step, Text(data["cid"]), data))
@@ -140,8 +156,8 @@ public partial class WorkflowView
             if (id == "trade" && FreightEditor.HasStartupProfileRefresh(trade))
                 CreateStep("refresh_recovery", "准备：货运前数据刷新", "trade");
         }
-        RunStatus.Text = "正在提交流程。";
-        OperationText.Text = "等待执行端接受流程";
+        RunStatusMessage = "正在提交流程。";
+        OperationMessage = "等待执行端接受流程";
         UpdateTaskProgress();
         SetInnerProgress(null);
     }
@@ -156,6 +172,8 @@ public partial class WorkflowView
         hasRun = true;
         runOutcome = "";
         runAttention = "";
+        RunStatusMessage = OperationMessage = "";
+        runtimeState = new();
         workflowId = activeStep = operationIdentity = "";
         stopping = false;
         operationStart = null;
@@ -164,6 +182,7 @@ public partial class WorkflowView
         logLines.Clear();
         LogOutput.Clear();
         UpdateLogLabels();
+        freightTreeDirty = false;
         RunTree.Items.Clear();
         stepRows.Clear();
         foreach (var key in Titles.Keys) MarkRail(key, "not_started");
@@ -192,8 +211,8 @@ public partial class WorkflowView
                 if (!AcceptWorkflowIdentity(incomingId)) return;
                 workflowActive = true;
                 hasRun = true;
-                RunStatus.Text = First(message, "正在准备执行。");
-                if (!restoring) AppendLog(RunStatus.Text);
+                RunStatusMessage = First(message, "正在准备执行。");
+                if (!restoring) AppendLog(RunStatusMessage);
                 SyncControls();
             }
             else if (IsWorkflowTerminal(state))
@@ -206,22 +225,22 @@ public partial class WorkflowView
                 runOutcome = state;
                 operationStart = null;
                 operationIdentity = "";
-                RunStatus.Text = First(message, StateLabel(state));
+                RunStatusMessage = First(message, StateLabel(state));
                 var successful = state is "success" or "completed";
                 var passenger = PassengerAttention(Object(freightProgress.Summary["passenger"]), !successful);
                 runAttention = passenger;
-                if (passenger.Length > 0 && !RunStatus.Text.Contains(passenger, StringComparison.Ordinal))
-                    RunStatus.Text += "\n" + passenger;
+                if (passenger.Length > 0 && !RunStatusMessage.Contains(passenger, StringComparison.Ordinal))
+                    RunStatusMessage += "\n" + passenger;
                 if (state == "failed")
                 {
                     var result = data["result"] as JsonObject;
-                    SetFailure(First(DetailText(result ?? new(), includePayload: true), failureText, message), result);
+                    SetFailure(First(DetailText(result ?? new(), includePayload: true), runtimeState.Failure, message), result);
                 }
                 UpdateTaskProgress();
                 SetInnerProgress(null);
-                OperationText.Text = "";
+                OperationMessage = "";
                 ElapsedText.Text = "";
-                if (!restoring) AppendLog(RunStatus.Text);
+                if (!restoring) AppendLog(RunStatusMessage);
                 SyncControls();
             }
             return;
@@ -231,11 +250,11 @@ public partial class WorkflowView
         string parent = Text(data["parent"], id == "refresh_recovery" ? "trade" : "");
         if (parent.Length > 0 && !stepRows.ContainsKey(parent)) CreateStep(parent, Titles.GetValueOrDefault(parent, parent), "");
         var row = stepRows.GetValueOrDefault(id) ?? CreateStep(id, Text(data["label"], Titles.GetValueOrDefault(id, "货运前数据刷新")), parent);
-        var previous = row.State;
+        var previous = runtimeState.StateOf(id);
         if (IsWorkflowTerminal(previous) || previous == "skipped" || previous != "waiting" && state == "waiting") return;
         if (previous == "stopping" && !IsWorkflowTerminal(state) && state != "stopping") return;
         if (!BindWorkflowStepCid(id, Text(data["cid"]), data)) return;
-        row.State = state;
+        var step = runtimeState.ApplyStep(id, state, message);
         if (id == "refresh_recovery" && parent == "trade" && freightProgress.ObserveWorkflowProfile(state, message))
             runtimeFreightRevision++;
         if (id == "battle" && (state != "waiting" || battleProgress is not null))
@@ -251,7 +270,7 @@ public partial class WorkflowView
             SyncControls();
         }
         SetTreeHeader(row.Tree, row.Label, state, message);
-        MarkRail(id, state == "skipped" && message.Contains("未执行", StringComparison.Ordinal) ? "not_started" : state);
+        MarkRail(id, step.NotStarted ? "not_started" : state);
         if (previous != state && state == "running" && workspace == Workspace.Overview && IsVisible &&
             animateRunEntry && rail.TryGetValue(id, out var marker))
             SurfaceMotion.Reveal(marker.Marker);
@@ -261,12 +280,12 @@ public partial class WorkflowView
         if (state is "running" or "progress" or "started")
         {
             activeStep = id;
-            RunStatus.Text = $"正在运行：{Titles.GetValueOrDefault(id, "货运准备")}";
+            RunStatusMessage = $"正在运行：{Titles.GetValueOrDefault(id, "货运准备")}";
             if (previous != state)
             {
                 operationStart = DateTimeOffset.UtcNow;
                 operationIdentity = "";
-                OperationText.Text = First(message, StateLabel(state));
+                OperationMessage = First(message, StateLabel(state));
                 if (id is not ("trade" or "refresh_recovery")) ResourcesText.Text = "";
                 SetInnerProgress(null);
                 if (id == "trade") row.Tree.IsExpanded = true;
@@ -284,7 +303,7 @@ public partial class WorkflowView
             }
             if (parent.Length == 0 && activeStep == id)
             {
-                OperationText.Text = First(message, StateLabel(state));
+                OperationMessage = First(message, StateLabel(state));
                 SetInnerProgress(null);
             }
         }
@@ -303,7 +322,7 @@ public partial class WorkflowView
             }
             if (activeStep == id || id == "refresh_recovery")
             {
-                OperationText.Text = First(message, StateLabel(state));
+                OperationMessage = First(message, StateLabel(state));
                 SetInnerProgress(null);
             }
         }
@@ -336,9 +355,9 @@ public partial class WorkflowView
             changed |= battleProgress.Observe(data, restore);
             var editorDetail = phase == "snapshot" ? battle.UpdateRun(data, terminal: false) : "";
             var detail = First(battleProgress.CurrentDetail(), editorDetail);
-            if (!stopping && activeStep == "battle" && detail.Length > 0 && detail != OperationText.Text)
+            if (!stopping && activeStep == "battle" && detail.Length > 0 && detail != OperationMessage)
             {
-                OperationText.Text = detail;
+                OperationMessage = detail;
                 changed = true;
             }
             return changed;
@@ -360,7 +379,7 @@ public partial class WorkflowView
         }
         else caption = freightProgress.CurrentLabel;
         caption = First(caption, "货运");
-        OperationText.Text = caption;
+        OperationMessage = caption;
         if (operationIdentity != freightProgress.OperationIdentity)
         {
             operationIdentity = freightProgress.OperationIdentity;
@@ -389,7 +408,7 @@ public partial class WorkflowView
             {
                 runtimeStopError = message;
                 runtimeStopRejected = true;
-                RunStatus.Text = message;
+                RunStatusMessage = message;
                 SetFailure(message, data);
                 SyncControls();
                 return true;
@@ -419,12 +438,15 @@ public partial class WorkflowView
     {
         if (stepRows.TryGetValue(id, out var existing)) return existing;
         var tree = new TreeViewItem { Tag = id };
+        if (id == "trade") tree.Expanded += FreightStepExpanded;
         SetTreeHeader(tree, title, "waiting");
         var row = new StepRow(tree, title, parent);
         stepRows.Add(id, row);
+        runtimeState.AddStep(id, Titles.GetValueOrDefault(id, title), parent.Length == 0);
         if (stepRows.TryGetValue(parent, out var found))
         {
-            found.Tree.Items.Add(tree);
+            if (id == "refresh_recovery") found.Tree.Items.Insert(0, tree);
+            else found.Tree.Items.Add(tree);
             found.Tree.IsExpanded = true;
         }
         else RunTree.Items.Add(tree);
@@ -433,11 +455,11 @@ public partial class WorkflowView
 
     private void UpdateTaskProgress()
     {
-        var top = stepRows.Values.Where(row => row.Parent.Length == 0).ToArray();
-        var complete = top.Count(CountsAsCompleted);
-        TaskProgress.Maximum = Math.Max(top.Length, 1);
-        Visible(ProgressMetrics, top.Length > 0);
-        TaskProgressText.Text = $"已完成 {complete} / {top.Length} 项（含跳过）";
+        var total = runtimeState.TotalSteps;
+        var complete = runtimeState.CompletedSteps;
+        TaskProgress.Maximum = Math.Max(total, 1);
+        Visible(ProgressMetrics, total > 0);
+        TaskProgressText.Text = $"已完成 {complete} / {total} 项（含跳过）";
         SetMeasuredProgress(TaskProgress, complete, workflowActive && !stopping);
     }
 
@@ -495,7 +517,7 @@ public partial class WorkflowView
         var (label, color) = (workflowActive, runOutcome) switch
         {
             (true, _) when stopping || cancelling => ($"正在停止{active}", "WarningBrush"),
-            (true, _) when failureText.Length > 0 => ($"运行异常{active}", "ErrorBrush"),
+            (true, _) when runtimeState.Failure.Length > 0 => ($"运行异常{active}", "ErrorBrush"),
             (true, _) => ($"运行中{active}", "AccentBrush"),
             (_, "failed") => ("流程失败", "ErrorBrush"),
             (_, "cancelled" or "stopped") => ("流程已停止", "WarningBrush"),
@@ -506,7 +528,7 @@ public partial class WorkflowView
             _ => ("待运行", "ForegroundBrush")
         };
         RunSummary.SetResourceReference(TextBlock.ForegroundProperty, color);
-        RunSummary.ToolTip = hasRun ? RunStatus.Text : null;
+        RunSummary.ToolTip = hasRun ? RunStatusMessage : null;
         Announce(RunSummary, label);
     }
 
@@ -519,8 +541,8 @@ public partial class WorkflowView
 
     private void MarkStopping()
     {
-        RunStatus.Text = "停止中 · 等待执行端停止确认";
-        OperationText.Text = "等待执行端停止确认";
+        RunStatusMessage = "停止中 · 等待执行端停止确认";
+        OperationMessage = "等待执行端停止确认";
         MarkRail(activeStep, "stopping");
         if (activeStep == "trade")
         {
@@ -584,110 +606,6 @@ public partial class WorkflowView
         if (freightProgress.PlanChanged && RuntimeTabs.SelectedItem == PlanTab) RenderRuntimePlan();
     }
 
-    private void RenderFreightTree()
-    {
-        if (!stepRows.TryGetValue("trade", out var row)) return;
-        var parent = row.Tree;
-        var desired = new List<string>();
-        if (stepRows.ContainsKey("refresh_recovery")) desired.Add("refresh_recovery");
-        foreach (var (archived, index) in freightProgress.History.Select((route, index) => (route, index)))
-        {
-            var key = $"history/{archived.Revision}/{index}";
-            var title = archived.Revision > 0 ? $"历史路线 · 版本 {archived.Revision}" : "历史路线 · 初始规划";
-            if (archived.CompletedSegment) title = $"已执行 · {archived.Cities[0].Name} → {archived.Cities[^1].Name}";
-            var node = Child(parent, key, title, archived.CompletedSegment ? "completed" : "updated");
-            RenderCities(node, archived.Cities, null, archived.Revision);
-            desired.Add(key);
-        }
-        RenderPhase(parent, freightProgress.Preparation, "prep");
-        desired.Add("prep");
-        if (Flag(freightProgress.Reposition["required"]) || freightProgress.Position.State != "waiting")
-        {
-            RenderPhase(parent, freightProgress.Position, "position");
-            desired.Add("position");
-        }
-        desired.AddRange(RenderCities(parent, freightProgress.Cities, freightProgress.ActiveCity, freightProgress.Revision));
-        AlignChildren(parent, desired);
-    }
-
-    private static List<string> RenderCities(TreeViewItem parent, IReadOnlyList<City> cities, int? active, long revision)
-    {
-        var desired = new List<string>();
-        foreach (var city in cities)
-        {
-            var key = $"{revision}/city/{city.Index}";
-            var role = city.Role switch { "initial" => "起点", "terminal" => "终点", _ => "途经" };
-            var node = Child(parent, key, $"第 {city.Index + 1} 站 · {city.Name}（{role}）", city.State);
-            var activeFlag = city.Index == active || city.State == "failed";
-            var wasActive = node.GetValue(System.Windows.Automation.AutomationProperties.HelpTextProperty) as string == "当前城市";
-            if (activeFlag != wasActive)
-            {
-                if (activeFlag) node.IsExpanded = true;
-                System.Windows.Automation.AutomationProperties.SetHelpText(node, activeFlag ? "当前城市" : "");
-            }
-            foreach (var phase in city.Phases) RenderPhase(node, phase, phase.Key);
-            AlignChildren(node, city.Phases.Select(x => x.Key));
-            desired.Add(key);
-        }
-        if (parent.Tag is string tag && tag.StartsWith("history/", StringComparison.Ordinal)) AlignChildren(parent, desired);
-        return desired;
-    }
-
-    private static void RenderPhase(TreeViewItem parent, Phase phase, string key)
-    {
-        var node = Child(parent, key, First(phase.Detail, phase.Label), phase.State);
-        foreach (var (name, operation) in phase.Operations)
-        {
-            var detail = operation["detail"] is JsonValue ? Text(operation["detail"]) : Message(Object(operation["detail"]));
-            Child(node, name, Text(operation["label"], name), Text(operation["state"]), detail);
-        }
-    }
-
-    private static TreeViewItem Child(TreeViewItem parent, string key, string title, string state, string detail = "")
-    {
-        var item = parent.Items.OfType<TreeViewItem>().FirstOrDefault(x => Equals(x.Tag, key));
-        if (item == null)
-        {
-            item = new TreeViewItem { Tag = key };
-            parent.Items.Add(item);
-        }
-        SetTreeHeader(item, title, state, detail);
-        return item;
-    }
-
-    private static void AlignChildren(TreeViewItem parent, IEnumerable<string> keys)
-    {
-        var expected = keys.ToArray();
-        for (int index = parent.Items.Count - 1; index >= 0; index--)
-            if (parent.Items[index] is TreeViewItem { Tag: string key } && !expected.Contains(key))
-                parent.Items.RemoveAt(index);
-        for (int index = 0; index < expected.Length; index++)
-        {
-            if (index < parent.Items.Count && parent.Items[index] is TreeViewItem current && Equals(current.Tag, expected[index]))
-                continue;
-            var move = parent.Items.OfType<TreeViewItem>().FirstOrDefault(x => Equals(x.Tag, expected[index]));
-            if (move == null) continue;
-            parent.Items.Remove(move);
-            parent.Items.Insert(Math.Min(index, parent.Items.Count), move);
-        }
-    }
-
-    private static void SetTreeHeader(TreeViewItem tree, string title, string state, string detail = "")
-    {
-        var text = $"{title}  ·  {StateLabel(state)}";
-        if (tree.Header is not TextBlock header)
-        {
-            header = Label();
-            header.Margin = new Thickness(0, 2, 0, 2);
-            tree.Header = header;
-        }
-        header.Text = text;
-        header.FontWeight = state is "running" or "progress" or "started" ? FontWeights.SemiBold : FontWeights.Normal;
-        header.SetResourceReference(TextBlock.ForegroundProperty, StatusBrush(state));
-        AutomationProperties.SetName(tree, text);
-        tree.ToolTip = detail.Length > 0 ? detail : null;
-    }
-
     internal static string StateLabel(string state) => state switch
     {
         "" => "等待", "waiting" or "queued" or "idle" => "等待",
@@ -738,14 +656,14 @@ public partial class WorkflowView
 
     private void SetFailure(string message, JsonObject? payload = null)
     {
-        failureText = message;
+        runtimeState.Failure = message;
         failurePayload = message.Length == 0 ? null : payload ?? failurePayload;
-        Visible(FailureDetails, failureText.Length > 0);
+        Visible(FailureDetails, runtimeState.Failure.Length > 0);
         UpdateRunSummary();
     }
 
     private void OpenFailure(object sender, RoutedEventArgs e) =>
-        ShowDetails(this, "失败详情", failureText, session, failurePayload);
+        ShowDetails(this, "失败详情", runtimeState.Failure, session, failurePayload);
 
     internal static void ShowDetails(DependencyObject parent, string title, string details,
         DesktopSession? diagnosticsSession = null, JsonObject? failure = null)

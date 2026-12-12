@@ -31,7 +31,9 @@ public partial class App : Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         bool selfCheck = e.Args.Contains("--self-check");
+        DesktopSession? session = null;
         try
         {
             var rootPath = DesktopSession.FindRoot();
@@ -40,8 +42,11 @@ public partial class App : Application
             base.OnStartup(e);
             AppearanceTypography.Apply(Appearance.BodySize);
 
-            var session = new DesktopSession(rootPath, Dispatcher);
+            session = new DesktopSession(rootPath, Dispatcher) { PrepareInBackground = !selfCheck, UiStartedAt = startedAt };
+            if (!selfCheck) _ = session.StartTransportAsync();
             var window = new MainWindow(session);
+            session.MarkStartup("window_created");
+            window.ContentRendered += (_, _) => session.MarkStartup("first_render");
             MainWindow = window;
             if (selfCheck)
             {
@@ -66,7 +71,7 @@ public partial class App : Application
                 return;
             }
             var baseTitle = window.Title;
-            session.Received += message =>
+            session.Subscribe(message =>
             {
                 if (ShellJson.Text(message, "event") != "update_available" || message["data"] is not JsonObject data ||
                     session.IsShuttingDown || window.Title != baseTitle)
@@ -75,11 +80,17 @@ public partial class App : Application
                 var latestTag = ShellJson.Text(data, "latest_tag");
                 if (!string.IsNullOrWhiteSpace(latestTag))
                     window.Title = $"{baseTitle} · 发现新版本 {latestTag}";
-            };
+            }, "update_available");
             window.Show();
         }
         catch (Exception error)
         {
+            if (!selfCheck && session is not null)
+            {
+                try { await session.ReclaimHostAsync(); }
+                catch (Exception cleanupError) { System.Diagnostics.Trace.TraceError(cleanupError.ToString()); }
+                finally { session.Finish(); }
+            }
             if (selfCheck)
                 Console.Error.WriteLine(error);
             else

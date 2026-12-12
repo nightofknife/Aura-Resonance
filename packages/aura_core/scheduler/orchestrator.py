@@ -146,7 +146,11 @@ class Orchestrator:
         self._plan_context_initialized = True
         logger.info(f"PlanContext initialized for plan '{self.plan_name}'")
 
-    async def _load_task_file(self, task_file_path: str) -> Dict[str, Any]:
+    async def _load_task_file(self, task_file_path: str, task_key: Optional[str] = None) -> Dict[str, Any]:
+        # Keep filesystem checks, parsing and snapshot copying off the scheduler loop.
+        return await asyncio.to_thread(self._read_task_file, task_file_path, task_key)
+
+    def _read_task_file(self, task_file_path: str, task_key: Optional[str]) -> Dict[str, Any]:
         file_path_for_loading = task_file_path
         if not file_path_for_loading.endswith('.yaml'):
             file_path_for_loading = file_path_for_loading + '.yaml'
@@ -154,12 +158,20 @@ class Orchestrator:
         full_path = self.current_plan_path / file_path_for_loading
         try:
             full_path = full_path.resolve()
-            if not str(full_path).startswith(str(self.current_plan_path.resolve())):
+            if not full_path.is_relative_to(self.current_plan_path.resolve()):
                 raise ValueError(f"Security: Task file path escapes plan directory: {task_file_path}")
         except Exception as exc:
             raise ValueError(f"Invalid task file path: {task_file_path}") from exc
 
-        if not full_path.exists():
+        try:
+            task_file_data = self.task_loader.load_for_execution(full_path, task_key)
+
+            if not isinstance(task_file_data, dict):
+                raise ValueError(f"Task file must contain a dictionary, got {type(task_file_data)}")
+
+            logger.debug(f"Loaded task file '{task_file_path}' with {len(task_file_data)} task(s)")
+            return task_file_data
+        except FileNotFoundError as exc:
             error_msg = f"Task file not found: {task_file_path} (resolved to {full_path})"
             parent_dir = full_path.parent
             if parent_dir.exists() and parent_dir.is_dir():
@@ -172,21 +184,7 @@ class Orchestrator:
                         "\n   - tasks:test_state_transitions.yaml:task_name"
                         "\n   - not tasks:test_state_transitions:task_name"
                     )
-            raise ValueError(error_msg)
-
-        try:
-            if ASYNC_FILE_OPS_AVAILABLE and aiofiles is not None:
-                async with aiofiles.open(full_path, 'r', encoding='utf-8') as handle:
-                    content = await handle.read()
-            else:
-                content = await asyncio.to_thread(full_path.read_text, encoding='utf-8')
-            task_file_data = yaml.safe_load(content)
-
-            if not isinstance(task_file_data, dict):
-                raise ValueError(f"Task file must contain a dictionary, got {type(task_file_data)}")
-
-            logger.debug(f"Loaded task file '{task_file_path}' with {len(task_file_data)} task(s)")
-            return task_file_data
+            raise ValueError(error_msg) from exc
         except yaml.YAMLError as exc:
             raise ValueError(f"Failed to parse YAML file '{task_file_path}': {exc}") from exc
         except Exception as exc:
@@ -318,7 +316,7 @@ class Orchestrator:
         owner_token = volatile_state_owner.set(cid)
 
         try:
-            task_file_data = await self._load_task_file(task_file_path)
+            task_file_data = await self._load_task_file(task_file_path, task_key)
             if not task_file_data:
                 raise ValueError(f"Task file not found: {task_file_path}")
 

@@ -53,7 +53,17 @@ internal static class ProtocolPeer
             object result;
             switch (command)
             {
+                case "get_state" when args["desktop_startup"]?.GetValue<bool>() == true:
+                    var initial = State();
+                    initial["runtime_preparing"] = true;
+                    initial["tasks"] = new JsonArray(new JsonObject { ["task_ref"] = "offline" });
+                    initial["initial_config"] = sections.DeepClone();
+                    Send(new { id, ok = true, result = initial });
+                    // Reply immediately, without waiting for any UI continuation.
+                    Event("state", new { busy = false, workflow_active = false, runtime_preparing = false });
+                    continue;
                 case "get_state": result = State(); break;
+                case "startup_timings": result = new { }; break;
                 case "get_config": result = new { value = sections[section!] ?? new JsonObject() }; break;
                 case "save_config":
                     if (rejectNextSave)

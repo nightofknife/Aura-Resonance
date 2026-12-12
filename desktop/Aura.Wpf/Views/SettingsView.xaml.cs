@@ -50,7 +50,7 @@ public partial class SettingsView : UserControl
         InitializeSettingsSearch();
         _update.Changed += SyncUpdate;
         SyncUpdate();
-        _session.Received += Receive;
+        _session.Subscribe(Receive, "state", "bridge_status");
         _session.ConfigSaved += ConfigSaved;
         GamePath.TextChanged += (_, _) =>
         {
@@ -226,7 +226,7 @@ public partial class SettingsView : UserControl
         catch (Exception error)
         {
             _settingsReadFailed = true;
-            ShowSettingsNotice($"无法读取设置：{error.Message}", "ErrorBrush");
+            ShowSettingsNotice(_session.ConnectionFailed ? _session.RuntimeBlockReason : $"无法读取设置：{error.Message}", "ErrorBrush");
             if (_active && !_session.IsShuttingDown)
                 _session.ReportError("读取设置失败", error);
         }
@@ -636,13 +636,13 @@ public partial class SettingsView : UserControl
         SaveButton.IsEnabled = canEdit && pending && !_readingSettings && !_updatingBridge && !_locating &&
                                !IsRecording && !targetChangeBlocked;
         DiscardButton.IsEnabled = canEdit && pending && !_locating && !IsRecording;
-        ReloadButton.Visibility = _settingsReadFailed ? Visibility.Visible : Visibility.Collapsed;
+        ReloadButton.Visibility = _settingsReadFailed && !_session.ConnectionFailed ? Visibility.Visible : Visibility.Collapsed;
         ReloadButton.IsEnabled = !_readingSettings && !_saving && !_updatingBridge;
         SaveBar.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
 
         UseBridge.IsEnabled = _savedForm is not null && !active && !_readingSettings && !_saving &&
                               !_reinstallingBridge && !_updatingBridge;
-        BridgeReinstall.IsEnabled = UseBridge.IsEnabled;
+        BridgeReinstall.IsEnabled = UseBridge.IsEnabled && _session.RuntimeBlockReason.Length == 0;
         BridgeRefresh.IsEnabled = !_readingBridge && !_reinstallingBridge;
         var busyVisibility = active ? Visibility.Visible : Visibility.Collapsed;
         if (BridgeBusy.Visibility != busyVisibility)

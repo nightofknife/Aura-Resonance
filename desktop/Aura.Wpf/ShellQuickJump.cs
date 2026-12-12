@@ -49,7 +49,7 @@ public partial class MainWindow
 
     private void OpenPicker(bool animate = false)
     {
-        if (_closing || _promptOpen || _settings.IsRecording || ComponentDispatcher.IsThreadModal)
+        if (_closing || _promptOpen || IsRecordingShortcut || ComponentDispatcher.IsThreadModal)
             return;
         if (_pickerOpen)
         {
@@ -171,7 +171,7 @@ public partial class MainWindow
 
     private void CommitPicker(JumpTarget target, bool animate)
     {
-        if (!_pickerOpen || _closing || _promptOpen || _settings.IsRecording || ComponentDispatcher.IsThreadModal)
+        if (!_pickerOpen || _closing || _promptOpen || IsRecordingShortcut || ComponentDispatcher.IsThreadModal)
             return;
         var pageBeforeJump = _page;
         ClosePicker();

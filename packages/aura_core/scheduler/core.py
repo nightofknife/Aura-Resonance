@@ -660,6 +660,10 @@ class Scheduler:
         """Return one run detail payload."""
         return self.query_service.get_run_detail(cid)
 
+    def get_run_for_poll(self, cid: str) -> Dict[str, Any]:
+        """Return active status or the complete terminal run."""
+        return self.query_service.get_run_for_poll(cid)
+
     def get_task_load_errors(self, plan_name: Optional[str] = None) -> List[Dict[str, Any]]:
         """Return structured task file load errors."""
         return self.query_service.get_task_load_errors(plan_name=plan_name)

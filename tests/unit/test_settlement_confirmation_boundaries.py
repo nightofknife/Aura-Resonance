@@ -56,6 +56,17 @@ def test_purchase_success_requires_positive_shop_evidence(buy_rig):
     assert buy_rig.names().count("click") == 1
 
 
+@pytest.mark.parametrize("stable,waits", [(2, 0), (1, 1)])
+def test_purchase_reuses_only_a_stable_settlement_return(buy_rig, stable, waits):
+    buy_rig.settlement = {"closed": True, "settlement_confirmed": True, "final_absence_verified": True,
+                          "shop_ready": {"success": True, "page_state": "shop_page",
+                                         "source": "settlement_return", "stable_matches": stable}}
+    result = buy_rig.run()
+    assert result["bought_confirmed"] is True and result["shop_ready"]["success"] is True
+    assert buy_rig.names().count("shop_ready") == waits
+    assert buy_rig.names().count("click") == 1
+
+
 def test_missing_shop_after_purchase_preserves_transaction_evidence(buy_rig, monkeypatch):
     buy_rig.settlement = {"closed": True, "settlement_confirmed": True, "final_absence_verified": True}
     def fail(*args, **kwargs):
@@ -111,10 +122,11 @@ def test_cancel_while_closing_retains_positive_transaction_evidence(monkeypatch,
     assert buy_rig.names().count("click") == 1
 
 
-@pytest.mark.parametrize("kind", ["buy"])
+@pytest.mark.parametrize("kind", ["buy", "sell"])
 @pytest.mark.parametrize(
     ("exit_frames", "closed", "expected_clicks", "expected_captures"),
-    [(["shop"], True, 1, 2), (["settlement", "transition", "shop"], True, 2, 4)],
+    [(["shop"], True, 1, 3), (["settlement", "transition", "shop"], True, 2, 5),
+     (["shop", "transition", "shop"], True, 1, 5), (["shop", "transition"], False, 1, None)],
 )
 def test_settlement_exit_waits_for_shop_and_retries_only_a_visible_report(
         monkeypatch, kind, exit_frames, closed, expected_clicks, expected_captures):
@@ -126,8 +138,9 @@ def test_settlement_exit_waits_for_shop_and_retries_only_a_visible_report(
 
     def match(**kwargs):
         scene = "settlement" if not clicks else exit_frames[min(len(captures) - 2, len(exit_frames) - 1)]
-        is_shop = kwargs["template_image"].endswith("menu_ready.png")
-        found = (scene == "shop" and is_shop) or (scene == "settlement" and not is_shop)
+        template = kwargs["template_image"]
+        found = ((scene == "shop" and template.endswith("menu_ready.png"))
+                 or (scene == "settlement" and template.endswith(f"{kind}_scale_badge.png")))
         return NS(found=found, confidence=.99 if found else .1)
 
     monkeypatch.setattr(trade, "time", NS(monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0]+seconds)))
@@ -141,8 +154,10 @@ def test_settlement_exit_waits_for_shop_and_retries_only_a_visible_report(
     if expected_captures is not None:
         assert len(captures) == expected_captures
         assert result["final_match"]["shop_menu"]["found"] is True
+        assert result["shop_ready"]["stable_matches"] == 2
     else:
         assert result["observation_unknown"] is True
+        assert result["shop_ready"] is None
 
 
 def test_dismiss_input_exception_retains_transaction_receipt(monkeypatch):

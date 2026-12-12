@@ -183,16 +183,39 @@ class PersistentWgcSession:
     def snapshot_full_frame(self) -> np.ndarray:
         return self.snapshot_full_frame_with_metadata()[0]
 
+    @property
+    def frame_shape(self) -> tuple[int, ...] | None:
+        """Geometry hint only. A window resize can replace it before a read."""
+        with self._lock:
+            return self._latest_frame.shape if self._latest_frame is not None else None
+
+    def _require_frame_locked(self) -> np.ndarray:
+        self._raise_if_session_unhealthy_locked()
+        if self._latest_frame is None:
+            raise TargetRuntimeError(
+                "windows_capture_frame_unavailable",
+                "The persistent WGC session has not produced a frame yet.",
+                self.health(),
+            )
+        return self._latest_frame
+
     def snapshot_full_frame_with_metadata(self) -> tuple[np.ndarray, int, float | None]:
         with self._lock:
-            self._raise_if_session_unhealthy_locked()
-            if self._latest_frame is None:
-                raise TargetRuntimeError(
-                    "windows_capture_frame_unavailable",
-                    "The persistent WGC session has not produced a frame yet.",
-                    self.health(),
-                )
-            return self._latest_frame.copy(), int(self._generation), self._arrived_at_monotonic
+            return self._require_frame_locked().copy(), int(self._generation), self._arrived_at_monotonic
+
+    def snapshot_region_with_metadata(
+        self, rect: tuple[int, int, int, int], *, expected_shape: tuple[int, ...],
+    ) -> tuple[np.ndarray, int, float | None] | None:
+        """Copy texture pixels atomically, rejecting a stale geometry mapping."""
+        x, y, width, height = rect
+        with self._lock:
+            frame = self._require_frame_locked()
+            if frame.shape != expected_shape:
+                return None
+            if x < 0 or y < 0 or width <= 0 or height <= 0 or x + width > frame.shape[1] or y + height > frame.shape[0]:
+                raise TargetRuntimeError("windows_capture_failed", "WGC region is outside the captured texture.")
+            pixels = frame[y : y + height, x : x + width].copy()
+            return pixels, int(self._generation), self._arrived_at_monotonic
 
     def snapshot_stream_frame(self, after_generation: int = -1) -> tuple[np.ndarray, int, float] | None:
         """Copy the latest frame and its metadata atomically without waiting.

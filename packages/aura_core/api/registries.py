@@ -155,11 +155,24 @@ class ServiceRegistry:
 
     def clear(self):
         with self._lock:
+            # Only opted-in resource owners participate in a full reset.
+            # Input services have separate, task-scoped handoff semantics.
+            owned = {
+                id(instance): (fqid, instance)
+                for fqid, instance in self._instances.items()
+                if getattr(type(instance), "shutdown_on_clear", False) is True
+            }
             self._fqid_map.clear()
             self._active_alias_map.clear()
             self._instances.clear()
             self._registering.clear()
-            logger.info("Service registry cleared.")
+        # Never hold the registry lock while waiting for worker threads.
+        for fqid, instance in owned.values():
+            try:
+                instance.shutdown()
+            except Exception as exc:
+                logger.error("Service '%s' shutdown failed: %s", fqid, exc, exc_info=True)
+        logger.info("Service registry cleared.")
 
     def register(self, definition: ServiceDefinition):
         with self._lock:

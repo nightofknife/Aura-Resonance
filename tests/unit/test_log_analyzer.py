@@ -16,6 +16,36 @@ def line(message, level="INFO", cid="task-1"):
     return f"2026-10-28 20:43:59,123 - {level:<8} - [cid:{cid}] - AuraFramework - action.run:42 - {message}\n"
 
 
+def test_startup_report_uses_paired_milestones_and_excludes_incomplete_sessions(tmp_path, capsys):
+    def write_log(index, *events):
+        path = tmp_path / f"aura_session_{index}.log"
+        path.write_text("\n".join(line(f"[Startup] {event}") for event in events), encoding="utf-8")
+        return path
+
+    first = write_log(1, "phase=worker_catalog elapsed_ms=750.2 tasks=83",
+                      "phase=desktop_runtime elapsed_ms=1100.0 ready=True",
+                      "phase=wpf milestones_ms={'process_init': 160, 'first_render': 410, 'workflow_editable': 620, 'runtime_finished': 1880}")
+    write_log(2, "phase=desktop_runtime elapsed_ms=950.0 ready=True",
+              'phase=wpf milestones_ms={"first_render": 430, "workflow_editable": 1530, "runtime_finished": 1450}')
+    write_log(3, "phase=desktop_runtime elapsed_ms=250.0 ready=False",
+              "phase=desktop_runtime elapsed_ms=100.0 ready=True",
+              "phase=wpf milestones_ms={'first_render': 1, 'workflow_editable': 2, 'runtime_finished': 3}")
+    write_log(4, "phase=worker_catalog elapsed_ms=0.5 tasks=84")
+    write_log(5, "phase=wpf milestones_ms={'first_render': 4, 'workflow_editable': 12}")
+    write_log(6, "phase=desktop_runtime elapsed_ms=1240.0 ready=True",
+              "phase=wpf milestones_ms={'first_render': 500, 'workflow_editable': 600, 'runtime_finished': 1800, 'freight_failed': 550}")
+    assert run_cli(["--startup", "--logs-dir", str(tmp_path), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["sessions"] == {"complete": 2, "failed": 2, "incomplete": 2}
+    assert report["process"]["editable_and_ready"] == {"n": 1, "median_ms": 2040.0}
+    assert report["wpf"]["first_render"] == {"n": 2, "median_ms": 420.0}
+    assert report["wpf"]["editable_and_ready"] == {"n": 2, "median_ms": 1705.0}
+    assert report["phases"]["worker_catalog"] == {"n": 1, "median_ms": 750.2}
+    assert run_cli(["--startup", "--file", str(first)]) == 0
+    text = capsys.readouterr().out
+    assert "complete=1" in text and "1880.00" in text and "750.20" in text
+
+
 def test_old_and_unified_records_keep_tracebacks_and_context(tmp_path):
     path = tmp_path / "session.log"
     path.write_text(line("legacy record") + line(

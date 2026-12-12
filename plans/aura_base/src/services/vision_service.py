@@ -4,7 +4,7 @@ import asyncio
 import glob
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Tuple, Optional, Dict, List, Iterable
@@ -14,6 +14,7 @@ import numpy as np
 
 from packages.aura_core.api import service_info
 from packages.aura_core.observability.logging.core_logger import logger
+from packages.aura_core.observability.runtime_trace import tracked_to_thread
 
 from ._vision_timing import VisionTiming, start_vision_timing
 from ._template_image_cache import TemplateImageCache
@@ -52,6 +53,7 @@ class VisionService:
     匹配算法、分数和结果结构由两种入口共享。
     """
 
+    shutdown_on_clear = True
     _BATCH_MATCH_MIN_PARALLEL_SIZE = 4
     _BATCH_MATCH_MAX_WORKERS = 8
 
@@ -63,6 +65,30 @@ class VisionService:
         self._template_libraries: Dict[str, Dict[str, TemplateLibrary]] = {}
         self._template_lock = threading.RLock()
         self._template_image_cache = TemplateImageCache()
+        self._batch_lock = threading.Condition()
+        self._active_batches = 0
+        self._batch_closing = False
+        self._batch_generation = 0
+        self._batch_pool: ThreadPoolExecutor | None = None
+        self._batch_slots = threading.BoundedSemaphore(2 * self._BATCH_MATCH_MAX_WORKERS)
+
+    def shutdown(self) -> None:
+        """Drain active requests before allowing a later request to reopen the pool."""
+        with self._batch_lock:
+            self._batch_lock.wait_for(lambda: not self._batch_closing)
+            self._batch_closing = True
+            self._batch_generation += 1
+            try:
+                self._batch_lock.wait_for(lambda: not self._active_batches)
+                self._close_batch_pool_locked()
+            finally:
+                self._batch_closing = False
+                self._batch_lock.notify_all()
+
+    def _close_batch_pool_locked(self) -> None:
+        if self._batch_pool is not None:
+            self._batch_pool.shutdown(wait=True)
+            self._batch_pool = None
 
     # =========================================================================
     # Section 0: Template Library
@@ -279,7 +305,7 @@ class VisionService:
         timing = self._start_template_timing(
             "find_templates_batch", source_image, template_images, use_grayscale, match_method, preprocess, "sync",
         )
-        return self._run_template_request(
+        return self._run_batch_request(
             self._find_templates_batch_request_sync,
             (
                 source_image,
@@ -309,7 +335,7 @@ class VisionService:
         timing = self._start_template_timing(
             "find_all_templates_batch", source_image, template_images, use_grayscale, match_method, preprocess, "sync",
         )
-        return self._run_template_request(
+        return self._run_batch_request(
             self._find_all_templates_batch_request_sync,
             (
                 source_image,
@@ -394,8 +420,7 @@ class VisionService:
         timing = self._start_template_timing(
             "find_templates_batch", source_image, template_images, use_grayscale, match_method, preprocess, "async",
         )
-        return await asyncio.to_thread(
-            self._run_template_request,
+        return await self._run_batch_request_async(
             self._find_templates_batch_request_sync,
             (source_image, template_images, mask_images, threshold, use_grayscale, match_method, preprocess, score_scale),
             timing,
@@ -415,13 +440,56 @@ class VisionService:
         timing = self._start_template_timing(
             "find_all_templates_batch", source_image, template_images, use_grayscale, match_method, preprocess, "async",
         )
-        return await asyncio.to_thread(
-            self._run_template_request,
+        return await self._run_batch_request_async(
             self._find_all_templates_batch_request_sync,
             (source_image, template_images, mask_images, threshold, nms_threshold,
              use_grayscale, match_method, preprocess, score_scale),
             timing,
         )
+
+    def _run_batch_request(self, kernel, args, timing, *, generation=None):
+        # Include image preparation: a concurrent shutdown must not miss a
+        # request that has started reading pixels but has yet to use the pool.
+        with self._batch_lock:
+            self._batch_lock.wait_for(lambda: not self._batch_closing)
+            if generation is not None and generation != self._batch_generation:
+                raise asyncio.CancelledError("Vision service shut down while this batch was queued")
+            self._active_batches += 1
+        try:
+            return self._run_template_request(kernel, args, timing)
+        finally:
+            with self._batch_lock:
+                self._active_batches -= 1
+                if not self._active_batches:
+                    self._batch_lock.notify_all()
+
+    async def _run_batch_request_async(self, kernel, args, timing):
+        # The caller may reuse its frame as soon as cancellation is delivered.
+        # Atomically skip queued work or wait until the running worker releases it.
+        ownership = Future()
+        # Work still queued on the event loop's executor must not reopen a
+        # retired service after the registry has been cleared.
+        generation = self._batch_generation
+
+        def run():
+            if not ownership.set_running_or_notify_cancel():
+                raise asyncio.CancelledError()
+            try:
+                return self._run_batch_request(kernel, args, timing, generation=generation)
+            finally:
+                ownership.set_result(None)
+
+        try:
+            return await tracked_to_thread(run)
+        except asyncio.CancelledError:
+            if not ownership.cancel():
+                released = asyncio.wrap_future(ownership)
+                while not released.done():
+                    try:
+                        await asyncio.shield(released)
+                    except asyncio.CancelledError:
+                        continue
+            raise
 
     # =========================================================================
     # 完整同步请求内核；异常契约由同步和异步入口共享。
@@ -789,16 +857,7 @@ class VisionService:
                 **({"_timing": _timing} if _timing is not None else {}),
             )
 
-        started_at = time.perf_counter() if _timing is not None else None
-        try:
-            if len(prepared_templates) < self._BATCH_MATCH_MIN_PARALLEL_SIZE:
-                return [match_one(item) for item in prepared_templates]
-            worker_count = min(self._BATCH_MATCH_MAX_WORKERS, len(prepared_templates))
-            with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="vision-match") as executor:
-                return list(executor.map(match_one, prepared_templates))
-        finally:
-            if _timing is not None:
-                _timing.record("batch_compute_wall", started_at)
+        return self._run_batch_matches(match_one, prepared_templates, _timing)
 
     def _find_all_templates_batch_sync(self,
                                        source_image: np.ndarray,
@@ -836,16 +895,50 @@ class VisionService:
             )
             return MultiMatchResult(count=len(matches), matches=matches)
 
-        started_at = time.perf_counter() if _timing is not None else None
+        return self._run_batch_matches(match_one, prepared_templates, _timing)
+
+    def _submit_batch_match(self, match_one, item):
+        with self._batch_lock:
+            if self._batch_pool is None:
+                self._batch_pool = ThreadPoolExecutor(
+                    max_workers=self._BATCH_MATCH_MAX_WORKERS, thread_name_prefix="vision-match",
+                )
+            try:
+                return self._batch_pool.submit(match_one, item)
+            except BaseException:
+                # A worker start failure can occur after enqueueing.
+                self._close_batch_pool_locked()
+                raise
+
+    def _run_batch_matches(self, match_one, prepared_templates, timing: VisionTiming | None):
+        started_at = time.perf_counter() if timing is not None else None
+        futures = []
         try:
             if len(prepared_templates) < self._BATCH_MATCH_MIN_PARALLEL_SIZE:
                 return [match_one(item) for item in prepared_templates]
-            worker_count = min(self._BATCH_MATCH_MAX_WORKERS, len(prepared_templates))
-            with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="vision-match-all") as executor:
-                return list(executor.map(match_one, prepared_templates))
+
+            def release_slot(_):
+                self._batch_slots.release()
+
+            for item in prepared_templates:
+                # Never hold the lifecycle lock while waiting for a queue slot.
+                self._batch_slots.acquire()
+                try:
+                    future = self._submit_batch_match(match_one, item)
+                except BaseException:
+                    self._batch_slots.release()
+                    raise
+                future.add_done_callback(release_slot)
+                futures.append(future)
+            return [future.result() for future in futures]
+        except BaseException:
+            # Preserve the first error in input order. Only cancel this batch,
+            # and never return a borrowed frame while another match reads it.
+            wait([future for future in futures if not future.cancel()])
+            raise
         finally:
-            if _timing is not None:
-                _timing.record("batch_compute_wall", started_at)
+            if timing is not None:
+                timing.record("batch_compute_wall", started_at)
 
     def _select_best_match(self, match_method: int, min_val: float, max_val: float,
                            min_loc: tuple[int, int], max_loc: tuple[int, int]) -> tuple[float, tuple[int, int]]:

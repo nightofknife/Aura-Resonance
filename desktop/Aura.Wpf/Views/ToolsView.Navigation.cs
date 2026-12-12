@@ -36,6 +36,7 @@ public partial class ToolsView
         {
             var card = new Button { Style = tileStyle, Content = tool, ContentTemplate = tileContent };
             AutomationProperties.SetName(card, tool.Label);
+            AutomationProperties.SetHelpText(card, tool.Summary);
             AutomationProperties.SetAutomationId(card, "ToolCard_" + tool.Id);
             card.Click += (_, _) => OpenTool(tool.Id, PointerNavigation, fromCatalog: true);
             _catalogCards.Add(tool.Id, card);
@@ -145,7 +146,9 @@ public partial class ToolsView
         {
             var card = _catalogCards[tool.Id];
             var active = _run?.PageId == tool.Id;
-            card.Tag = active ? "active" : _catalogSelection == tool.Id ? "selected" : null;
+            var tag = active ? "active" : _catalogSelection == tool.Id ? "selected" : null;
+            if (Equals(card.Tag, tag)) continue;
+            card.Tag = tag;
             AutomationProperties.SetHelpText(card, active ? tool.Summary + " 此工具正在执行。" : tool.Summary);
         }
     }
@@ -164,8 +167,7 @@ public partial class ToolsView
             _catalogOffset = CatalogScroll.VerticalOffset;
         if (fromCatalog || _catalogSelection is null)
             _catalogSelection = id;
-        if (id == Developer && _initialized && !_pages.ContainsKey(Developer))
-            _pages[Developer] = BuildDiveDeveloper();
+        EnsureToolPage(id);
         if (id == Witches && !restoreSelection && _run?.PageId != Witches && _pages.TryGetValue(id, out var page))
         {
             // Entering from the catalog or quick jump never re-arms a single run.
@@ -181,17 +183,26 @@ public partial class ToolsView
             BackButton.Focus();
     }
 
-    private void BackToCatalog(bool animate, bool restoreFocus = true)
+    private void ClearDetailContent()
     {
-        _selected = "";
+        if (_displayedPage is null) return;
         EditorHost.Content = null;
         ResultHost.Content = null;
         ReportDetails.Children.Clear();
-        ModeBar.Children.Clear();
-        _modePage = null;
+        ReportView.Visibility = Visibility.Collapsed;
+        DetailCommands.Visibility = Visibility.Collapsed;
         _displayedPage = null;
         _renderedReport = null;
         _showingReport = false;
+    }
+
+    private void BackToCatalog(bool animate, bool restoreFocus = true)
+    {
+        ClearPageError();
+        _selected = "";
+        ClearDetailContent();
+        ModeBar.Children.Clear();
+        _modePage = null;
         DetailPane.Visibility = Visibility.Collapsed;
         CatalogPane.Visibility = Visibility.Visible;
         RefreshActions();
@@ -269,7 +280,7 @@ public partial class ToolsView
         DetailPane.Visibility = Visibility.Visible;
         RefreshReport();
         UpdateControls();
-        if (_initialized && id == Trade && !_freight.IsReady)
+        if (page is not null && id == Trade && !_freight.IsReady)
             _ = LoadFreightAsync();
     }
 

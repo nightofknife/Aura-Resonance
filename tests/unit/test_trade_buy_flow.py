@@ -107,6 +107,15 @@ def test_complete_purchase_uses_confirmed_selector_result(buy_rig):
     assert event["data"]["buy_result"] == "complete"
 
 
+def test_cart_only_identity_is_selected_but_not_priced_as_a_full_order(buy_rig):
+    buy_rig.selection["quantity_unconfirmed_products"] = ["product-b"]
+    result = buy_rig.run()
+    assert result["bought_confirmed"] is True and result["buy_result"] == "partial"
+    assert result["selected_product_ids"] == ["101", "102"] and not result["missing_products"]
+    assert result["quantity_unconfirmed_products"] == ["product-b"]
+    assert buy_rig.names().count("settlement") == 1
+
+
 def test_partial_purchase_settles_and_reports_warning(buy_rig):
     partial_selection(buy_rig)
     result = buy_rig.run(bargain_to_cap=True)

@@ -129,13 +129,27 @@ def test_positions_are_reused_for_every_product_without_scroll(visit):
     assert {"x": 119, "y": 207} not in visit.clicks  # Native entry already selected item 1.
 
 
-def test_next_visit_skips_saved_levels_without_card_or_level_reads(visit):
+def test_next_visit_skips_entire_page_for_a_complete_signed_cache(visit):
     visit.run()
     visit.scans.clear(); visit.state_reads.clear(); visit.level_reads.clear(); visit.clicks.clear()
-    visit.run()
-    assert visit.scans == [0, 0]
+    visit.return_error = True  # A cached visit must not attempt to exit an unopened page.
+    result = visit.run()
+    assert not visit.scans and not visit.clicks and not visit.drags
     assert not visit.state_reads and not visit.level_reads and not visit.commits
-    assert visit.clicks == [{"x": 840, "y": 490}]
+    assert result["reason"] == "all_products_at_target" and result["cached"] is True
+    assert result["product_count"] == 4 and result["transaction_count"] == 0
+    assert result["status"] == "skipped" and result["triggered"] is False
+    assert result["page_state"] == "shop_page" and result["shop_menu_ready"] is None
+
+
+@pytest.mark.parametrize("last", [None, True, 21, "10", 9])
+def test_incomplete_or_damaged_cache_still_visits_the_page(visit, last):
+    visit.run()
+    visit.scans.clear()
+    visit.persistence.set("user-info.json", ["trade_goods_investment_levels"], {"9": [10, 10, 10, last]})
+    result = visit.run()
+    assert result["cached"] is False and visit.scans == [0, 0]
+    assert visit.saved()["trade_goods_investment_levels"]["9"] == [10, 10, 10, 10]
 
 
 def test_cached_prefix_skips_to_first_unfinished_and_stops_below_ten(visit):

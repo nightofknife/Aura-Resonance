@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import yaml
@@ -45,10 +46,12 @@ def _runtime_task_definitions(source: Path) -> dict:
     payload = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
     if not isinstance(payload, dict):
         raise ValueError(f"Expected task definitions mapping: {source}")
+    if isinstance(payload.get("steps"), (dict, list)):
+        return {} if (payload.get("meta") or {}).get("role") == "developer" else payload
     return {
         name: definition for name, definition in payload.items()
         if not (isinstance(definition, dict)
-                and definition.get("meta", {}).get("role") == "developer")
+                and (definition.get("meta") or {}).get("role") == "developer")
     }
 
 
@@ -114,6 +117,7 @@ def stage_plan_tree(files: list[tuple[Path, Path]], destination: Path) -> None:
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(parents=True, exist_ok=True)
+    staged_tasks = {}
     for source, relative in files:
         if not relative.parts or relative.parts[0] != "plans":
             raise RuntimeError(f"Unexpected Plan staging path: {relative}")
@@ -121,6 +125,7 @@ def stage_plan_tree(files: list[tuple[Path, Path]], destination: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         if len(relative.parts) > 3 and relative.parts[2] == "tasks" and relative.suffix in {".yaml", ".yml"}:
             payload = _runtime_task_definitions(source)
+            staged_tasks[target] = set(payload)
             target.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
         else:
             shutil.copy2(source, target)
@@ -139,12 +144,51 @@ def stage_plan_tree(files: list[tuple[Path, Path]], destination: Path) -> None:
             task_source = manifest_path.parent / source
             if not task_source.is_file() or task.get("role") == "developer":
                 continue
-            definitions = _runtime_task_definitions(task_source)
+            definitions = staged_tasks.get(task_source)
+            if definitions is None:
+                definitions = _runtime_task_definitions(task_source)
             task_id = str(task.get("id", ""))
             if task_id in definitions or task_id.rsplit("/", 1)[-1] in definitions:
                 retained.append(task)
         exports["tasks"] = retained
         manifest_path.write_text(yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def prepare_release_manifests(destination: Path) -> None:
+    """Synchronize the filtered tree, without importing executable plan modules."""
+    from packages.aura_core.packaging.core.task_loader import TaskLoader
+    from packages.aura_core.packaging.manifest import ManifestGenerator, ManifestParser
+    from packages.aura_core.packaging.manifest.fingerprints import write_release_fingerprints
+
+    verified = []
+    for name in sorted(RUNTIME_PLANS):
+        plan = destination / name
+        generator = ManifestGenerator(plan)
+        generator.save(generator.generate())
+        manifest = ManifestParser.parse(plan / "manifest.yaml")
+        errors = ManifestParser.validate(manifest)
+        if errors:
+            raise ValueError(f"Invalid staged manifest for {name}: {errors}")
+        loader = TaskLoader(name, plan, manifest)
+        catalog = loader.get_all_task_definitions()
+        if errors := loader.get_task_load_errors():
+            raise ValueError(f"Invalid staged tasks for {name}: {errors}")
+        exported = {task.id: (task.source, task.role) for task in manifest.exports.tasks}
+        if any(task.role == "developer" for task in manifest.exports.tasks):
+            raise ValueError(f"Developer task in staged manifest for {name}")
+        if len(exported) != len(manifest.exports.tasks):
+            raise ValueError(f"Duplicate task ID in staged manifest for {name}")
+        if manifest.package.canonical_id == f"plans/{name}" and manifest.task_config.task_paths == ["tasks"]:
+            expected = {
+                key: (f"tasks/{task['__task_source_file__']}", task["meta"]["role"])
+                for key, task in catalog.items()
+            }
+            if exported != expected:
+                mismatches = sorted(key for key in exported.keys() | expected.keys()
+                                    if exported.get(key) != expected.get(key))
+                raise ValueError(f"Staged task exports disagree with the catalog for {name}: {mismatches}")
+            verified.append(plan)
+    write_release_fingerprints(destination, verified)
 
 
 def main() -> int:
@@ -154,11 +198,17 @@ def main() -> int:
     args = parser.parse_args()
     files = collect_plan_files(args.repo_root.resolve() / "plans")
     validate_selected_files(files)
-    stage_plan_tree(files, args.destination.resolve())
-    total_bytes = sum(source.stat().st_size for source, _ in files)
-    print(json.dumps({"files": len(files), "bytes": total_bytes}, indent=2))
+    destination = args.destination.resolve()
+    stage_plan_tree(files, destination)
+    if destination.name == "plans":
+        prepare_release_manifests(destination)
+    staged = [file for file in destination.rglob("*") if file.is_file()]
+    total_bytes = sum(file.stat().st_size for file in staged)
+    print(json.dumps({"files": len(staged), "bytes": total_bytes}, indent=2))
     return 0
 
 
 if __name__ == "__main__":
+    # build_release.ps1 invokes this file directly with the build environment's Python.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     raise SystemExit(main())

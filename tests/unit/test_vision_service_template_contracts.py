@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import threading
 
 import cv2
 import numpy as np
 import pytest
 
+from packages.aura_core.api.registries import ServiceRegistry
 from plans.aura_base.src.services import _vision_timing as timing_module
+from plans.aura_base.src.services import vision_service as vision
 from plans.aura_base.src.services.vision_service import MatchResult, MultiMatchResult, VisionService
 
 
@@ -35,6 +38,15 @@ def scene():
     positions = [(3, 2), (14, 2), (3, 15), (22, 17)]
     templates = [source[y:y + 5, x:x + 6].copy() for x, y in positions]
     return source, templates, positions
+
+
+@pytest.fixture
+def service():
+    instance = VisionService()
+    try:
+        yield instance
+    finally:
+        instance.shutdown()
 
 
 def _arguments(operation, scene):
@@ -177,6 +189,231 @@ def test_parallel_batch_returns_input_order_when_workers_finish_in_reverse(monke
     result = service.find_templates_batch(**_arguments(operation, scene))
     assert completion_order == [3, 2, 1, 0]
     _assert_hits(operation, result, scene)
+
+
+def test_pool_is_lazy_shared_across_batch_apis_and_reopens_after_shutdown(service, scene):
+    source, templates, _ = scene
+    service.find_templates_batch(source, templates[:3])
+    assert service._batch_pool is None
+    for operation, execution in zip(BATCH_OPERATIONS, ("sync", "async")):
+        result = _invoke(service, operation, execution, _arguments(operation, scene))
+        _assert_hits(operation, result, scene)
+        if execution == "sync":
+            pool = service._batch_pool
+            assert pool is not None
+        else:
+            assert service._batch_pool is pool
+    service.shutdown()
+    service.shutdown()
+    assert service._batch_pool is None
+    with pytest.raises(RuntimeError):
+        pool.submit(lambda: None)
+    service.find_templates_batch(source, templates)
+    assert service._batch_pool is not None and service._batch_pool is not pool
+
+
+def test_registry_clear_closes_instantiated_vision_pool(service, scene):
+    registry = ServiceRegistry()
+    registry.register_instance("vision", service)
+    registry.get_service_instance("vision").find_templates_batch(*scene[:2])
+    assert service._batch_pool is not None
+    registry.clear()
+    assert service._batch_pool is None
+
+
+def test_concurrent_requests_bound_workers_and_queued_work(service, scene, monkeypatch):
+    workers = set()
+    lock = threading.Lock()
+    release = threading.Event()
+    saturated = threading.Event()
+    full = threading.Event()
+    workers_busy = threading.Event()
+    original = service._match_template_prepared
+    acquire = service._batch_slots.acquire
+    slots = 0
+
+    def observe_capacity():
+        nonlocal slots
+        if not acquire(blocking=False):
+            saturated.set()
+            assert acquire(timeout=5)
+        with lock:
+            slots += 1
+            if slots == 2 * service._BATCH_MATCH_MAX_WORKERS:
+                full.set()
+
+    def hold(*args, **kwargs):
+        with lock:
+            workers.add(threading.current_thread())
+            if len(workers) == service._BATCH_MATCH_MAX_WORKERS:
+                workers_busy.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service._batch_slots, "acquire", observe_capacity)
+    monkeypatch.setattr(service, "_match_template_prepared", hold)
+    arguments = _arguments("find_templates_batch", scene)
+    with ThreadPoolExecutor(max_workers=6) as callers:
+        requests = [callers.submit(service.find_templates_batch, **arguments) for _ in range(6)]
+        try:
+            assert workers_busy.wait(5) and saturated.wait(5) and full.wait(5)
+            assert slots == 2 * service._BATCH_MATCH_MAX_WORKERS
+        finally:
+            release.set()
+        for request in requests:
+            _assert_hits("find_templates_batch", request.result(timeout=5), scene)
+    service.shutdown()
+    assert len(workers) == service._BATCH_MATCH_MAX_WORKERS
+    assert not any(worker.is_alive() for worker in workers)
+
+
+def test_failed_batch_drains_its_own_readers_and_keeps_other_batches_running(service, scene, monkeypatch):
+    operation = "find_templates_batch"
+    arguments = _arguments(operation, scene)
+    error = cv2.error("failed batch")
+    started, release, drained, waiting = (threading.Event() for _ in range(4))
+    original = service._match_template_prepared
+    original_wait = vision.wait
+
+    def fail_or_hold(source, template, *args, **kwargs):
+        if template is scene[1][0]:
+            assert started.wait(5)
+            raise error
+        if template is scene[1][1]:
+            started.set()
+            assert release.wait(5)
+            drained.set()
+        return original(source, template, *args, **kwargs)
+
+    def on_drain(futures):
+        waiting.set()
+        return original_wait(futures)
+
+    monkeypatch.setattr(service, "_match_template_prepared", fail_or_hold)
+    monkeypatch.setattr(vision, "wait", on_drain)
+    with ThreadPoolExecutor(max_workers=1) as caller:
+        request = caller.submit(service.find_templates_batch, **arguments)
+        try:
+            assert waiting.wait(5) and not request.done()
+            other = dict(arguments, template_images=[t.copy() for t in scene[1]])
+            _assert_hits(operation, service.find_templates_batch(**other), scene)
+        finally:
+            release.set()
+        with pytest.raises(cv2.error) as exc:
+            request.result(timeout=5)
+        assert exc.value is error and drained.is_set()
+
+
+def test_failed_submission_closes_pool_and_next_batch_can_retry(service, scene, monkeypatch):
+    arguments = _arguments("find_templates_batch", scene)
+    service.find_templates_batch(**arguments)
+    pool = service._batch_pool
+    submit = pool.submit
+    submitted = []
+
+    def fail_after_enqueue(*args):
+        submitted.append(submit(*args))
+        if len(submitted) == 2:
+            raise RuntimeError("worker start failed")
+        return submitted[-1]
+
+    monkeypatch.setattr(pool, "submit", fail_after_enqueue)
+    with pytest.raises(RuntimeError, match="worker start failed"):
+        service.find_templates_batch(**arguments)
+    assert all(future.done() for future in submitted)
+    assert service._batch_pool is None
+    _assert_hits("find_templates_batch", service.find_templates_batch(**arguments), scene)
+
+
+def test_shutdown_includes_a_batch_still_preparing_images(service, scene, monkeypatch):
+    started, release, closing = (threading.Event() for _ in range(3))
+    original = service._prepare_template_batch
+    wait_for = service._batch_lock.wait_for
+
+    def prepare(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    def observe_close(predicate):
+        if service._batch_closing:
+            closing.set()
+        return wait_for(predicate)
+
+    monkeypatch.setattr(service, "_prepare_template_batch", prepare)
+    monkeypatch.setattr(service._batch_lock, "wait_for", observe_close)
+    with ThreadPoolExecutor(max_workers=2) as callers:
+        request = callers.submit(service.find_templates_batch, **_arguments("find_templates_batch", scene))
+        try:
+            assert started.wait(5)
+            closed = callers.submit(service.shutdown)
+            assert closing.wait(5) and not closed.done()
+        finally:
+            release.set()
+        _assert_hits("find_templates_batch", request.result(timeout=5), scene)
+        closed.result(timeout=5)
+    assert service._batch_pool is None
+
+
+@pytest.mark.parametrize("operation", BATCH_OPERATIONS)
+def test_async_cancellation_waits_for_release_of_borrowed_pixels(service, scene, monkeypatch, operation):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        finished = []
+        original = cv2.matchTemplate
+
+        def match(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            result = original(*args, **kwargs)
+            finished.append(True)
+            return result
+
+        monkeypatch.setattr(cv2, "matchTemplate", match)
+        request = asyncio.create_task(getattr(service, operation + "_async")(**_arguments(operation, scene)))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            for reason in ("initial cancellation", "second cancellation"):
+                request.cancel(reason)
+                await asyncio.sleep(0)
+                assert not request.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError, match="initial cancellation"):
+            await request
+        assert len(finished) == len(scene[1])
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("stop", ["cancel", "shutdown"])
+def test_async_cancellation_before_dispatch_skips_image_reads(service, scene, monkeypatch, stop):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        release = threading.Event()
+        blocker = loop.run_in_executor(None, release.wait, 5)
+        reads = []
+        monkeypatch.setattr(service, "_prepare_template_batch", lambda *args, **kwargs: reads.append(True))
+        request = asyncio.create_task(service.find_templates_batch_async(**_arguments("find_templates_batch", scene)))
+        try:
+            await asyncio.sleep(0)
+            if stop == "shutdown":
+                service.shutdown()
+                release.set()
+            else:
+                request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        finally:
+            release.set()
+        assert await blocker
+        await asyncio.to_thread(lambda: None)
+        assert not reads and service._batch_pool is None
+
+    asyncio.run(exercise())
 
 
 def test_sync_call_rejects_scheduler_loop_before_preparation(monkeypatch, scene):

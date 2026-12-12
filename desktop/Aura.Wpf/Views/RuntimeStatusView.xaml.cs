@@ -91,10 +91,14 @@ internal partial class RuntimeStatusView : UserControl
                     $"已完成 {snapshot.CompletedSteps} 步，共 {snapshot.TotalSteps} 步");
         }
 
-        var continuingWorkflow = workflow && previous is { Kind: "workflow", State: not "idle" } &&
-            !(IsTerminal(previous.State) && snapshot.State is ("starting" or "running"));
-        UpdateTimeline(workflow ? snapshot.Steps : Array.Empty<RuntimeStep>(), terminal ? "" : snapshot.ActiveStep,
-            continuingWorkflow);
+        if (previous is null || previous.Kind != snapshot.Kind || previous.State != snapshot.State ||
+            previous.ActiveStep != snapshot.ActiveStep || !ReferenceEquals(previous.Steps, snapshot.Steps))
+        {
+            var continuingWorkflow = workflow && previous is { Kind: "workflow", State: not "idle" } &&
+                !(IsTerminal(previous.State) && snapshot.State is ("starting" or "running"));
+            UpdateTimeline(workflow ? snapshot.Steps : Array.Empty<RuntimeStep>(), terminal ? "" : snapshot.ActiveStep,
+                continuingWorkflow);
+        }
         ArrangeCards(RuntimeLayout.ActualWidth);
 
         // Workflow snapshots retain freight after its step so the detail view can reopen it.
@@ -123,7 +127,8 @@ internal partial class RuntimeStatusView : UserControl
         var changedRun = !ReferenceEquals(freight, _freightRun);
         if (changedRun)
         {
-            _freightTree.SetNodes([]);
+            if (_renderedFreight is not null)
+                _freightTree.SetNodes([]);
             _renderedFreight = null;
             _freightRun = freight;
         }
@@ -132,7 +137,7 @@ internal partial class RuntimeStatusView : UserControl
         _freightFocused = focused;
         if (toggleSection)
             FreightHost.IsExpanded = focused; // Expanded renders the latest snapshot.
-        else if (FreightHost.IsExpanded && freight != null)
+        else if (Open(FreightHost))
             RenderFreight(snapshot);
     }
 
@@ -144,7 +149,7 @@ internal partial class RuntimeStatusView : UserControl
 
     private void RenderFreight(RuntimeSnapshot snapshot)
     {
-        if (snapshot.Freight is not { } freight) return;
+        if (!IsLoaded || !IsVisible || snapshot.Freight is not { } freight) return;
         var tree = freight.TreeSnapshot(_freightFocused ? CurrentCardState(snapshot, true) : freight.State);
         if (ReferenceEquals(_renderedFreight, tree)) return;
         _freightTree.SetNodes(tree.Nodes, tree.ActiveNodeId, tree.FreightSummary);
@@ -187,7 +192,7 @@ internal partial class RuntimeStatusView : UserControl
 
     private void RenderBattle(ProgressTreeSnapshot battle)
     {
-        if (ReferenceEquals(_renderedBattle, battle)) return;
+        if (!IsLoaded || !IsVisible || ReferenceEquals(_renderedBattle, battle)) return;
         _battleTree.SetNodes(battle.Nodes, battle.ActiveNodeId);
         _renderedBattle = battle;
     }

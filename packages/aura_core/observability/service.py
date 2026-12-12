@@ -938,17 +938,19 @@ class ObservabilityService:
         rows.sort(key=lambda row: row.get("finished_at") or row.get("started_at") or 0, reverse=True)
         return rows[: max(1, int(limit))]
 
-    def get_run_detail(self, cid: str) -> Dict[str, Any]:
+    def get_run_detail(self, cid: str, *, summarize_active: bool = False) -> Dict[str, Any]:
         if not cid:
             return {}
 
-        persisted = self.run_store.get_run(cid)
+        persisted = self.run_store.get_run(cid, summarize_active=summarize_active)
         if persisted:
             return persisted
 
         with self._lock:
             active = self._obs_runs.get(cid)
             if active:
+                if summarize_active and active.get("status") in {"queued", "running"}:
+                    return {key: value for key, value in active.items() if key != "nodes"}
                 return dict(active)
             completed = self._obs_completed.get(cid)
             if completed:

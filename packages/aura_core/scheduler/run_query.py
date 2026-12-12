@@ -160,3 +160,6 @@ class RunQueryService:
 
     def get_run_detail(self, cid: str) -> Dict[str, Any]:
         return self._scheduler.observability.get_run_detail(cid)
+
+    def get_run_for_poll(self, cid: str) -> Dict[str, Any]:
+        return self._scheduler.observability.get_run_detail(cid, summarize_active=True)

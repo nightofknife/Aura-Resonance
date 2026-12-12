@@ -9,9 +9,11 @@ from typing import Dict, List, Optional
 
 import yaml
 
-from packages.aura_core.observability.logging.core_logger import logger
-from .package_manager import PackageManager
 from packages.aura_core.context.state.planner import StateMap, StatePlanner
+from packages.aura_core.observability.logging.core_logger import logger
+
+from .package_manager import PackageManager
+from ..manifest.parser import PlanYamlReads
 
 
 class PlanManager:
@@ -38,14 +40,14 @@ class PlanManager:
         )
         self.plans: Dict[str, Orchestrator] = {}
 
-    def initialize(self):
+    def initialize(self, *, reads: PlanYamlReads | None = None):
         logger.info("======= PlanManager: initialize =======")
-        self._initialize_with_package_manager()
+        self._initialize_with_package_manager(reads)
         logger.info("======= PlanManager: ready (%d plans) =======", len(self.plans))
 
-    def _initialize_with_package_manager(self):
+    def _initialize_with_package_manager(self, reads: PlanYamlReads | None = None):
         logger.info("--- loading packages ---")
-        self.package_manager.load_all_packages()
+        self.package_manager.load_all_packages(reads=reads)
 
         logger.info("--- creating orchestrators for loaded plans ---")
         self.plans.clear()
@@ -56,7 +58,6 @@ class PlanManager:
 
             plan_name = manifest.path.name
             plan_path = manifest.path
-            self._load_plan_config(plan_path)
 
             logger.info("  -> create Orchestrator for plan: '%s'", plan_name)
             runtime_services = (
@@ -92,17 +93,6 @@ class PlanManager:
                         logger.warning("  -> invalid or empty state map: %s", state_map_path)
                 except Exception as e:
                     logger.error("  -> load state map failed for '%s': %s", plan_name, e, exc_info=True)
-
-    def _load_plan_config(self, plan_path: Path) -> Dict:
-        config_path = plan_path / "config.yaml"
-        if not config_path.is_file():
-            return {}
-        try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                return yaml.safe_load(f) or {}
-        except Exception as e:
-            logger.error("Failed to load plan config '%s': %s", config_path, e)
-            return {}
 
     def get_plan(self, plan_name: str) -> Optional[Orchestrator]:
         return self.plans.get(plan_name)

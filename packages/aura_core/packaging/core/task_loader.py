@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -12,18 +14,14 @@ import yaml
 
 try:
     from cachetools import TTLCache
-    from cachetools.keys import hashkey
-
-    CACHETOOLS_AVAILABLE = True
 except ImportError:
-    CACHETOOLS_AVAILABLE = False
-    TTLCache = dict  # type: ignore
-    hashkey = lambda *args, **kwargs: str(args)  # type: ignore
+    TTLCache = None  # type: ignore
 
 from packages.aura_core.config.loader import get_config_value
 from packages.aura_core.observability.logging.core_logger import logger
 
-from packages.aura_core.packaging.core.task_validator import TaskDefinitionValidator, TaskValidationError
+from .task_validator import TaskDefinitionValidator, TaskValidationError
+from ..manifest.parser import PlanYamlReads, read_plan_yaml
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,13 +44,21 @@ class TaskLoadErrorRecord:
         }
 
 
+@dataclass(slots=True)
+class _TaskSource:
+    """Only the catalog copy receives schema defaults and task metadata."""
+
+    version: tuple[int, ...]
+    digest: bytes
+    raw: Any
+    catalog: dict[str, Any] | None = None
+
+
 class TaskLoader:
     """Load and cache task yaml files for one plan."""
 
     _global_cache_version = 0
     _version_lock = threading.Lock()
-    _file_locks: Dict[str, threading.RLock] = {}
-    _locks_lock = threading.Lock()
 
     def __init__(self, plan_name: str, plan_path: Path, manifest: Optional[Any] = None):
         self.plan_name = plan_name
@@ -67,7 +73,11 @@ class TaskLoader:
 
         cache_maxsize = int(get_config_value("task_loader.cache_maxsize", 1024))
         cache_ttl = int(get_config_value("task_loader.cache_ttl_sec", 300))
-        self.cache = TTLCache(maxsize=cache_maxsize, ttl=cache_ttl)
+        self._cache_enabled = TTLCache is not None and cache_maxsize > 0 and cache_ttl > 0
+        self.cache = TTLCache(maxsize=cache_maxsize, ttl=cache_ttl) if self._cache_enabled else {}
+        # Execution reads may run on a worker while the catalog is reloading.
+        # TTLCache mutates its LRU even for hits on different files.
+        self._cache_lock = threading.RLock()
 
         with TaskLoader._version_lock:
             self.cache_version = TaskLoader._global_cache_version
@@ -87,20 +97,47 @@ class TaskLoader:
             cls._global_cache_version += 1
             logger.info("Task loader caches invalidated, version=%s", cls._global_cache_version)
 
-    def _is_cache_valid(self) -> bool:
-        with TaskLoader._version_lock:
-            return self.cache_version == TaskLoader._global_cache_version
+    @staticmethod
+    def _source_version(path: Path) -> tuple[int, ...]:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
-    def _update_cache_version(self):
+    def _read_source_locked(self, path: Path, reads: PlanYamlReads | None = None) -> _TaskSource:
         with TaskLoader._version_lock:
-            self.cache_version = TaskLoader._global_cache_version
+            if self.cache_version != TaskLoader._global_cache_version:
+                self.cache.clear()
+                self.cache_version = TaskLoader._global_cache_version
 
-    def _get_file_lock(self, file_path: Path) -> threading.RLock:
-        file_path_str = str(file_path)
-        with TaskLoader._locks_lock:
-            if file_path_str not in TaskLoader._file_locks:
-                TaskLoader._file_locks[file_path_str] = threading.RLock()
-            return TaskLoader._file_locks[file_path_str]
+        try:
+            version = self._source_version(path)
+            # On Windows an in-place edit can preserve every stat field.
+            # Hash the bytes that will actually be parsed, without a second read.
+            contents = path.read_bytes()
+            digest = hashlib.sha256(contents).digest()
+        except OSError:
+            self.cache.pop(path, None)
+            raise
+        entry = self.cache.get(path)
+        changed = entry is None or entry.version != version or entry.digest != digest
+        if changed:
+            self.cache.pop(path, None)
+            entry = _TaskSource(version, digest, read_plan_yaml(path, reads, contents))
+        # Never retain or execute a parse overlapping an editor's write.
+        if self._source_version(path) != version:
+            raise OSError(f"Task file changed while loading: {path}")
+        if changed and self._cache_enabled:
+            self.cache[path] = entry
+        return entry
+
+    def load_for_execution(self, path: Path, task_key: str | None = None) -> Any:
+        """Return a private YAML snapshot. The orchestrator supplies a resolved path."""
+        with self._cache_lock:
+            raw = self._read_source_locked(path).raw
+        # A battle batch can invoke one task from a large multi-task file many
+        # times. Only copy that task, keeping the original missing-key behavior.
+        if task_key and isinstance(raw, dict) and task_key in raw:
+            return {task_key: deepcopy(raw[task_key])}
+        return deepcopy(raw)
 
     @staticmethod
     def _format_raw_data_preview(raw_data: Any, *, max_chars: int = 4000) -> str:
@@ -120,38 +157,28 @@ class TaskLoader:
             return dumped[:max_chars] + "\n...<truncated>"
         return dumped
 
-    def _load_and_parse_file(self, file_path: Path) -> Dict[str, Any]:
-        if not self._is_cache_valid():
-            logger.debug("Task cache expired for plan '%s', clearing local cache", self.plan_name)
-            self.cache.clear()
-            self._update_cache_version()
-
-        file_lock = self._get_file_lock(file_path)
-        with file_lock:
-            key = hashkey(file_path)
+    def _load_and_parse_file(self, file_path: Path, reads: PlanYamlReads | None = None) -> Dict[str, Any]:
+        with self._cache_lock:
             try:
-                return self.cache[key]
-            except KeyError:
-                pass
-
-            if not file_path.is_file():
-                self.cache[key] = {}
-                self._clear_file_error(file_path)
-                return {}
-
-            try:
-                with open(file_path, "r", encoding="utf-8") as handle:
-                    data = yaml.safe_load(handle)
-                result = data if isinstance(data, dict) else {}
+                # Catalog metadata belongs to the logical task name. A file
+                # alias must not inherit the source path or ref of its target.
+                entry = self._read_source_locked(file_path.absolute(), reads)
+                if entry.catalog is not None:
+                    return entry.catalog
+                data = entry.raw
+                result = deepcopy(data) if isinstance(data, dict) else {}
                 self.task_validator.validate_file(result, file_path)
 
                 for task_def in result.values():
                     if isinstance(task_def, dict):
                         task_def.setdefault("execution_mode", "sync")
 
-                self.cache[key] = result
+                entry.catalog = result
                 self._clear_file_error(file_path)
                 return result
+            except (FileNotFoundError, IsADirectoryError):
+                self._clear_file_error(file_path)
+                return {}
             except yaml.YAMLError as exc:
                 error = self._make_error_record(
                     file_path=file_path,
@@ -353,7 +380,7 @@ class TaskLoader:
         logger.warning("Unknown concurrency spec '%s', fallback to exclusive", concurrency)
         return self._normalize_concurrency(None)
 
-    def get_all_task_definitions(self) -> Dict[str, Any]:
+    def get_all_task_definitions(self, *, reads: PlanYamlReads | None = None) -> Dict[str, Any]:
         all_definitions: Dict[str, Any] = {}
         self._task_load_errors.clear()
 
@@ -362,7 +389,7 @@ class TaskLoader:
                 continue
 
             for task_file_path in task_dir.rglob("*.yaml"):
-                all_tasks_in_file = self._load_and_parse_file(task_file_path)
+                all_tasks_in_file = self._load_and_parse_file(task_file_path, reads)
                 relative_path = task_file_path.relative_to(task_dir).with_suffix("").as_posix()
                 canonical_file_ref = f"tasks:{relative_path.replace('/', ':')}.yaml"
 
@@ -385,10 +412,8 @@ class TaskLoader:
         return all_definitions
 
     def reload_task_file(self, file_path: Path) -> None:
-        key = hashkey(file_path)
-        if key in self.cache:
-            logger.info("[TaskLoader] clearing cache for task file: %s", file_path.name)
-            del self.cache[key]
-
-        self._load_and_parse_file(file_path)
+        with self._cache_lock:
+            self.cache.pop(file_path.absolute(), None)
+            self.cache.pop(file_path.resolve(), None)
+            self._load_and_parse_file(file_path)
         logger.info("[TaskLoader] reloaded task file: %s", file_path.name)

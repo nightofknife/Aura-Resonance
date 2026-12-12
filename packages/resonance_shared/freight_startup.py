@@ -156,12 +156,15 @@ def recovery_snapshot_task_input(player: Mapping[str, Any]) -> dict[str, Any]:
             seen[key] = {part: value[part] for part in ("current", "max")} if key in ("cargo", "fatigue") else deepcopy(value)
     if seen:
         projected["status"] = seen
-    if "fatigue" in seen:
-        profile_times = metadata.get("profile_section_updated_at") or {}
-        window = metadata.get("fatigue_window")
-        observed_at = profile_times.get("fatigue") if isinstance(profile_times, Mapping) else None
+    profile_times = metadata.get("profile_section_updated_at") or {}
+    for field in ("fatigue", "cargo"):
+        if field not in seen:
+            continue
+        window = metadata.get(f"{field}_window")
+        observed_at = profile_times.get(field) if isinstance(profile_times, Mapping) else None
         if isinstance(window, str) and window and isinstance(observed_at, str) and observed_at:
-            projected["metadata"].update(fatigue_window=window, fatigue_observed_at=observed_at)
+            projected["metadata"][f"{field}_window"] = window
+            projected["metadata"][f"{field}_observed_at"] = observed_at
     if "sparkling_water" in selected and "sparkling_water" in recovery:
         water = recovery["sparkling_water"]
         projected["recovery"]["sparkling_water"] = {
