@@ -43,12 +43,12 @@ EXCHANGE_MENU = NavigationTemplateProfile(
 PRISON_DAILY_REPORT_HEADER = NavigationTemplateProfile(
     "templates/workshop/warehouse/controls/prison_daily_report_header.png", (248, 0, 325, 63), .92,
 )
-MIRAGE_ISLAND_HOME = NavigationTemplateProfile(
-    "templates/commerce/investment/cape_island/controls/home_anchor.png", (0, 60, 1280, 660), .86,
-)
+# The patrol button blends with the moving island scenery. Use the masked
+# advocacy button for entry, return from storage and opening the revenue page.
 MIRAGE_ISLAND_ADVOCACY = NavigationTemplateProfile(
     "templates/commerce/investment/cape_island/controls/advocacy_button.png", (1070, 570, 200, 135), .96,
     use_grayscale=False, match_method=cv2.TM_SQDIFF_NORMED,
+    mask="templates/commerce/investment/cape_island/controls/advocacy_button.mask.png",
 )
 MIRAGE_ISLAND_REVENUE = NavigationTemplateProfile(
     "templates/commerce/investment/cape_island/controls/revenue_overview_anchor.png", (610, 135, 300, 90), .86,

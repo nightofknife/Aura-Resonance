@@ -16,18 +16,21 @@ from packages.aura_core.engine import ExecutionEngine
 from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.runtime_trace import tracked_to_thread
 from packages.resonance_shared.freight_parameters import normalize_cape_island_actions
-from ....aura_base.src.actions.vision_actions import find_best_template_in_set, find_image
+from ....aura_base.src.actions._shared import resolve_template_path
+from ....aura_base.src.actions.vision_actions import find_best_template_in_set
 from ....aura_base.src.actions.wait_actions import (
     wait_for_image,
     wait_for_templates_in_set_to_disappear,
 )
+from ....aura_base.src.services.observation_service import CaptureError, ObservationService
 
 from ..services.city_shop_data_pc_service import ResonancePcCityShopDataService
 from ._cape_island_income import collect_island_income
 from ._cape_island_garbage import collect_island_garbage
 from ._city_shop_entry import CityShopEntryError
 from ._navigation_templates import (
-    MIRAGE_ISLAND_HOME, MIRAGE_ISLAND_INVESTMENT, MIRAGE_ISLAND_INVESTMENT_SUCCESS, MIRAGE_ISLAND_REVENUE,
+    MIRAGE_ISLAND_ADVOCACY, MIRAGE_ISLAND_INVESTMENT, MIRAGE_ISLAND_INVESTMENT_SUCCESS,
+    MIRAGE_ISLAND_REVENUE, NavigationTemplateProfile,
 )
 from .city_shop_navigation_pc_actions import enter_resolved_city_shop
 
@@ -49,8 +52,6 @@ _CAPE_CITY_NAME = "海角城"
 _MIRAGE_ISLAND_NAME = "蜃息岛"
 
 # Page and command templates are populated independently from card grade samples.
-_ISLAND_HOME_TEMPLATE = MIRAGE_ISLAND_HOME.path
-_REVENUE_OVERVIEW_TEMPLATE = MIRAGE_ISLAND_REVENUE.path
 _INVESTMENT_TAB_TEMPLATE = "templates/commerce/investment/cape_island/controls/investment_tab.png"
 _INVESTMENT_PAGE_TEMPLATE = MIRAGE_ISLAND_INVESTMENT.path
 _INVEST_BUTTON_TEMPLATE = "templates/commerce/investment/cape_island/controls/invest_button.png"
@@ -85,16 +86,19 @@ _CARD_TEMPLATE_METADATA = {
     for template in templates
 }
 
-_ISLAND_HOME_REGION = MIRAGE_ISLAND_HOME.roi
-_REVENUE_OVERVIEW_REGION = MIRAGE_ISLAND_REVENUE.roi
 _INVESTMENT_TAB_REGION = (920, 70, 350, 90)
 _INVESTMENT_PAGE_REGION = MIRAGE_ISLAND_INVESTMENT.roi
 _INVESTMENT_SUCCESS_REGION = MIRAGE_ISLAND_INVESTMENT_SUCCESS.roi
 
 # WGC client coordinates, excluding the window title bar.
-_INCOME_ENTRY_REGION = (80, 570, 200, 150)
 _INCOME_ENTRY_TEMPLATE = "templates/commerce/investment/cape_island/controls/income_entry.png"
 _INCOME_ENTRY_MASK = "templates/commerce/investment/cape_island/masks/income_entry.png"
+# A flat blue background can score .969 under this small mask. The income
+# artwork scores .9995 even when the avatar and amount differ.
+_INCOME_ENTRY = NavigationTemplateProfile(
+    _INCOME_ENTRY_TEMPLATE, (80, 570, 200, 150), .98,
+    use_grayscale=False, match_method=cv2.TM_SQDIFF_NORMED, mask=_INCOME_ENTRY_MASK,
+)
 _INCOME_CLICK_INTERVAL_SEC = 0.5
 _INCOME_CLICK_TIMEOUT_SEC = 8.0
 _SUCCESS_DISMISS_POINT = (470, 610)
@@ -491,6 +495,31 @@ async def _open_revenue_overview(
     # Keep the bounded opening phase; a positive destination confirmation takes
     # precedence over a source template that may also match the new background.
     del transition_attempts, page_timeout_sec
+    reader = ObservationService(app=app, vision=vision)
+    profiles = (MIRAGE_ISLAND_REVENUE, MIRAGE_ISLAND_ADVOCACY, _INCOME_ENTRY)
+    regions = [profile.roi for profile in profiles]
+    paths = {path: resolve_template_path(engine, vision, path)
+             for profile in profiles for path in (profile.path, profile.mask) if path}
+
+    def observe():
+        # An income icon can remain visible behind another page. All three
+        # decisions must refer to the same frame, including during a transition.
+        frame = reader.capture_regions(regions)
+
+        def match(profile: NavigationTemplateProfile) -> Dict[str, Any]:
+            hit = reader.match_template(frame, paths[profile.path], roi=profile.roi,
+                                        mask=paths.get(profile.mask), **profile.match_kwargs())
+            if hit.state == "unknown":
+                return {"found": False, "template": profile.path, "region": list(profile.roi),
+                        "error": hit.reason or "match_failed"}
+            return _match_payload(hit.value, template=profile.path, region=profile.roi)
+
+        overview = match(MIRAGE_ISLAND_REVENUE)
+        if overview["found"] or "error" in overview:
+            return frame.id, overview, {}, {}
+        home = match(MIRAGE_ISLAND_ADVOCACY)
+        return frame.id, overview, home, match(_INCOME_ENTRY) if home["found"] else {}
+
     last_match: Dict[str, Any] = {}
     overview_match: Dict[str, Any] = {}
     home_match: Dict[str, Any] = {}
@@ -499,73 +528,59 @@ async def _open_revenue_overview(
     attempts_made = 0
     stable = 0
     last_click = None
+    last_frame_id = None
+
+    async def wait_for_next_frame(delay=interval_sec):
+        await asyncio.sleep(max(0.0, min(delay, deadline - time.monotonic())))
+
     while time.monotonic() < deadline:
         cycle_started = time.monotonic()
-        match = await asyncio.to_thread(
-            find_image, app=app, vision=vision, engine=engine,
-            template=_REVENUE_OVERVIEW_TEMPLATE,
-            region=_REVENUE_OVERVIEW_REGION, threshold=MIRAGE_ISLAND_REVENUE.threshold,
-        )
-        overview_match = _match_payload(
-            match, template=_REVENUE_OVERVIEW_TEMPLATE, region=_REVENUE_OVERVIEW_REGION,
-        )
-        if (match.debug_info or {}).get("error"):
+        try:
+            frame_id, overview_match, home, entry = await tracked_to_thread(observe)
+        except CaptureError as exc:
+            if exc.reason == "waiting_for_fresh_frame":
+                await wait_for_next_frame()
+                continue
+            _raise_error("revenue_overview_probe_failed", "营收概览截图或匹配失败", {"error": str(exc)})
+        if "error" in overview_match:
             _raise_error("revenue_overview_probe_failed", "营收概览截图或匹配失败", overview_match)
-        if match.found and math.isfinite(match.confidence):
+        if frame_id == last_frame_id:
+            await wait_for_next_frame()
+            continue
+        last_frame_id = frame_id
+        if overview_match["found"]:
             stable += 1
-            logger.info("Cape island overview detected stable=%s/2 confidence=%.4f", stable, match.confidence)
+            logger.info("Cape island overview detected stable=%s/2 confidence=%.4f", stable, overview_match["confidence"])
             if stable >= 2 and time.monotonic() < deadline:
                 return {"attempts": attempts_made, "click": last_click,
                         "match": overview_match, "confirmed_by": "overview_stable"}
             # Even a first positive observation forbids another source click.
-            await asyncio.sleep(max(0.0, min(interval_sec, deadline-time.monotonic())))
+            await wait_for_next_frame()
             continue
         stable = 0
-        home = await asyncio.to_thread(
-            find_image, app=app, vision=vision, engine=engine,
-            template=_ISLAND_HOME_TEMPLATE, region=_ISLAND_HOME_REGION, threshold=MIRAGE_ISLAND_HOME.threshold,
-        )
-        home_match = _match_payload(home, template=_ISLAND_HOME_TEMPLATE, region=_ISLAND_HOME_REGION)
-        if (home.debug_info or {}).get("error"):
+        home_match = home
+        # Masked SQDIFF has no finite score on a black transition frame.
+        if home_match.get("error") not in (None, "nonfinite_confidence"):
             _raise_error("island_home_probe_failed", "海岛主页截图或匹配失败", home_match)
-        if not home.found or not math.isfinite(home.confidence):
+        if not home_match["found"]:
             logger.info("Cape island transition waiting without click home=%s overview=%s", home_match, overview_match)
-            await asyncio.sleep(max(0.0, min(interval_sec, deadline-time.monotonic())))
+            await wait_for_next_frame()
             continue
-        match = await asyncio.to_thread(
-            find_image,
-            app=app,
-            vision=vision,
-            engine=engine,
-            template=_INCOME_ENTRY_TEMPLATE,
-            mask=_INCOME_ENTRY_MASK,
-            region=_INCOME_ENTRY_REGION,
-            threshold=0.86,
-            use_grayscale=False,
-            match_method=cv2.TM_SQDIFF_NORMED,
-        )
-        last_match = _match_payload(
-            match, template=_INCOME_ENTRY_TEMPLATE, region=_INCOME_ENTRY_REGION,
-        )
-        error = (match.debug_info or {}).get("error")
-        if error:
-            last_match["error"] = str(error)
-            logger.warning("Cape island income probe failed error=%s", error)
-        elif match.found and math.isfinite(match.confidence) and match.center_point is not None:
+        last_match = entry
+        if "error" in entry:
+            logger.warning("Cape island income probe failed error=%s", entry["error"])
+        elif entry["found"] and entry.get("center") is not None:
             if time.monotonic() >= deadline:
                 break
-            x, y = match.center_point
-            await asyncio.to_thread(app.click, x=int(x), y=int(y))
+            x, y = entry["center"]
+            await tracked_to_thread(app.click, x=x, y=y)
             attempts_made += 1
-            last_click = {"x": int(x), "y": int(y)}
+            last_click = {"x": x, "y": y}
             logger.info(
                 "Cape island income click attempt=%s point=%s confidence=%.4f elapsed_sec=%.3f",
-                attempts_made, last_click, match.confidence, time.monotonic() - started_at,
+                attempts_made, last_click, entry["confidence"], time.monotonic() - started_at,
             )
-        now = time.monotonic()
-        await asyncio.sleep(max(0.0, min(
-            cycle_started + _INCOME_CLICK_INTERVAL_SEC - now, deadline - now,
-        )))
+        await wait_for_next_frame(cycle_started + _INCOME_CLICK_INTERVAL_SEC - time.monotonic())
     detail = {
         "attempts": attempts_made, "click": last_click,
         "elapsed_sec": round(time.monotonic() - started_at, 3),

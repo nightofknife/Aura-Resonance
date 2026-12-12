@@ -63,7 +63,7 @@ def _shop_target(shop_key, *, vision, allow_recycling_pages=False):
     if shop_key == "mirage_island":
         return "mirage_island_home", lambda frame, scope: _match(
             frame, MIRAGE_ISLAND_ADVOCACY, vision=vision, scope=scope,
-            mask="templates/commerce/investment/cape_island/controls/advocacy_button.mask.png",
+            mask=MIRAGE_ISLAND_ADVOCACY.mask,
         )
     if shop_key == "waste_processing_center":
         return "rubbish_processing_center", lambda frame, scope: _probe_rubbish_center(
