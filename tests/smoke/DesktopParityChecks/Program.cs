@@ -68,6 +68,7 @@ internal static partial class Program
 
     private static async Task Check(string root)
     {
+        await CheckStartup(root);
         var session = new DesktopSession(root, Dispatcher.CurrentDispatcher);
         var errors = new List<string>();
         session.ErrorReported += (source, error) =>
@@ -218,8 +219,14 @@ internal static partial class Program
     {
         var editor = new FreightEditor(session);
         window.Content = editor;
-        await editor.LoadAsync();
         var tabs = (TabControl)editor.FindName("ParameterTabs");
+        Require(tabs.Items.Count == 0 && editor.OverviewSummary == "", "Freight controls were built before loading.");
+        editor.SetEditingEnabled(false);
+        await Task.WhenAll(editor.LoadAsync(), editor.LoadAsync());
+        Require(tabs.Items.Count == 5 && tabs.Items.Cast<TabItem>().All(tab =>
+            tab.Content is ScrollViewer { Content: StackPanel { IsEnabled: false } }),
+            "Deferred freight tabs ignored the editing lock.");
+        editor.SetEditingEnabled(true);
 
         CheckBox Check(string tab, string label)
         {
@@ -239,8 +246,16 @@ internal static partial class Program
 
         const string startup = "开局识别", recovery = "疲劳恢复", reading = "气泡水剩余次数", autoWater = "自动喝气泡水";
         var inventory = Check(startup, "列车和车库");
+        Require(inventory.IsEnabled && inventory.IsChecked == false,
+            "Inventory should be optional when additional passenger service is off.");
+        await Set("附加任务", "附加客运", true);
+        inventory = Check(startup, "列车和车库");
         Require(inventory.IsChecked == true && !inventory.IsEnabled,
-            "The opening inventory requirement should stay selected.");
+            "Additional passenger service did not require the opening inventory.");
+        await Set("附加任务", "附加客运", false);
+        inventory = Check(startup, "列车和车库");
+        Require(inventory.IsEnabled && inventory.IsChecked == false,
+            "Disabling additional passenger service did not restore the inventory preference.");
         await Set(recovery, autoWater, true);
         var water = Check(startup, reading);
         var fatigue = Check(startup, "疲劳");
@@ -265,6 +280,7 @@ internal static partial class Program
 
     private static async Task CheckTools(Window window, DesktopSession session, WorkflowView workflow, ToolsView tools)
     {
+        await CheckDeferredRendering(window, session, workflow, tools);
         window.Content = tools;
         tools.SelectTask("trade_preview");
         await Until(() => tools.RunButton.IsEnabled && tools.RunButton.IsVisible, "Freight preview parameters were not ready");

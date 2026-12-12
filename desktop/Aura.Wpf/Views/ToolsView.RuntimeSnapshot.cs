@@ -83,9 +83,8 @@ public partial class ToolsView
         };
     }
 
-    private bool CanStopCurrentTool() => _run is { CanCancel: true, IsStopping: false, CancelPending: false }
-        && Bool(_state["workflow_active"]) != true && Bool(_state["shutting_down"]) != true &&
-        !_session.IsShuttingDown && !_session.HasExited;
+    private bool CanStopCurrentTool() => _run?.CanStop(_hostWorkflowActive || _hostShuttingDown ||
+        _session.IsShuttingDown || _session.HasExited) == true;
 
     private void SetTerminalReport(ToolRun run, Report report)
     {

@@ -44,10 +44,13 @@ public partial class MainWindow : Window
     private readonly WorkflowView _workflow;
     private readonly ToolsView _tools;
     private readonly RunStatusModel _runStatus;
-    private readonly RuntimeStatusView _runtime;
+    private RuntimeStatusView? _runtime;
     private readonly HistoryView _history;
-    private readonly SettingsView _settings;
-    private readonly TutorialView _tutorial;
+    private SettingsView? _settings;
+    private (string Text, bool Error)? _hotkeyStatus;
+    private SettingsView SettingsPage => _settings ??= CreateSettingsPage();
+    private bool IsRecordingShortcut => _settings?.IsRecording == true;
+    private TutorialView? _tutorial;
     private readonly DispatcherTimer _shutdownWatchdog;
     private readonly Stack<BackPage> _backPages = new();
     private NativeHotkeys? _hotkeys;
@@ -86,24 +89,34 @@ public partial class MainWindow : Window
         _workflow = new WorkflowView(session);
         _tools = new ToolsView(session);
         _runStatus = new RunStatusModel(session, _workflow, _tools);
-        _runtime = new RuntimeStatusView(_runStatus, session);
         _history = new HistoryView(session);
         _update = new DesktopUpdateCoordinator(session.RootPath, Dispatcher);
-        _settings = new SettingsView(session, _update);
-        _tutorial = new TutorialView(session);
-        _settings.BindHotkeys = ApplyHotkeys;
-        _settings.RecordingChanged += SetRecording;
-        _settings.RestartForUpdateRequested += RestartForUpdate;
         _update.Changed += UpdateHelperChanged;
         _session.NavigationRequested += NavigateFromLink;
         _session.ErrorReported += ShowError;
-        _session.Received += Receive;
+        _session.Subscribe(Receive, "state", "target", "log", "progress", "result", "failure", "workflow_step");
         _runStatus.Changed += UpdateRunState;
         _workflow.CaptureStartNavigation = CaptureWorkflowStartNavigation;
         Deactivated += (_, _) => _navigationRevision++;
         _shutdownWatchdog = new DispatcherTimer();
         _shutdownWatchdog.Tick += ShutdownWatchdogTick;
         Navigate("workflow", NavigationSource.Pane);
+    }
+
+    private SettingsView CreateSettingsPage()
+    {
+        var page = new SettingsView(_session, _update) { BindHotkeys = ApplyHotkeys };
+        page.RecordingChanged += SetRecording;
+        page.RestartForUpdateRequested += RestartForUpdate;
+        if (_hotkeyStatus is { } status)
+            page.ShowHotkeyStatus(status.Text, status.Error);
+        return page;
+    }
+
+    private void ShowHotkeyStatus(string text, bool error = false)
+    {
+        _hotkeyStatus = (text, error);
+        _settings?.ShowHotkeyStatus(text, error);
     }
 
     private void ShellSizeChanged(object sender, SizeChangedEventArgs e)
@@ -124,7 +137,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            _settings.ShowHotkeyStatus("无法初始化全局快捷键监听。", true);
+            ShowHotkeyStatus("无法初始化全局快捷键监听。", true);
         }
     }
 
@@ -142,7 +155,9 @@ public partial class MainWindow : Window
             {
                 _runStatus.ConnectionFailed();
                 UpdateRunState();
-                ShowError("无法启动执行端", error);
+                RefreshTargetButton.IsEnabled = false;
+                SetTargetStatus("后端连接失败，请重启应用", "ErrorBrush", error.Message);
+                ShowError("无法连接后端，请重新启动应用", error);
             }
             return;
         }
@@ -151,13 +166,14 @@ public partial class MainWindow : Window
             return;
         _startupComplete = true;
         UpdateRunState();
-        var target = RefreshTargetAsync();
-        var history = _history.RefreshAsync();
+        if (_session.LastState.ContainsKey("runtime_preparing"))
+            DisplayPreparationStatus();
+        else
+            _ = RefreshTargetAsync();
         try
         {
-            var response = await _session.CallAsync("get_config", new { section = "settings" });
-            var values = response["value"] as JsonObject;
-            var hotkeys = values?["hotkeys"] as JsonObject
+            var values = await _session.ReadInitialConfigAsync("settings");
+            var hotkeys = values["hotkeys"] as JsonObject
                 ?? throw new DesktopProtocolException("后台未返回全局快捷键设置。");
             if (!_closing)
                 ApplyHotkeys(ShellJson.Text(hotkeys, "start"), ShellJson.Text(hotkeys, "stop"));
@@ -166,11 +182,12 @@ public partial class MainWindow : Window
         {
             if (!_closing)
             {
-                _settings.ShowHotkeyStatus($"全局快捷键未生效：{error.Message}", true);
+                _session.MarkStartup("hotkeys_failed");
+                ShowHotkeyStatus($"全局快捷键未生效：{error.Message}", true);
                 ShowError("全局快捷键未生效", error);
             }
         }
-        await Task.WhenAll(target, history);
+        _session.MarkStartup("hotkeys_finished");
     }
 
     private void NavigateFromLink(string destination)
@@ -199,7 +216,7 @@ public partial class MainWindow : Window
     }
 
     private bool CanFollowWorkflowStart() => _page == "workflow" && IsActive && !_closing && !_pickerOpen &&
-        !_promptOpen && !_settings.IsRecording && !ComponentDispatcher.IsThreadModal;
+        !_promptOpen && !IsRecordingShortcut && !ComponentDispatcher.IsThreadModal;
 
     private void Navigate(string destination, NavigationSource source, bool animate = false, BackPage? backPage = null)
     {
@@ -221,8 +238,9 @@ public partial class MainWindow : Window
         };
         var content = page switch
         {
-            "workflow" => (UserControl)_workflow, "runtime" => _runtime, "tools" => _tools,
-            "history" => _history, "settings" => _settings, "tutorial" => _tutorial, _ => null
+            "workflow" => (UserControl)_workflow, "runtime" => _runtime ??= new RuntimeStatusView(_runStatus, _session),
+            "tools" => _tools, "history" => _history, "settings" => SettingsPage,
+            "tutorial" => _tutorial ??= new TutorialView(_session), _ => null
         };
         if (content is null)
             return;
@@ -257,7 +275,7 @@ public partial class MainWindow : Window
                 _backPages.Push(CaptureBackPage());
 
             if (_page == "settings")
-                _settings.Deactivate();
+                _settings?.Deactivate();
             if (NavFor(_page) is { } previous)
                 previous.IsChecked = false;
 
@@ -287,7 +305,7 @@ public partial class MainWindow : Window
         else if (ToolPages.Contains(destination))
             _tools.SelectTask(destination);
         else if (page == "settings")
-            _settings.Activate(destination switch { "game_settings" => 0, "hotkey_settings" => 1, _ => null });
+            SettingsPage.Activate(destination switch { "game_settings" => 0, "hotkey_settings" => 1, _ => null });
         if (page == "history")
             _ = _history.RefreshAsync();
         if (animate && !_pickerOpen && (pageChanged || focusDetail is null))
@@ -408,7 +426,7 @@ public partial class MainWindow : Window
 
     private void WindowKeyDown(object sender, KeyEventArgs e)
     {
-        if (_settings.IsRecording || _closing)
+        if (IsRecordingShortcut || _closing)
             return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (HandlePickerKey(e, key))
@@ -432,7 +450,7 @@ public partial class MainWindow : Window
 
     private void ShowTutorialFromShortcut()
     {
-        if (_closing || _pickerOpen || _settings.IsRecording || _promptOpen || ComponentDispatcher.IsThreadModal)
+        if (_closing || _pickerOpen || IsRecordingShortcut || _promptOpen || ComponentDispatcher.IsThreadModal)
             return;
         if (WindowState == WindowState.Minimized)
         {
@@ -448,7 +466,7 @@ public partial class MainWindow : Window
     private void UpdateHelpHotkey()
     {
         // Reserve F1 only while minimized, and give configured task shortcuts priority.
-        if (_closing || WindowState != WindowState.Minimized || _settings.IsRecording || _taskUsesF1)
+        if (_closing || WindowState != WindowState.Minimized || IsRecordingShortcut || _taskUsesF1)
             ReleaseHelpHotkey();
         else if (!_helpHotkeyRegistered && _windowSource is { } source)
             _helpHotkeyRegistered = RegisterHotKey(source.Handle, HelpHotkeyId, HotkeyNoRepeat, VirtualKeyF1);
@@ -504,7 +522,7 @@ public partial class MainWindow : Window
         {
             UpdateHelpHotkey();
         }
-        _settings.ShowHotkeyStatus(_hotkeys.Status);
+        ShowHotkeyStatus(_hotkeys.Status);
         return () =>
         {
             if (_closing)
@@ -520,7 +538,7 @@ public partial class MainWindow : Window
             {
                 UpdateHelpHotkey();
             }
-            _settings.ShowHotkeyStatus(_hotkeys.Status);
+            ShowHotkeyStatus(_hotkeys.Status);
         };
     }
 
@@ -533,11 +551,11 @@ public partial class MainWindow : Window
         {
             _hotkeys.Suspend(recording);
             if (!recording)
-                _settings.ShowHotkeyStatus(_hotkeys.Status);
+                ShowHotkeyStatus(_hotkeys.Status);
         }
         catch (Exception error)
         {
-            _settings.ShowHotkeyStatus($"全局快捷键未生效：{error.Message}", true);
+            ShowHotkeyStatus($"全局快捷键未生效：{error.Message}", true);
             ShowError("快捷键配置失败", error);
         }
         finally
@@ -548,7 +566,7 @@ public partial class MainWindow : Window
 
     private async void HotkeyActivated(bool start)
     {
-        if (!_startupComplete || _closing || _settings.IsRecording)
+        if (!_startupComplete || _closing || IsRecordingShortcut)
             return;
         var state = _session.LastState;
         var workflowActive = ShellJson.Flag(state, "workflow_active");
@@ -599,13 +617,18 @@ public partial class MainWindow : Window
 
     private async Task RefreshTargetAsync()
     {
-        if (_refreshingTarget || _closing)
+        if (_refreshingTarget || _closing || ShellJson.Flag(_session.LastState, "runtime_preparing"))
             return;
         _refreshingTarget = true;
         RefreshTargetButton.IsEnabled = false;
         SetTargetStatus("正在检测游戏窗口", "CaptionBrush");
         try
         {
+            if (ShellJson.Text(_session.LastState, "runtime_error").Length > 0)
+            {
+                await _session.CallAsync("get_state", new { retry_startup = true });
+                return;
+            }
             var target = await _session.CallAsync("target");
             if (!_closing)
                 DisplayTarget(target);
@@ -622,8 +645,19 @@ public partial class MainWindow : Window
         {
             _refreshingTarget = false;
             if (!_closing)
-                RefreshTargetButton.IsEnabled = true;
+                RefreshTargetButton.IsEnabled = !ShellJson.Flag(_session.LastState, "runtime_preparing");
         }
+    }
+
+    private void DisplayPreparationStatus()
+    {
+        var state = _session.LastState;
+        var preparing = ShellJson.Flag(state, "runtime_preparing");
+        RefreshTargetButton.IsEnabled = !preparing && !_refreshingTarget;
+        if (preparing)
+            SetTargetStatus("正在准备执行端", "CaptionBrush");
+        else if (ShellJson.Text(state, "runtime_error") is { Length: > 0 } error)
+            SetTargetStatus("初始化失败，点击刷新目标重试", "ErrorBrush", error);
     }
 
     private void DisplayTarget(JsonObject data)
@@ -665,7 +699,11 @@ public partial class MainWindow : Window
             return;
 
         var state = _session.LastState;
-        if (runtimeState == "stopping" || ShellJson.Flag(state, "stopping"))
+        if (ShellJson.Flag(state, "runtime_preparing"))
+            SetRunState("准备中", "AccentBrush");
+        else if (ShellJson.Text(state, "runtime_error").Length > 0)
+            SetRunState("初始化失败", "ErrorBrush");
+        else if (runtimeState == "stopping" || ShellJson.Flag(state, "stopping"))
             SetRunState("正在停止", "WarningBrush");
         else if (runtimeState == "waiting_confirmation")
             SetRunState("等待确认", "WarningBrush");
@@ -712,6 +750,8 @@ public partial class MainWindow : Window
                     SetStatus($"已加载 {tasks.Count} 个 PC 任务");
                 if (data["target"] is JsonObject target)
                     DisplayTarget(target);
+                if (data.ContainsKey("runtime_preparing"))
+                    DisplayPreparationStatus();
                 break;
             case "target":
                 DisplayTarget(data);
@@ -852,7 +892,7 @@ public partial class MainWindow : Window
         _update.OwnerClosing();
         _battleShutdownPending = IsBattleActive(_session.LastState);
         _closing = true;
-        _settings.Deactivate();
+        _settings?.Deactivate();
         ReleaseHelpHotkey();
         _hotkeys?.Dispose();
         NavigationPane.IsEnabled = false;

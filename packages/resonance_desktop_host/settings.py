@@ -157,11 +157,25 @@ class Settings:
         values["close_on_failure"] = bool_setting(self.storage.value("workflow/close_on_failure", False))
         return values
 
-    def _game(self) -> dict[str, Any]:
+    def _game(self, trade: dict[str, Any] | None = None) -> dict[str, Any]:
         values = self._lifecycle()
         values["target_executable_path"] = self.target_executable_path()
-        values["arrival_timeout_seconds"] = self.repository.load_trade_inputs()["arrival_timeout_seconds"]
+        if trade is None:
+            trade = self.repository.load_trade_inputs()
+        values["arrival_timeout_seconds"] = trade["arrival_timeout_seconds"]
         return values
+
+    def startup_config(self) -> dict[str, Any]:
+        """One request-scoped snapshot. Never reuse normalized inputs across saves."""
+        trade = self.repository.load_trade_inputs()
+        game = self._game(trade)
+        return {"workflow": self._workflow(game), "game": game, "trade": trade,
+                "settings": self._settings_section(game)}
+
+    def _settings_section(self, game: dict[str, Any]) -> dict[str, Any]:
+        preferences = self.preferences()
+        return {**game, "timeout_sec": preferences.timeout_sec,
+                "history_limit": preferences.history_limit, "hotkeys": self.repository.load_hotkeys()}
 
     def target_executable_path(self) -> str:
         return str(self.storage.value(config.TARGET_EXECUTABLE_PATH_KEY, "") or "")
@@ -172,12 +186,13 @@ class Settings:
     def preferences(self) -> config.GuiPreferences:
         return self.repository.load_preferences()
 
-    def _workflow(self) -> dict[str, Any]:
+    def _workflow(self, game: dict[str, Any] | None = None) -> dict[str, Any]:
         order = workflow_order(self.storage.value("workflow/task_order", ",".join(WORKFLOW_LABELS)))
         enabled = csv_ids(self.storage.value("workflow/enabled", "startup,trade,battle,close"))
         rewards = selected_reward_components(self.storage.value("workflow/disabled_reward_components"),
                                              self.storage.value("workflow/reward_components"))
-        game = self._lifecycle()
+        if game is None:
+            game = self._lifecycle()
         return {
             "task_order": ",".join(order),
             "enabled": ",".join(task_id for task_id in order if task_id in enabled),
@@ -249,9 +264,7 @@ class Settings:
         if section == "tools":
             return self._tool(task_id) if task_id else {key: self._tool(key) for key in TOOL_KEYS}
         if section == "settings":
-            preferences = self.preferences()
-            return {**self._game(), "timeout_sec": preferences.timeout_sec,
-                    "history_limit": preferences.history_limit, "hotkeys": self.repository.load_hotkeys()}
+            return self._settings_section(self._game())
         loaders = {"trade": self.repository.load_trade_inputs,
                    "trade_preview": self._read_only().load_trade_preview_inputs,
                    "battle": self.repository.load_battle_inputs,

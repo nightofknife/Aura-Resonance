@@ -7,6 +7,7 @@ from collections import deque
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -23,8 +24,13 @@ from packages.resonance_shared.freight_startup import startup_profile_summary
 
 from .settings import GAME_EXECUTABLE, GAME_NAME, Settings, object_value
 from .tasks import (
-    TOOLS_BY_REF, RunRequest, failure_fields, history_row, prepare_tool, prepare_workflow, successful_result,
+    TOOL_PROGRESS_SIGNALS, TOOLS_BY_MODE, TOOLS_BY_REF, RunRequest, failure_fields, history_row,
+    prepare_tool, prepare_workflow, successful_result,
 )
+
+_RUN_COMMANDS = frozenset({"run_workflow", "run_tool", "run_trade", "run_battle", "preview_trade"})
+_WORKER_WRITES = _RUN_COMMANDS | {"bridge_reinstall"}
+_WORKER_READS = frozenset({"history", "target", "bridge_status"})
 
 
 class DesktopHost:
@@ -40,6 +46,10 @@ class DesktopHost:
         self._bridge.set_target_executable_path(self._settings.target_executable_path())
         self._progress = IndependentProgressController(self._inspector)
         self._tasks: list[dict[str, Any]] | None = None
+        self._preparation: asyncio.Task[None] | None = None
+        self._after_preparation: deque[dict[str, Any]] = deque()
+        self._preparation_error = ""
+        self._desktop_startup = False
         self._history: list[dict[str, Any]] = []
         self._target: dict[str, Any] = {}
         self._bridge_status: dict[str, Any] = {}
@@ -54,6 +64,8 @@ class DesktopHost:
         self._last_result: dict[str, Any] | None = None
         self._inspector_view: dict[str, Any] | None = None
         self._workflow_id = ""
+        self._step_finished: tuple[str, float] | None = None
+        self._submission: tuple[str, float] | None = None
         self._workflow_active = False
         self._workflow_error = ""
         self._workflow_error_payload: dict[str, Any] | None = None
@@ -81,8 +93,8 @@ class DesktopHost:
         self._bridge.on("logMessage", self._log_event)
         self._bridge.on("closeCompleted", self._bridge_closed)
         self._bridge.on("closeFailed", self._bridge_close_failed)
-        for event in ("battleProgress", "tradeProgress", "calculationRecordingProgress", "eternalScuffleProgress",
-                      "affixRefreshProgress", "deepDiveLoopProgress", "deepDivePlannedRunProgress", "witchesProgress"):
+        for event in ("battleProgress", "tradeProgress", "deepDiveLoopProgress", "deepDivePlannedRunProgress",
+                      *TOOL_PROGRESS_SIGNALS):
             self._bridge.on(event, self._backend_progress)
         self._commands = {
             "get_state": self._get_state, "get_config": self._get_config, "save_config": self._save_config,
@@ -91,7 +103,19 @@ class DesktopHost:
             "history": self._get_history, "target": self._get_target, "bridge_status": self._get_bridge_status,
             "bridge_reinstall": self._reinstall_bridge, "shutdown": self._request_shutdown,
             "detect_executable": self._detect_executable, "validate_executable": self._validate_executable,
+            "startup_timings": self._startup_timings,
         }
+
+    @staticmethod
+    def _startup_timings(args: dict[str, Any]) -> dict[str, Any]:
+        # WPF measures from App.OnStartup. Only accept known numeric fields.
+        fields = ("process_init", "window_created", "first_render", "host_connected",
+                  "hotkeys_finished", "hotkeys_failed", "workflow_config", "workflow_editable",
+                  "workflow_failed", "freight_ready", "freight_failed", "battle_ready", "battle_failed",
+                  "editors_finished", "runtime_finished")
+        values = {key: args[key] for key in fields if type(args.get(key)) is int and args[key] >= 0}
+        logger.info("[Startup] phase=wpf milestones_ms=%s", values)
+        return {}
 
     def start_update_check(self) -> None:
         def run() -> None:
@@ -122,7 +146,23 @@ class DesktopHost:
             args = object_value(request.get("args", {}), "命令参数")
             if self._shutdown and command not in {"get_state", "shutdown", "cancel"}:
                 raise RuntimeError("正在退出执行端。")
+            if self._preparation is not None:
+                # No second reader may enter the untagged worker pipe while
+                # startup owns it. Never queue a run for later execution.
+                if command in _WORKER_WRITES:
+                    raise RuntimeError("执行端正在初始化，请稍后再试。")
+                if (command in _WORKER_READS
+                        or command == "get_state" and args.get("refresh_tasks") is True):
+                    if len(self._after_preparation) >= 64:
+                        raise RuntimeError("执行端正在初始化，等待请求过多，请稍后重试。")
+                    self._after_preparation.append(request)
+                    return
+            if self._preparation_error and (command in _WORKER_READS or command in _WORKER_WRITES):
+                raise RuntimeError("执行端初始化失败，请点击刷新目标重试。")
+            submitted = time.perf_counter() if command in _RUN_COMMANDS else None
             result = self._commands[command](args)
+            if submitted is not None and result.get("accepted"):
+                self._submission = (command, submitted)
         except (TypeError, ValueError, OSError, RuntimeError) as exc:
             self._write({"id": request_id, "ok": False, "error": str(exc)})
         except Exception as exc:
@@ -159,12 +199,19 @@ class DesktopHost:
                  "workflow_steps": list(self._workflow_steps.values())}
         if self._active and self._last_poll and self._last_poll.get("pause"):
             state["pause"] = self._last_poll["pause"]
+        if self._desktop_startup:
+            state.update(runtime_preparing=self._preparation is not None, runtime_error=self._preparation_error)
         if session := get_log_session():
             state["log_root"] = str(session.root)
         return state
 
-    def _publish_state(self) -> None:
-        self._emit("state", self._state())
+    def _publish_state(self, *, catalog_changed: bool = False) -> None:
+        state = self._state()
+        if self._desktop_startup and not catalog_changed:
+            # Full get_state responses always include the catalog. The WPF
+            # session merges subsequent deltas before notifying its listeners.
+            state.pop("tasks")
+        self._emit("state", state)
 
     def _busy(self) -> bool:
         return self._active is not None or self._bridge.busy or self._workflow_active
@@ -173,10 +220,46 @@ class DesktopHost:
         if self._busy():
             raise RuntimeError(message)
 
+    async def _prepare_desktop(self) -> None:
+        started = time.perf_counter()
+        try:
+            await self._bridge.prepare_runtime()
+        except Exception as exc:
+            if not self._shutdown:
+                self._preparation_error = str(exc) or type(exc).__name__
+                if self._tasks is None:
+                    self._lookup_errors["list_tasks"] = self._preparation_error
+                logger.exception("[Startup] Desktop runtime initialization failed")
+        finally:
+            self._preparation = None
+            while self._after_preparation:
+                self._loop.call_soon(self._receive, self._after_preparation.popleft())
+            if self._shutdown:
+                self._drained()
+            else:
+                logger.info("[Startup] phase=desktop_runtime elapsed_ms=%.1f ready=%s",
+                            (time.perf_counter() - started) * 1000, not self._preparation_error)
+                self._publish_state()
+
     def _get_state(self, args: dict[str, Any]) -> dict[str, Any]:
-        if not self._shutdown and (self._tasks is None or args.get("refresh_tasks") is True):
+        first = args.get("desktop_startup") is True and not self._desktop_startup
+        retry = self._desktop_startup and self._preparation_error and args.get("retry_startup") is True
+        if not self._shutdown and (first or retry) and not self._busy() and self._preparation is None:
+            self._desktop_startup = True
+            self._preparation_error = ""
+            self._lookup_errors.pop("list_tasks", None)
+            self._bridge.set_history_auto_refresh(False)
+            self._preparation = self._loop.create_task(self._prepare_desktop())
+        elif (not self._shutdown and self._preparation is None and not self._preparation_error
+              and (self._tasks is None or args.get("refresh_tasks") is True)):
             self._bridge.refresh_tasks()
         state = self._state()
+        if first and self._desktop_startup:
+            try:
+                state["initial_config"] = self._settings.startup_config()
+            except Exception:
+                # Preserve the regular section-level error reporting and retry.
+                logger.exception("[Startup] Falling back to individual settings requests")
         if "log_root" not in state:
             try:
                 configured = os.environ.get("AURA_LOG_ROOT") or get_config_value(
@@ -198,7 +281,7 @@ class DesktopHost:
     def _tasks_loaded(self, rows: list[dict[str, Any]]) -> None:
         self._lookup_errors.pop("list_tasks", None)
         self._tasks = rows
-        self._publish_state()
+        self._publish_state(catalog_changed=True)
 
     def _get_config(self, args: dict[str, Any]) -> dict[str, Any]:
         return {"value": self._settings.get(str(args.get("section") or ""), str(args.get("task_id") or ""))}
@@ -220,7 +303,10 @@ class DesktopHost:
             self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
         if previous_target is not None and result["target_executable_path"] != previous_target:
             self._bridge.set_target_executable_path(result["target_executable_path"])
-            self._bridge.refresh_target()
+            # Save immediately even during startup. Only the preparation
+            # coroutine may switch workers and refresh the target at that time.
+            if self._preparation is None and not self._preparation_error:
+                self._bridge.refresh_target()
         return {"value": result}
 
     def _get_history(self, _args: dict[str, Any]) -> dict[str, Any]:
@@ -236,7 +322,8 @@ class DesktopHost:
         except (ValueError, TypeError, OverflowError):
             limit = 50
         self._history = [history_row(row) for row in rows[:max(limit, 0)]]
-        self._emit("history", {"rows": self._history})
+        if not self._desktop_startup:
+            self._emit("history", {"rows": self._history})
 
     def _get_target(self, _args: dict[str, Any]) -> dict[str, Any]:
         self._bridge.refresh_target()
@@ -286,6 +373,7 @@ class DesktopHost:
             target_executable_path=self._settings.target_executable_path(),
         )
         self._workflow_id = uuid4().hex
+        self._step_finished = None
         self._workflow_active = True
         self._workflow_error = ""
         self._workflow_error_payload = None
@@ -408,21 +496,53 @@ class DesktopHost:
 
     def _dispatched(self, payload: dict[str, Any]) -> None:
         self._cid = logic.extract_run_id(payload)
+        if self._submission is not None:
+            command, submitted = self._submission
+            self._submission = None
+            logger.info("[Workflow] phase=first_dispatch command=%s elapsed_ms=%.1f",
+                        command, (time.perf_counter() - submitted) * 1000)
         if self._workflow_active and self._active:
+            if self._step_finished is not None:
+                previous, finished = self._step_finished
+                logger.info("[Workflow] phase=step_handoff previous=%s next=%s elapsed_ms=%.1f",
+                            previous, self._active.step, (time.perf_counter() - finished) * 1000)
+                self._step_finished = None
             self._mark_current("running", f"正在执行{self._active.label}")
         self._emit("progress", {**payload, **self._route(), "phase": "dispatched"})
         self._publish_state()
 
+    @staticmethod
+    def _snapshot_content(snapshot: dict[str, Any]) -> dict[str, Any]:
+        """Ignore ticking clocks only. Pause transitions and active IDs matter."""
+        content = dict(snapshot)
+        if isinstance(pause := content.get("pause"), dict):
+            content["pause"] = {key: value for key, value in pause.items() if key != "paused_seconds"}
+        if isinstance(activities := content.get("pending_activities"), list):
+            content["pending_activities"] = [
+                {key: value for key, value in row.items() if key != "elapsed_ms"} if isinstance(row, dict) else row
+                for row in activities
+            ]
+        return content
+
     def _run_updated(self, payload: dict[str, Any]) -> None:
-        if self._active is None or payload == self._last_poll:
+        if self._active is None:
             return
+        previous = self._last_poll
         self._last_poll = payload
+        if payload == previous or (self._desktop_startup and previous is not None
+                                   and self._snapshot_content(previous) == self._snapshot_content(payload)):
+            return
         if self._active.task_ref == logic.PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF:
             snapshot = logic.extract_deep_dive_planned_run_result(payload)
             if snapshot:
                 self._progress.progress(self._active.task_id, snapshot)
-        self._emit("progress", {**payload, **self._route(), "phase": "snapshot", "payload": payload,
-                                **(self._inspector_view or {})})
+        snapshot = {**payload, **self._route(), "phase": "snapshot", **(self._inspector_view or {})}
+        if self._desktop_startup:
+            # The terminal result event still carries the full node list.
+            snapshot.pop("nodes", None)
+        else:
+            snapshot["payload"] = payload
+        self._emit("progress", snapshot)
 
     def _inspector(self, task_id: str, view: dict[str, Any], state: str) -> None:
         self._inspector_view = {"task_id": task_id, "view": view, "view_state": state}
@@ -502,6 +622,8 @@ class DesktopHost:
         active = self._active
         if active is None:
             return
+        if self._workflow_active:
+            self._step_finished = (active.step, time.perf_counter())
         final = logic.extract_final_result(payload)
         failure = failure_fields(payload, active.label)
         data = {**payload, **self._route(), **failure, "business": final,
@@ -541,7 +663,7 @@ class DesktopHost:
             self._complete_workflow_step(active, data, final)
 
     def _complete_inspector(self, active: RunRequest, data: dict[str, Any], result: dict[str, Any]) -> None:
-        tool = TOOLS_BY_REF[active.task_ref]
+        tool = TOOLS_BY_MODE.get((active.task_id, active.mode)) or TOOLS_BY_REF[active.task_ref]
         reason = data.get("failure_text")
         if tool.result_key:
             selected = result.get(tool.result_key)
@@ -564,7 +686,7 @@ class DesktopHost:
             or business.get("status") not in {"collected", "nothing_to_claim", "skipped_no_reminder"}
         ):
             state = "failed"
-        elif active.task_id in {"calculation_recording", "eternal_scuffle", "witches"} and business.get("status") != "completed":
+        elif tool.requires_completed and business.get("status") != "completed":
             state = "failed"
         elif active.mode == "planned_run" and (
             business.get("success") is not True or business.get("terminal_reached") is not True
@@ -681,12 +803,22 @@ class DesktopHost:
         if type(force) is not bool:
             raise ValueError("force 必须为布尔值。")
         self._shutdown = True
+        if self._preparation is not None:
+            # Signal before the next event-loop turn can begin another stage.
+            # _prepare_desktop owns the pipe and closes it in its finally block.
+            self._bridge.request_shutdown(force=force)
+        else:
+            self._loop.call_soon(self._force_close if force else self._graceful_close)
         self._publish_state()
-        self._loop.call_soon(self._force_close if force else self._graceful_close)
         return {"accepted": True, "pending": not self._closed, "force": force}
 
     def _graceful_close(self) -> None:
         if self._closed or self._shutdown_error:
+            return
+        if self._preparation is not None:
+            # The owner closes the pipe in its finally block after the last
+            # response. request_shutdown itself never sends a pipe command.
+            self._bridge.request_shutdown()
             return
         if self._workflow_active:
             self._stop_workflow_steps()
@@ -704,6 +836,8 @@ class DesktopHost:
             return
         try:
             self._bridge.request_shutdown(force=True)
+            if self._preparation is not None:
+                return
             self._bridge.close()
         except Exception as exc:
             logger.exception("[DesktopHost] forced shutdown failed")

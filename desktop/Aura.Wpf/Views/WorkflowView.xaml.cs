@@ -127,7 +127,7 @@ public partial class WorkflowView : UserControl
                 RefreshStepSummaries();
             }
         };
-        session.Received += Receive;
+        session.Subscribe(Receive, "state", "workflow_step", "progress", "result", "failure", "log");
         session.ConfigSaved += ConfigSaved;
     }
 
@@ -150,17 +150,21 @@ public partial class WorkflowView : UserControl
         SyncControls();
         try
         {
-            var workflow = await Config(session, "workflow");
-            game = await Config(session, "game");
+            var workflow = await session.ReadInitialConfigAsync("workflow");
+            game = await session.ReadInitialConfigAsync("game");
             ApplyWorkflowConfig(workflow);
             ApplyGameConfig();
-            await session.CallAsync("get_state");
+            if (!session.LastState.ContainsKey("busy") ||
+                !session.LastState.ContainsKey("runtime_preparing") && Text(session.LastState["tasks_error"]).Length > 0)
+                await session.CallAsync("get_state");
             loadedConfig = true;
             SyncControls();
+            session.MarkStartup("workflow_config");
             await Task.WhenAll(LoadTaskParameters("trade"), LoadTaskParameters("battle"));
         }
         catch (Exception ex)
         {
+            session.MarkStartup("workflow_failed");
             configError = ex.Message;
             Error(this, "工作流程设置未加载", ex);
         }
@@ -168,6 +172,8 @@ public partial class WorkflowView : UserControl
         {
             loadingConfig = false;
             SyncControls();
+            if (loadedConfig) session.MarkStartup("workflow_editable");
+            session.MarkStartup("editors_finished");
         }
     }
 
@@ -201,9 +207,11 @@ public partial class WorkflowView : UserControl
                 Notice("", "battle");
                 SyncControls();
             }
+            if (loadingConfig) session.MarkStartup(id == "trade" ? "freight_ready" : "battle_ready");
         }
         catch (Exception ex)
         {
+            if (loadingConfig) session.MarkStartup(id == "trade" ? "freight_failed" : "battle_failed");
             if (id == "trade") freightError = ex.Message;
             else Notice(ex.Message, "battle");
             SyncControls();
@@ -679,8 +687,8 @@ public partial class WorkflowView : UserControl
             if (validation == "启动流程")
             {
                 runOutcome = "failed";
-                RunStatus.Text = detail;
-                OperationText.Text = "";
+                RunStatusMessage = detail;
+                OperationMessage = "";
                 SetInnerProgress(null);
                 AppendLog(detail);
                 SetFailure(detail);
@@ -793,7 +801,7 @@ public partial class WorkflowView : UserControl
             selected == "battle" && parameterErrors.GetValueOrDefault("battle", "").Length > 0);
         Visible(RetryParameters, loadFailed);
         RetryParameters.IsEnabled = retryingParameters.Length == 0;
-        Visible(RetryConfig, !loadedConfig && configError.Length > 0);
+        Visible(RetryConfig, !session.ConnectionFailed && !loadedConfig && configError.Length > 0);
         SaveParameters.IsEnabled = canEdit && dirty && !autoSaving;
         var editState = !ready ? "" : workflowActive ? "流程运行中 · 参数只读" :
             savingParameters || autoSaving ? "正在保存…" : dirty ? "有未保存修改" : "已保存";
@@ -816,6 +824,7 @@ public partial class WorkflowView : UserControl
     private string[] EnabledSteps() => order.Where(key => rail[key].Check.IsChecked == true).ToArray();
 
     private string RunBlockReason(string[] steps) =>
+        session.RuntimeBlockReason.Length > 0 ? session.RuntimeBlockReason :
         hostBusy && !workflowActive ? "当前有其他任务在执行。" :
         !loadedConfig || workflowActive ? configError :
         steps.Length == 0 ? "请至少启用一个步骤。" :

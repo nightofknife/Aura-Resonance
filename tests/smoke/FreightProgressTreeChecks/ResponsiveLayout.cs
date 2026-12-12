@@ -43,10 +43,25 @@ internal static partial class Program
         var leaf = FreightCard(tree, active) ?? throw new InvalidOperationException("missing active card " + active);
         Require(tree.IsFollowing, "resizing paused automatic tracking");
         RequireInViewport(leaf, tree.Diagram);
+        // The camera follows the card's final slot, but the title is drawn on
+        // the moving entrance surface. Wait for that specific surface to settle.
+        var transform = ProgressTreeView.GetEntryTransform(leaf).Value;
+        if (!transform.IsIdentity)
+        {
+            var timer = Stopwatch.StartNew();
+            while (!ProgressTreeView.GetEntryTransform(leaf).Value.IsIdentity && timer.ElapsedMilliseconds < 2000)
+            {
+                Pump();
+                Thread.Sleep(12);
+            }
+            Require(ProgressTreeView.GetEntryTransform(leaf).Value.IsIdentity &&
+                ProgressTreeView.GetEntryOpacity(leaf) >= .995, "active freight card never finished appearing: " + active);
+            Console.WriteLine($"Active card entrance settled after {timer.ElapsedMilliseconds} ms, initial transform {transform}.");
+        }
         var title = Elements(leaf).OfType<TextBlock>().First(text => text.IsVisible && text.Text.Length > 0);
         var line = Bounds(title, leaf);
         Require(new Rect(leaf.RenderSize).Contains(line) && line.Height >= title.FontSize,
-            $"active title '{title.Text}' was clipped inside its card");
+            $"active title '{title.Text}' at {line} was clipped inside its {leaf.RenderSize} card");
         return leaf;
     }
 

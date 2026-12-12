@@ -39,6 +39,29 @@ class RunRequest:
 
 
 @dataclass(frozen=True)
+class ProgressStream:
+    event: str
+    schema: str
+    signal: str
+    initial_sequence: int = -1
+
+
+RECORDING_PROGRESS = ProgressStream(
+    logic.CALCULATION_RECORDING_PROGRESS_EVENT, logic.CALCULATION_RECORDING_PROGRESS_SCHEMA,
+    "calculationRecordingProgress",
+)
+WITCHES_PROGRESS = ProgressStream(
+    logic.WITCHES_PROGRESS_EVENT, logic.WITCHES_PROGRESS_SCHEMA, "witchesProgress", initial_sequence=0,
+)
+SCUFFLE_PROGRESS = ProgressStream(
+    logic.ETERNAL_SCUFFLE_PROGRESS_EVENT, logic.ETERNAL_SCUFFLE_PROGRESS_SCHEMA, "eternalScuffleProgress",
+)
+AFFIX_PROGRESS = ProgressStream(
+    logic.AFFIX_REFRESH_PROGRESS_EVENT, logic.AFFIX_REFRESH_PROGRESS_SCHEMA, "affixRefreshProgress",
+)
+
+
+@dataclass(frozen=True)
 class Tool:
     task_id: str
     mode: str
@@ -46,6 +69,8 @@ class Tool:
     label: str
     use_generic_timeout: bool = False
     result_key: str = ""
+    progress: ProgressStream | None = None
+    requires_completed: bool = False
 
 
 TOOLS = (
@@ -65,17 +90,24 @@ TOOLS = (
          "识海深潜布局扫描", result_key="deep_dive_scan"),
     Tool("consciousness_deep_dive", "plan", logic.PC_CONSCIOUSNESS_DEEP_DIVE_PLAN_TASK_REF,
          "识海深潜移动规划", result_key="deep_dive_plan"),
-    Tool("calculation_recording", "run", logic.PC_CALCULATION_RECORDING_TASK_REF, "虚演刻录", result_key="calculation_recording"),
-    Tool("witches", "inspect", logic.PC_WITCHES_TASK_REF, "书林迷津 · 只读查看", result_key="witches"),
-    Tool("witches", "run", logic.PC_WITCHES_TASK_REF, "书林迷津 · 单局巡游", result_key="witches"),
-    Tool("eternal_scuffle", "run", logic.PC_ETERNAL_SCUFFLE_TASK_REF, "无垠乱斗", True, "eternal_scuffle"),
-    Tool("affix_refresh", "run", logic.PC_AFFIX_REFRESH_TASK_REF, "刷新词缀", result_key="affix_refresh"),
-    Tool("affix_refresh", "read", logic.PC_AFFIX_REFRESH_READ_TASK_REF, "读取词缀替换界面", result_key="affix_refresh"),
+    Tool("calculation_recording", "run", logic.PC_CALCULATION_RECORDING_TASK_REF, "虚演刻录",
+         result_key="calculation_recording", progress=RECORDING_PROGRESS, requires_completed=True),
+    Tool("witches", "inspect", logic.PC_WITCHES_TASK_REF, "书林迷津 · 只读查看",
+         result_key="witches", progress=WITCHES_PROGRESS, requires_completed=True),
+    Tool("witches", "run", logic.PC_WITCHES_TASK_REF, "书林迷津 · 单局巡游",
+         result_key="witches", progress=WITCHES_PROGRESS, requires_completed=True),
+    Tool("eternal_scuffle", "run", logic.PC_ETERNAL_SCUFFLE_TASK_REF, "无垠乱斗", True,
+         result_key="eternal_scuffle", progress=SCUFFLE_PROGRESS, requires_completed=True),
+    Tool("affix_refresh", "run", logic.PC_AFFIX_REFRESH_TASK_REF, "刷新词缀",
+         result_key="affix_refresh", progress=AFFIX_PROGRESS),
+    Tool("affix_refresh", "read", logic.PC_AFFIX_REFRESH_READ_TASK_REF, "读取词缀替换界面",
+         result_key="affix_refresh", progress=AFFIX_PROGRESS),
     Tool("daily_rewards", "daily_mission", logic.PC_DAILY_MISSION_REWARDS_TASK_REF, "每日任务奖励"),
     Tool("daily_rewards", "battle_pass", logic.PC_BATTLE_PASS_REWARDS_TASK_REF, "通行证奖励"),
 )
 TOOLS_BY_REF = {}
 TOOLS_BY_MODE = {(tool.task_id, tool.mode): tool for tool in TOOLS}
+TOOL_PROGRESS_SIGNALS = tuple(dict.fromkeys(tool.progress.signal for tool in TOOLS if tool.progress))
 DEFAULT_TOOLS = {}
 for _tool in TOOLS:
     TOOLS_BY_REF.setdefault(_tool.task_ref, _tool)

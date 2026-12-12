@@ -133,6 +133,9 @@ public partial class ToolsView : UserControl
         internal DiveSceneReader? DiveReader { get; set; }
         internal Report? TerminalReport { get; set; }
 
+        internal bool CanStop(bool hostUnavailable) =>
+            CanCancel && !IsStopping && !CancelPending && !IsDisconnected && !hostUnavailable;
+
         internal void Observe(JsonObject sample, bool replace)
         {
             if (replace)
@@ -152,9 +155,14 @@ public partial class ToolsView : UserControl
     private readonly HashSet<string> _invalidConfigDrafts = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _configSave = new(1, 1);
     private readonly DispatcherTimer _configTimer;
-    private JsonObject _state = new();
+    private JsonObject _toolConfig = new();
+    private bool _hostBusy;
+    private bool _hostWorkflowActive;
+    private bool _hostShuttingDown;
+    private bool DeveloperAvailable { get; set; }
     private string _selected = "";
     private bool _initialized;
+    private bool _buildingPage;
     private bool _loading;
     private bool _loadFailed;
     private bool _changingPage;
@@ -186,16 +194,15 @@ public partial class ToolsView : UserControl
         StopButton.Click += async (_, _) => await StopAsync();
         RetryButton.Click += async (_, _) => await LoadAsync();
         Loaded += async (_, _) => await LoadAsync();
-        _session.Received += Receive;
+        _session.Subscribe(Receive, "state", "progress", "result", "failure", "log");
         _session.ErrorReported += (title, error) =>
         {
             if (title != "后端连接中断")
                 return;
             var run = _run;
             _run = null;
-            _state["busy"] = false;
-            _state["workflow_active"] = false;
-            _state["shutting_down"] = true;
+            _hostBusy = _hostWorkflowActive = false;
+            _hostShuttingDown = true;
             if (run is not null)
             {
                 run.IsDisconnected = true;
@@ -206,24 +213,33 @@ public partial class ToolsView : UserControl
             RefreshReport();
             UpdateControls();
         };
+        // A view created after handshake must also see the developer catalog
+        // and busy flags. Later partial states arrive through the subscription.
+        if (_session.LastState["tasks"] is JsonArray) ApplyState(_session.LastState);
     }
 
-    private bool IsOccupied => _run is not null || Bool(_state["busy"]) == true || Bool(_state["workflow_active"]) == true;
-    private bool CanRun => _initialized && !IsOccupied && Bool(_state["shutting_down"]) != true;
+    private bool IsOccupied => _run is not null || _hostBusy || _hostWorkflowActive;
+    private bool CanEdit => _initialized && !IsOccupied && !_hostShuttingDown;
+    private bool CanRun => CanEdit && _session.RuntimeBlockReason.Length == 0;
     // Keep single-run reports read-only even after the host returns to idle.
     private bool ShowingWitchesRunReport => _selected == Witches && _showingReport && _displayedPage?.Action.Mode == "run";
     internal bool HasUpdateBlockingRun => IsOccupied;
     internal bool HasUpdateBlockingDraft => _pendingConfig.Count > 0 || _invalidConfigDrafts.Count > 0 ||
         _configSave.CurrentCount == 0 || _freight is { HasUnsavedChanges: true } or { IsSaving: true };
 
-    private bool DeveloperAvailable
+    private static bool HasDeveloperTools(JsonNode? tasks)
     {
-        get
+        var scan = false;
+        var plan = false;
+        foreach (var row in Objects(tasks))
         {
-            var refs = Objects(_state["tasks"]).Where(row => Field(row, "role") == "developer")
-                .Select(row => Field(row, "task_ref")).ToHashSet(StringComparer.Ordinal);
-            return refs.Contains(DiveScanRef) && refs.Contains(DivePlanRef);
+            if (Field(row, "role") != "developer") continue;
+            var reference = Field(row, "task_ref");
+            scan |= reference == DiveScanRef;
+            plan |= reference == DivePlanRef;
+            if (scan && plan) return true;
         }
+        return false;
     }
 
     private async Task LoadAsync()
@@ -232,7 +248,9 @@ public partial class ToolsView : UserControl
             return;
         if (_initialized)
         {
-            if (_selected == Trade && !_freight.IsReady)
+            if (IsDetailVisible && !_pages.ContainsKey(_selected))
+                OpenTool(_selected, animate: false);
+            else if (_selected == Trade && !_freight.IsReady)
                 await LoadFreightAsync();
             return;
         }
@@ -243,24 +261,10 @@ public partial class ToolsView : UserControl
         RefreshActions();
         try
         {
-            var configTask = _session.CallAsync("get_config", new { section = "tools" });
-            var stateTask = _session.CallAsync("get_state");
-            await Task.WhenAll(configTask, stateTask);
-            var config = Get(await configTask, "value") as JsonObject
-                ?? throw new InvalidOperationException("执行端未返回小工具设置。");
-            _pages[Player] = BuildPlayer(Get(config, "player_data") ?? Get(config, Player));
-            _pages[Trade] = BuildTrade();
-            _pages[Carriages] = new ToolPage("盘点列车车厢", new StackPanel(),
-                new ToolAction("开始盘点", CarriagesRef, "read", () => new JsonObject(), "正在盘点列车车厢……"));
-            _pages[Team] = BuildTeam();
-            _pages[Dive] = BuildDive(Get(config, "deep_dive") ?? Get(config, Dive));
-            _pages[Witches] = BuildWitches(Get(config, Witches));
-            _pages[Calculation] = BuildCalculation(Get(config, Calculation));
-            _pages[Scuffle] = BuildScuffle(Get(config, Scuffle));
-            _pages[Affix] = BuildAffix(Get(config, Affix));
-            _pages[Rewards] = BuildRewards();
-            _pages[Prison] = BuildPrison();
-            _pages[Island] = BuildIslandDecoration(config[Island]);
+            _toolConfig = await _session.ReadInitialConfigAsync("tools");
+            if (_session.LastState["tasks"] is not JsonArray ||
+                !_session.LastState.ContainsKey("runtime_preparing") && Field(_session.LastState, "tasks_error").Length > 0)
+                await _session.CallAsync("get_state");
             _initialized = true;
             SetNotice("");
             if (IsDetailVisible)
@@ -276,6 +280,51 @@ public partial class ToolsView : UserControl
             _loading = false;
             UpdateControls();
         }
+    }
+
+    // Only the selected editor needs controls, catalogs and result surfaces. Keep
+    // the page once built so returning to it restores drafts, mode and reports.
+    private void EnsureToolPage(string id)
+    {
+        if (!_initialized) return;
+        ClearPageError();
+        if (_pages.ContainsKey(id)) return;
+        _buildingPage = true;
+        try
+        {
+            var config = _toolConfig[id];
+            _pages[id] = id switch
+            {
+                Player => BuildPlayer(_toolConfig["player_data"] ?? config),
+                Trade => BuildTrade(),
+                Carriages => new ToolPage("盘点列车车厢", new StackPanel(),
+                    new ToolAction("开始盘点", CarriagesRef, "read", () => new JsonObject(), "正在盘点列车车厢……")),
+                Team => BuildTeam(),
+                Dive => BuildDive(_toolConfig["deep_dive"] ?? config),
+                Witches => BuildWitches(config),
+                Calculation => BuildCalculation(config),
+                Scuffle => BuildScuffle(config),
+                Affix => BuildAffix(config),
+                Rewards => BuildRewards(),
+                Prison => BuildPrison(),
+                Island => BuildIslandDecoration(config),
+                Developer => BuildDiveDeveloper(),
+                _ => throw new InvalidOperationException($"未知工具 {id}")
+            };
+        }
+        catch (Exception error)
+        {
+            _loadFailed = true;
+            SetNotice("打开工具失败：" + error.Message, error: true);
+        }
+        finally { _buildingPage = false; }
+    }
+
+    private void ClearPageError()
+    {
+        if (!_initialized || !_loadFailed) return;
+        _loadFailed = false;
+        SetNotice("");
     }
 
     private void RefreshActions()
@@ -298,7 +347,7 @@ public partial class ToolsView : UserControl
         IslandRecycleButton.IsEnabled = IslandRecycleButton.Visibility == Visibility.Visible && CanRun &&
             islandPage!.Actions[1].Valid?.Invoke() == true;
         RetryButton.Visibility = _loadFailed ? Visibility.Visible : Visibility.Collapsed;
-        RetryButton.IsEnabled = !_loading && Bool(_state["shutting_down"]) != true;
+        RetryButton.IsEnabled = !_loading && !_hostShuttingDown;
         var stopHadFocus = StopButton.IsKeyboardFocused;
         StopButton.Visibility = _run is not null ? Visibility.Visible : Visibility.Collapsed;
         StopButton.IsEnabled = CanStopCurrentTool();
@@ -334,15 +383,20 @@ public partial class ToolsView : UserControl
                 detail = First(run.CancelError, lastReport?.Headline ?? "");
             brush = run.CancelError.Length > 0 ? "ErrorBrush" : run.IsStopping ? "WarningBrush" : "AccentBrush";
         }
-        else if (Bool(_state["shutting_down"]) == true)
+        else if (_hostShuttingDown)
         {
             state = "执行端不可用";
             brush = "WarningBrush";
         }
-        else if (Bool(_state["workflow_active"]) == true)
+        else if (_hostWorkflowActive)
             state = "工作流程运行中";
-        else if (Bool(_state["busy"]) == true)
+        else if (_hostBusy)
             state = "执行端忙碌";
+        else if (_session.RuntimeBlockReason is { Length: > 0 } reason)
+        {
+            state = reason;
+            brush = "WarningBrush";
+        }
         else if (lastReport is not null && !IsDetailVisible)
         {
             state = lastPage!.Title + " · " + StateLabel(lastReport.State);
@@ -380,7 +434,7 @@ public partial class ToolsView : UserControl
         }
         if (_pages.TryGetValue(_selected, out var page))
         {
-            var enabled = CanRun && (_selected != Developer || DeveloperAvailable);
+            var enabled = CanEdit && (_selected != Developer || DeveloperAvailable);
             if (page.SetEditable is { } update)
                 update(enabled);
             else
@@ -420,6 +474,8 @@ public partial class ToolsView : UserControl
             await FlushConfigAsync();
             if (!ReferenceEquals(_run, run))
                 return;
+            if (_session.RuntimeBlockReason is { Length: > 0 } blocked)
+                throw new InvalidOperationException(blocked);
 
             run.RequestSent = true;
             var reply = await _session.CallAsync("run_tool", new { task_ref = action.TaskRef, inputs, mode = action.Mode });
@@ -500,9 +556,8 @@ public partial class ToolsView : UserControl
 
         // Workflow recovery reads contribute to the same snapshot, without taking
         // ownership of the workflow run or changing the independent task's status.
-        var taskRef = TaskReference(data);
-        if (name == "result" && taskRef == PlayerRefreshRef &&
-            (Field(data, "workflow_id").Length > 0 || (_run is null && Bool(_state["workflow_active"]) == true)) &&
+        if (name == "result" && TaskReference(data) == PlayerRefreshRef &&
+            (Field(data, "workflow_id").Length > 0 || (_run is null && _hostWorkflowActive)) &&
             FinalData(data) is { } result && result["player_data"] is JsonObject refresh)
         {
             ApplyPlayerSnapshot(refresh, merge: true);
@@ -511,7 +566,7 @@ public partial class ToolsView : UserControl
             return;
         }
 
-        if (_run is not { } run || !OwnsEvent(run, name, data))
+        if (_run is not { } run || name == "log" && run.PageId != Affix || !OwnsEvent(run, name, data))
             return;
 
         if (name == "progress")
@@ -554,10 +609,16 @@ public partial class ToolsView : UserControl
     {
         var includeRuntime = !_runtimeHostStateSeen || !state.ContainsKey("root_path");
         _runtimeHostStateSeen = true;
+        // Retain only the flags this view uses. Full snapshots can also contain
+        // large workflow results which belong to other views.
         if (includeRuntime)
-            Merge(_state, state);
-        else if (state.TryGetPropertyValue("tasks", out var tasks))
-            _state["tasks"] = tasks?.DeepClone();
+        {
+            if (state.TryGetPropertyValue("busy", out var busy)) _hostBusy = Bool(busy) == true;
+            if (state.TryGetPropertyValue("workflow_active", out var workflow)) _hostWorkflowActive = Bool(workflow) == true;
+            if (state.TryGetPropertyValue("shutting_down", out var closing)) _hostShuttingDown = Bool(closing) == true;
+        }
+        if (state.TryGetPropertyValue("tasks", out var tasks))
+            DeveloperAvailable = HasDeveloperTools(tasks);
 
         if (includeRuntime && _run is { } run && OwnsEvent(run, "state", state))
         {
@@ -607,7 +668,7 @@ public partial class ToolsView : UserControl
 
     private void QueueConfig(string key, Func<JsonObject> collect, bool clearsInvalidDraft = true)
     {
-        if (!_initialized)
+        if (!_initialized || _buildingPage)
             return;
         try
         {
@@ -685,7 +746,7 @@ public partial class ToolsView : UserControl
     {
         if (!_pages.TryGetValue(_selected, out var page))
         {
-            DetailCommands.Visibility = Visibility.Collapsed;
+            ClearDetailContent();
             return;
         }
 

@@ -125,16 +125,6 @@ public partial class FreightEditor : UserControl
                     if (ParameterTabs.SelectedContent == content && pointerNavigation) SurfaceMotion.Reveal(content);
                 }));
         };
-        BuildRoute(ParameterSection("线路与预算"));
-        BuildTrade(ParameterSection("交易与行情"));
-        var extras = ParameterSection(preview ? "附加客运" : "附加任务");
-        if (!preview) BuildJourney(extras);
-        BuildPassenger(extras);
-        if (!preview)
-        {
-            BuildRecovery(ParameterSection("疲劳恢复"));
-            BuildStartupRefresh(ParameterSection("开局识别"));
-        }
         marketTimer.Tick += async (_, _) =>
         {
             marketTimer.Stop();
@@ -160,13 +150,29 @@ public partial class FreightEditor : UserControl
     internal bool IsReady => ready;
     internal bool IsSaving => pendingDraftWrites > 0 || marketSaving;
     internal bool HasUnsavedChanges { get; private set; }
-    internal string OverviewSummary => RouteSummary(includeMode: true);
+    internal string OverviewSummary => ready ? RouteSummary(includeMode: true) : "";
     internal event Action? Changed;
     private JsonNode? lastTrailerCount;
+
+    private void BuildParameterSections()
+    {
+        if (parameterSections.Count > 0) return;
+        BuildRoute(ParameterSection("线路与预算"));
+        BuildTrade(ParameterSection("交易与行情"));
+        var extras = ParameterSection(preview ? "附加客运" : "附加任务");
+        if (!preview) BuildJourney(extras);
+        BuildPassenger(extras);
+        if (!preview)
+        {
+            BuildRecovery(ParameterSection("疲劳恢复"));
+            BuildStartupRefresh(ParameterSection("开局识别"));
+        }
+    }
 
     private StackPanel ParameterSection(string title)
     {
         var panel = Tab(ParameterTabs, title);
+        panel.IsEnabled = editingEnabled;
         parameterSections.Add(panel);
         return panel;
     }
@@ -207,8 +213,9 @@ public partial class FreightEditor : UserControl
     {
         try
         {
-            var config = Config(session, Section);
+            var config = preview ? Config(session, Section) : session.ReadInitialConfigAsync(Section);
             var proxy = Config(session, "market_proxy");
+            BuildParameterSections();
             await Task.WhenAll(config, proxy);
             draft = Clone(await config);
             startupRefresh.Clear();

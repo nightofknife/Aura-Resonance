@@ -41,6 +41,8 @@ internal sealed class RunStatusModel
     private HostTool? _hostTool;
     private long _order;
     private bool _connected;
+    private bool _preparing;
+    private string _startupError = "";
     private bool _hostBusy;
     private bool _connectionLost;
     private bool _notificationPending;
@@ -60,7 +62,7 @@ internal sealed class RunStatusModel
 
         workflow.RuntimeStatusChanged += WorkflowChanged;
         tools.RuntimeStatusChanged += ToolChanged;
-        session.Received += Receive;
+        session.Subscribe(Receive, "state", "progress", "result", "failure");
         session.ErrorReported += (operation, _) =>
         {
             if (operation != "后端连接中断") return;
@@ -190,6 +192,8 @@ internal sealed class RunStatusModel
 
     private RuntimeSnapshot ConnectionStatus() => !_connected
         ? Status("starting", "正在连接执行端", "等待执行端报告状态。")
+        : _preparing ? Status("starting", "正在准备执行端", "可以先编辑工作流和工具参数。")
+        : _startupError.Length > 0 ? Status("failed", "执行端初始化失败", $"请点击刷新目标重试。{_startupError}")
         : _hostBusy ? Status("running", "执行端忙碌", "等待执行端报告当前任务。")
         : Status("idle", "当前空闲", "等待运行工作流程或独立工具。");
 
@@ -215,6 +219,11 @@ internal sealed class RunStatusModel
 
     private void ApplyHostState(JsonObject data)
     {
+        if (data.ContainsKey("runtime_preparing"))
+        {
+            _preparing = Flag(data, "runtime_preparing");
+            _startupError = Text(data, "runtime_error");
+        }
         ApplyRunPause("state", data);
         var fromSnapshot = _connected && data.ContainsKey("root_path");
         if (!fromSnapshot) _hostBusy = Flag(data, "busy") || Flag(data, "workflow_active");

@@ -25,18 +25,18 @@ public partial class MainWindow
             return;
         if (!_update.CanApply)
         {
-            _settings.ShowUpdateRestartIssue("更新器已经退出，请重试下载。");
+            SettingsPage.ShowUpdateRestartIssue("更新器已经退出，请重试下载。");
             return;
         }
         var reason = UpdateRestartBlockReason();
         if (reason.Length > 0)
         {
-            _settings.ShowUpdateRestartIssue(reason);
+            SettingsPage.ShowUpdateRestartIssue(reason);
             return;
         }
         if (_updateHostShutdown is null && (!_startupComplete || _session.HasExited))
         {
-            _settings.ShowUpdateRestartIssue("无法确认执行端状态。请重新打开应用再安装更新。");
+            SettingsPage.ShowUpdateRestartIssue("无法确认执行端状态。请重新打开应用再安装更新。");
             return;
         }
 
@@ -46,7 +46,7 @@ public partial class MainWindow
             return;
         if (!_update.CanApply)
         {
-            _settings.ShowUpdateRestartIssue("更新器已经退出，请重试下载。");
+            SettingsPage.ShowUpdateRestartIssue("更新器已经退出，请重试下载。");
             return;
         }
 
@@ -57,7 +57,7 @@ public partial class MainWindow
         Title = $"{WindowTitle} — 正在准备安装";
         SetRunState("正在退出执行端", "WarningBrush");
         SetStatus("正在确认执行端空闲并安全退出…");
-        _settings.ShowUpdateRestartIssue("正在等待执行端安全退出…");
+        SettingsPage.ShowUpdateRestartIssue("正在等待执行端安全退出…");
         try
         {
             if (_updateHostShutdown is null)
@@ -124,7 +124,7 @@ public partial class MainWindow
             ShellJson.Flag(state, "busy") || ShellJson.Flag(state, "workflow_active") ||
             ShellJson.Flag(state, "stopping") || IsBattleActive(state))
             return "请先等待运行中的工作流程或工具结束，再安装更新。";
-        if (_settings.HasUpdateBlockingDraft || _workflow.HasUpdateBlockingDraft || _tools.HasUpdateBlockingDraft)
+        if (_settings?.HasUpdateBlockingDraft == true || _workflow.HasUpdateBlockingDraft || _tools.HasUpdateBlockingDraft)
             return "请先处理设置、工作流程或工具中未保存的更改，再安装更新。";
         return "";
     }
@@ -173,7 +173,7 @@ public partial class MainWindow
         else
             UpdateRunState();
         SetStatus(message, "WarningBrush");
-        _settings.ShowUpdateRestartIssue(message);
+        SettingsPage.ShowUpdateRestartIssue(message);
     }
 
     private void SetUpdateCloseControls(bool enabled)

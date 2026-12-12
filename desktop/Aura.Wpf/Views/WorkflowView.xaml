@@ -215,6 +215,7 @@
                                         IsEnabled="False" HorizontalAlignment="Left" Margin="0,8,0,0"
                                         Style="{DynamicResource QuietButtonStyle}"/>
                                 <TreeView x:Name="RunTree" BorderThickness="0" Background="Transparent"
+                                          IsVisibleChanged="RunTreeVisibilityChanged"
                                           Margin="-4,6,0,0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                           AutomationProperties.Name="本次运行的任务及子步骤">
                                     <TreeView.Template>

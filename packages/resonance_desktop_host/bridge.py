@@ -18,23 +18,11 @@ from packages.aura_core.observability.logging.coordinator import get_session_des
 
 from packages.resonance_desktop.config_repository import TRADE_PREVIEW_REQUEST_KEYS
 from packages.resonance_desktop.battle_progress import BattleExecutionProgress
+from .tasks import TOOLS_BY_REF
 from packages.resonance_desktop.logic import (
-    AFFIX_REFRESH_PROGRESS_EVENT,
-    AFFIX_REFRESH_PROGRESS_SCHEMA,
-    PC_AFFIX_REFRESH_TASK_REF,
-    PC_AFFIX_REFRESH_READ_TASK_REF,
-    CALCULATION_RECORDING_PROGRESS_EVENT,
-    CALCULATION_RECORDING_PROGRESS_SCHEMA,
-    PC_CALCULATION_RECORDING_TASK_REF,
-    WITCHES_PROGRESS_EVENT,
-    WITCHES_PROGRESS_SCHEMA,
-    PC_WITCHES_TASK_REF,
-    ETERNAL_SCUFFLE_PROGRESS_EVENT,
     DEEP_DIVE_LOOP_PROGRESS_EVENT,
     PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF,
     PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF,
-    ETERNAL_SCUFFLE_PROGRESS_SCHEMA,
-    PC_ETERNAL_SCUFFLE_TASK_REF,
     PC_BATTLE_TASK_REF,
     PC_GAME_NAME,
     PC_TRADE_PREVIEW_TASK_REF,
@@ -68,6 +56,7 @@ class RunnerBridge:
             )
         self._runner_factory = runner_factory
         self._runner: Any | None = None
+        self._retiring_runner = False
         self._use_input_bridge = False
         self._runner_input_bridge = False
         self._target_executable_path = ""
@@ -76,11 +65,8 @@ class RunnerBridge:
         self._closed = False
         self._busy = False
         self._current_cid = ""
-        self._recording_sequence = -1
-        self._witches_sequence = 0
+        self._tool_sequence: int | None = None
         self._battle_execution = BattleExecutionProgress("")
-        self._scuffle_sequence = -1
-        self._affix_sequence = -1
         self._deep_loop_sample: dict[str, Any] = {}
         self._deep_child_sample: dict[str, Any] = {}
         self._deep_opening_sample: dict[str, Any] = {}
@@ -92,6 +78,7 @@ class RunnerBridge:
         self._close_after_battle = False
         self._poll_error_count = 0
         self._input_close_failed = False
+        self._history_auto_refresh = True
         self._ticket_counter = itertools.count(1)
         self._poll_timer: asyncio.TimerHandle | None = None
         self._log_display_id = uuid.uuid4().hex
@@ -183,6 +170,10 @@ class RunnerBridge:
         """Save the desired mode; an active task keeps its existing worker."""
         self._use_input_bridge = bool(enabled)
 
+    def set_history_auto_refresh(self, enabled: bool) -> None:
+        """Allow an on-demand history view to handle refreshes after task completion."""
+        self._history_auto_refresh = bool(enabled)
+
     def set_target_executable_path(self, path: str) -> None:
         self._target_executable_path = path
 
@@ -211,11 +202,72 @@ class RunnerBridge:
     def initialize(self) -> None:
         if self._shutdown_requested.is_set():
             return
-        self._ensure_poll_timer()
         self._log_message("正在加载雷索纳斯任务列表。")
         self.refresh_tasks()
         self.refresh_history()
         self.refresh_target()
+
+    def _startup_settings_changed(self) -> bool:
+        return (self._runner_target_executable_path != self._target_executable_path
+                or self._runner_input_bridge != self._use_input_bridge)
+
+    async def _retire_startup_runner(self) -> None:
+        # If close fails, keep the reference. Retry must reclaim it before
+        # creating a replacement, and shutdown must still be able to reach it.
+        self._retiring_runner = True
+        if hasattr(self._runner, "close"):
+            await asyncio.to_thread(self._runner.close)
+        self._runner = None
+        self._retiring_runner = False
+
+    async def prepare_runtime(self) -> None:
+        """Serialize startup IPC and keep all listeners on the host event loop."""
+        if self._retiring_runner and not self._shutdown_requested.is_set():
+            await self._retire_startup_runner()
+        while not self._shutdown_requested.is_set():
+            runner = self._runner_instance()
+            try:
+                target = await self._prepare_worker(runner)
+            except Exception:
+                if not self._shutdown_requested.is_set():
+                    await self._retire_startup_runner()
+                raise
+            if self._shutdown_requested.is_set():
+                return
+            if self._startup_settings_changed():
+                # A settings save raced with an IPC call. Drain it and switch
+                # workers before publishing readiness for the new settings.
+                await self._retire_startup_runner()
+                continue
+            self._publish_target(target)
+            self._log_message("执行端已就绪。")
+            return
+
+    async def _prepare_worker(self, runner: Any) -> dict[str, Any]:
+        started = time.perf_counter()
+        rows = await asyncio.to_thread(runner.list_tasks, PC_GAME_NAME)
+        if self._shutdown_requested.is_set() or self._startup_settings_changed():
+            return {}
+        logger.info("[Startup] phase=worker_catalog elapsed_ms=%.1f tasks=%d",
+                    (time.perf_counter() - started) * 1000, len(rows))
+        self._emit("tasksLoaded", list(rows))
+        self._log_message(f"已加载 {len(rows)} 个雷索纳斯任务，正在准备识别服务。")
+        started = time.perf_counter()
+        status = await asyncio.to_thread(runner.start)
+        if isinstance(status, dict) and status.get("ready") is False:
+            raise RuntimeError("执行端未完成服务初始化。")
+        if self._shutdown_requested.is_set() or self._startup_settings_changed():
+            return {}
+        logger.info("[Startup] phase=scheduler_ready elapsed_ms=%.1f", (time.perf_counter() - started) * 1000)
+        started = time.perf_counter()
+        try:
+            target = await asyncio.to_thread(runner.target_status, game_name=PC_GAME_NAME)
+        except RuntimeError as exc:
+            # A missing window is a remote error. Broken pipes and timeouts
+            # invalidate the worker and must reach the caller.
+            target = {"ok": False, "game_name": PC_GAME_NAME, "error": str(exc)}
+        logger.info("[Startup] phase=target elapsed_ms=%.1f", (time.perf_counter() - started) * 1000)
+        return target
 
     def refresh_tasks(self) -> None:
         try:
@@ -239,6 +291,9 @@ class RunnerBridge:
             payload = self._runner_instance().target_status(game_name=PC_GAME_NAME)
         except Exception as exc:  # noqa: BLE001
             payload = {"ok": False, "game_name": PC_GAME_NAME, "error": str(exc)}
+        self._publish_target(payload)
+
+    def _publish_target(self, payload: dict[str, Any]) -> None:
         payload = dict(payload or {})
         payload["target_executable_path"] = (
             self._runner_target_executable_path if self._busy else self._target_executable_path
@@ -338,7 +393,8 @@ class RunnerBridge:
             runner = self._runner_instance()
             events = list(runner.poll_events(limit=200, timeout_sec=0.0))
             self._consume_events(events)
-            run = normalize_run_payload(runner.get_run(self._current_cid))
+            read = getattr(runner, "get_run_for_poll", None) or runner.get_run
+            run = normalize_run_payload(read(self._current_cid))
             if extract_status(run) in TERMINAL_STATUSES and not run.get("execution_pending"):
                 # The worker can finish between poll_events and get_run. Drain its final
                 # progress before publishing the result or allowing the next workflow step.
@@ -452,10 +508,7 @@ class RunnerBridge:
         self._set_busy(True)
         self._current_cid = ""
         self._current_item = item
-        self._recording_sequence = -1
-        self._witches_sequence = 0
-        self._scuffle_sequence = -1
-        self._affix_sequence = -1
+        self._tool_sequence = None
         self._cancel_sent = False
         self._timeout_cancel = False
         self._battle_soft_stop_requested = False
@@ -517,6 +570,8 @@ class RunnerBridge:
             self._set_busy(False)
 
     def _consume_events(self, events: list[dict[str, Any]]) -> None:
+        tool = TOOLS_BY_REF.get(self.current_task_ref)
+        stream = tool.progress if tool else None
         is_battle = (self._current_item or {}).get("task_ref") == PC_BATTLE_TASK_REF and bool(self._current_cid)
         if is_battle and self._battle_execution.cid != self._current_cid:
             self._battle_execution = BattleExecutionProgress(self._current_cid)
@@ -539,46 +594,18 @@ class RunnerBridge:
                 if isinstance(payload, dict) and battle.observe(name, payload):
                     nodes_changed = True
                 continue
-            if name == CALCULATION_RECORDING_PROGRESS_EVENT:
+            if stream is not None and name == stream.event:
                 payload = event.get("payload")
                 if not isinstance(payload, dict):
                     continue
                 sequence = payload.get("sequence")
-                if (not self._current_cid
-                        or (self._current_item or {}).get("task_ref") != PC_CALCULATION_RECORDING_TASK_REF
-                        or payload.get("schema") != CALCULATION_RECORDING_PROGRESS_SCHEMA
-                        or payload.get("cid") != self._current_cid
-                        or type(sequence) is not int or sequence <= self._recording_sequence):
+                previous = self._tool_sequence if self._tool_sequence is not None else stream.initial_sequence
+                if (not self._current_cid or payload.get("cid") != self._current_cid
+                        or payload.get("schema") != stream.schema
+                        or type(sequence) is not int or sequence <= previous):
                     continue
-                self._recording_sequence = sequence
-                self._emit("calculationRecordingProgress", dict(event))
-                continue
-            if name == WITCHES_PROGRESS_EVENT:
-                payload = event.get("payload")
-                if not isinstance(payload, dict):
-                    continue
-                sequence = payload.get("sequence")
-                if (not self._current_cid or self.current_task_ref != PC_WITCHES_TASK_REF
-                        or payload.get("schema") != WITCHES_PROGRESS_SCHEMA
-                        or payload.get("cid") != self._current_cid
-                        or type(sequence) is not int or sequence <= self._witches_sequence):
-                    continue
-                self._witches_sequence = sequence
-                self._emit("witchesProgress", dict(event))
-                continue
-            if name == AFFIX_REFRESH_PROGRESS_EVENT:
-                payload = event.get("payload")
-                if not isinstance(payload, dict):
-                    continue
-                sequence = payload.get("sequence")
-                if (not self._current_cid
-                        or (self._current_item or {}).get("task_ref") not in {PC_AFFIX_REFRESH_TASK_REF, PC_AFFIX_REFRESH_READ_TASK_REF}
-                        or payload.get("schema") != AFFIX_REFRESH_PROGRESS_SCHEMA
-                        or payload.get("cid") != self._current_cid
-                        or type(sequence) is not int or sequence <= self._affix_sequence):
-                    continue
-                self._affix_sequence = sequence
-                self._emit("affixRefreshProgress", dict(event))
+                self._tool_sequence = sequence
+                self._emit(stream.signal, dict(event))
                 continue
             if name == DEEP_DIVE_OPENING_PROGRESS_EVENT:
                 if self.current_task_ref == PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF:
@@ -622,20 +649,6 @@ class RunnerBridge:
                             snapshot.update(opening_reward=self._deep_opening_sample["reward"],
                                             opening_sequence=self._deep_opening_sample["sequence"])
                         self._emit("deepDiveLoopProgress", {**event, "payload": snapshot})
-                continue
-            if name == ETERNAL_SCUFFLE_PROGRESS_EVENT:
-                payload = event.get("payload")
-                if not isinstance(payload, dict):
-                    continue
-                sequence = payload.get("sequence")
-                if (not self._current_cid
-                        or (self._current_item or {}).get("task_ref") != PC_ETERNAL_SCUFFLE_TASK_REF
-                        or payload.get("schema") != ETERNAL_SCUFFLE_PROGRESS_SCHEMA
-                        or payload.get("cid") != self._current_cid
-                        or type(sequence) is not int or sequence <= self._scuffle_sequence):
-                    continue
-                self._scuffle_sequence = sequence
-                self._emit("eternalScuffleProgress", dict(event))
                 continue
             if name != TRADE_PROGRESS_EVENT:
                 continue
@@ -779,7 +792,8 @@ class RunnerBridge:
             self._set_busy(False)
             self.close()
             return
-        self.refresh_history()
+        if self._history_auto_refresh:
+            self.refresh_history()
         self.refresh_target()
         self._set_busy(False)
 
@@ -811,10 +825,7 @@ class RunnerBridge:
         self._deep_loop_sample = {}
         self._deep_child_sample = {}
         self._deep_opening_sample = {}
-        self._recording_sequence = -1
-        self._witches_sequence = 0
-        self._scuffle_sequence = -1
-        self._affix_sequence = -1
+        self._tool_sequence = None
         self._current_cid = ""
         self._current_item = None
         self._cancel_sent = False

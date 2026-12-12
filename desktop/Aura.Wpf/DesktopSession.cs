@@ -14,11 +14,15 @@ public sealed class DesktopSession
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(90);
     private readonly Dispatcher _dispatcher;
+    private readonly Dictionary<Action<JsonObject>, string[]> _eventNames = new();
+    private JsonObject? _initialConfig;
     private readonly SemaphoreSlim _writeLock = new(1);
-    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
+    private sealed record PendingRequest(string Command, TaskCompletionSource<JsonObject> Completion);
+    private readonly ConcurrentDictionary<long, PendingRequest> _pending = new();
     private readonly Queue<string> _stderr = new();
     private readonly CancellationTokenSource _streams = new();
     private Process? _process;
+    private Task? _transport;
     private Task? _startup;
     private Task? _exit;
     private Task? _stderrReader;
@@ -26,6 +30,7 @@ public sealed class DesktopSession
     private long _nextId;
     private bool _shuttingDown;
     private bool _disposed;
+    private bool _connected;
 
     public DesktopSession(string rootPath, Dispatcher dispatcher)
     {
@@ -34,14 +39,73 @@ public sealed class DesktopSession
     }
 
     public event Action<JsonObject>? Received;
+
+    // Window-lifetime subscribers opt in by event type. Keep the existing
+    // multicast order and isolate each recipient's mutable JSON as before.
+    internal void Subscribe(Action<JsonObject> listener, params string[] names)
+    {
+        _eventNames.Add(listener, names);
+        Received += listener;
+    }
     public event Action<string>? ConfigSaved;
     internal event Action<string>? NavigationRequested;
     internal event Action<string, Exception>? ErrorReported;
 
     public string RootPath { get; }
     public JsonObject LastState { get; private set; } = new();
+    internal bool PrepareInBackground { get; init; }
+    internal long UiStartedAt { get; init; }
+    private readonly Dictionary<string, long> _startupTimes = new();
+    private bool _timingsSent;
+
+    internal void MarkStartup(string phase)
+    {
+        if (!PrepareInBackground || UiStartedAt == 0 || _timingsSent || _shuttingDown) return;
+        _startupTimes.TryAdd(phase, (long)Stopwatch.GetElapsedTime(UiStartedAt).TotalMilliseconds);
+        if (!_startupTimes.ContainsKey("first_render") || !_startupTimes.ContainsKey("host_connected") ||
+            !_startupTimes.ContainsKey("hotkeys_finished") || !_startupTimes.ContainsKey("editors_finished") ||
+            !_startupTimes.ContainsKey("runtime_finished")) return;
+        _timingsSent = true;
+        _ = ReportStartupAsync();
+    }
+
+    private async Task ReportStartupAsync()
+    {
+        // Estimate the WPF runtime's startup cost after the UI is ready. The
+        // individual UI milestones always use the monotonic OnStartup clock.
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            var start = process.StartTime.ToUniversalTime();
+            var initialization = DateTime.UtcNow - start - Stopwatch.GetElapsedTime(UiStartedAt);
+            if (initialization >= TimeSpan.Zero)
+                _startupTimes["process_init"] = (long)initialization.TotalMilliseconds;
+        }
+        catch (Exception error) { Debug.WriteLine(error.Message); }
+        try { await SendAsync("startup_timings", _startupTimes, TimeSpan.FromSeconds(5)); }
+        catch (Exception error) { Debug.WriteLine(error.Message); } // Diagnostics never block startup.
+    }
+
+    internal bool ConnectionFailed => _startup?.IsFaulted == true || _transportFailure is not null;
+
+    internal string RuntimeBlockReason =>
+        ConnectionFailed ? "后端连接失败，请重新启动应用。" :
+        ShellJson.Flag(LastState, "runtime_preparing") ? "正在准备执行端，可以先编辑参数。" :
+        ShellJson.Text(LastState, "runtime_error").Length > 0 ? "执行端初始化失败，请点击刷新目标重试。" : "";
+
+    internal async Task<JsonObject> ReadInitialConfigAsync(string section)
+    {
+        await StartAsync();
+        if (_initialConfig?[section] is JsonObject initial)
+        {
+            _initialConfig.Remove(section);
+            return initial;
+        }
+        var response = await CallAsync("get_config", new { section });
+        return response["value"] as JsonObject ?? throw new DesktopProtocolException($"无法读取 {section} 设置。");
+    }
     internal bool IsShuttingDown => _shuttingDown;
-    internal bool HasExited => _exit is null || _exit.IsCompleted;
+    internal bool HasExited => _exit?.IsCompleted ?? (_transport is null || _transport.IsCompleted);
     internal int? ExitCode => _process?.HasExited == true ? _process.ExitCode : null;
 
     internal static string FindRoot()
@@ -112,11 +176,36 @@ public sealed class DesktopSession
         return _startup ??= StartCoreAsync();
     }
 
+    // Overlap process creation and Python imports with WPF construction. The
+    // initial state request still waits until the window has subscribed.
+    internal Task StartTransportAsync()
+    {
+        _dispatcher.VerifyAccess();
+        if (_shuttingDown)
+            return Task.FromException(new InvalidOperationException("后端正在退出。"));
+        return _transport ??= OpenTransportAsync();
+    }
+
     private async Task StartCoreAsync()
     {
         await Dispatcher.Yield();
+        await StartTransportAsync();
         if (_shuttingDown)
             throw new InvalidOperationException("后端正在退出。");
+        await SendAsync("get_state", PrepareInBackground ? new { desktop_startup = true } : null, RequestTimeout);
+    }
+
+    private async Task OpenTransportAsync()
+    {
+        _process = await Task.Run(StartHostProcess);
+        _exit = _process.WaitForExitAsync();
+        _process.StandardInput.NewLine = "\n";
+        _stderrReader = ReadStderrAsync(_process.StandardError);
+        _ = ReadMessagesAsync(_process.StandardOutput);
+    }
+
+    private Process StartHostProcess()
+    {
         var installed = IsInstalled(RootPath);
         var host = installed ? PackagedHostPath(RootPath) : FindSourcePython();
 
@@ -143,20 +232,7 @@ public sealed class DesktopSession
         info.Environment["PYTHONNOUSERSITE"] = "1";
         info.Environment["AURA_BASE_PATH"] = RootPath;
 
-        _process = Process.Start(info) ?? throw new InvalidOperationException("无法启动 Python 后端。");
-        _process.StandardInput.NewLine = "\n";
-        _exit = _process.WaitForExitAsync();
-        _stderrReader = ReadStderrAsync(_process.StandardError);
-        _ = ReadMessagesAsync(_process.StandardOutput);
-        var state = await SendAsync("get_state", null, RequestTimeout);
-        if (state["busy"] is not JsonValue busy || !busy.TryGetValue<bool>(out _) ||
-            state["workflow_active"] is not JsonValue workflow || !workflow.TryGetValue<bool>(out _) ||
-            state["tasks"] is not JsonArray)
-        {
-            throw new DesktopProtocolException("Python 后端返回的启动状态与桌面协议不兼容。");
-        }
-
-        Publish(new JsonObject { ["event"] = "state", ["data"] = state.DeepClone() });
+        return Process.Start(info) ?? throw new InvalidOperationException("无法启动 Python 后端。");
     }
 
     private string FindSourcePython()
@@ -181,9 +257,9 @@ public sealed class DesktopSession
 
         // Persistence requests report their actual outcome before the caller rolls back UI state.
         var timeout = command == "save_config" ? Timeout.InfiniteTimeSpan : RequestTimeout;
+        if (command == "save_config")
+            _initialConfig = null;
         var result = await SendAsync(command, args, timeout);
-        if (command == "get_state")
-            Publish(new JsonObject { ["event"] = "state", ["data"] = result.DeepClone() });
         if (command == "save_config")
         {
             var fields = args as JsonObject ?? JsonSerializer.SerializeToNode(args) as JsonObject;
@@ -203,20 +279,34 @@ public sealed class DesktopSession
         return result;
     }
 
-    internal Task RequestShutdownAsync(bool force)
+    private async Task WaitForLaunchAsync()
+    {
+        // A close may arrive before Process.Start has returned. Only wait for
+        // ownership of the pipes, never for the potentially slow get_state.
+        if (_transport is null) return;
+        try { await _transport; }
+        catch (Exception) when (_process is null) { } // StartAsync reports the launch failure.
+    }
+
+    internal async Task RequestShutdownAsync(bool force)
     {
         _dispatcher.VerifyAccess();
         _shuttingDown = true;
-        return _process is null || HasExited
-            ? Task.CompletedTask
-            : SendAsync("shutdown", new { force }, force ? RequestTimeout : Timeout.InfiniteTimeSpan);
+        await WaitForLaunchAsync();
+        if (_process is not null && !HasExited)
+            await SendAsync("shutdown", new { force }, force ? RequestTimeout : Timeout.InfiniteTimeSpan);
     }
 
-    internal Task WaitForExitAsync() => _exit ?? Task.CompletedTask;
+    internal async Task WaitForExitAsync()
+    {
+        await WaitForLaunchAsync();
+        if (_exit is not null) await _exit;
+    }
 
     internal async Task ReclaimHostAsync()
     {
         _dispatcher.VerifyAccess();
+        await WaitForLaunchAsync();
         if (_process is null || HasExited)
             return;
         var packagedWorker = IsInstalled(RootPath)
@@ -246,7 +336,7 @@ public sealed class DesktopSession
             ?? throw new ArgumentException("命令参数必须为 JSON 对象。", nameof(args));
         var request = new JsonObject { ["id"] = id, ["command"] = command, ["args"] = arguments };
         var completion = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending.TryAdd(id, completion);
+        _pending.TryAdd(id, new PendingRequest(command, completion));
         try
         {
             using var deadline = new CancellationTokenSource(timeout);
@@ -324,8 +414,9 @@ public sealed class DesktopSession
         {
             throw new DesktopProtocolException("Python 后端返回的响应缺少请求编号或状态。");
         }
-        if (!_pending.TryGetValue(id, out var completion))
+        if (!_pending.TryGetValue(id, out var request))
             return;
+        var completion = request.Completion;
         if (!ok)
         {
             completion.TrySetException(new DesktopCommandException(
@@ -333,6 +424,26 @@ public sealed class DesktopSession
         }
         else if (message["result"] is JsonObject result)
         {
+            // Publish on the reader's dispatcher turn. A later ready event must
+            // never be overwritten by the continuation of an earlier request.
+            if (request.Command == "get_state")
+            {
+                if (!_connected)
+                {
+                    if (result["busy"] is not JsonValue busy || !busy.TryGetValue<bool>(out _) ||
+                        result["workflow_active"] is not JsonValue workflow || !workflow.TryGetValue<bool>(out _) ||
+                        result["tasks"] is not JsonArray)
+                    {
+                        completion.TrySetException(new DesktopProtocolException("Python 后端返回的启动状态与桌面协议不兼容。"));
+                        return;
+                    }
+                    _connected = true;
+                    _initialConfig = result["initial_config"] as JsonObject;
+                    result.Remove("initial_config");
+                    MarkStartup("host_connected");
+                }
+                Publish(new JsonObject { ["event"] = "state", ["data"] = result.DeepClone() });
+            }
             completion.TrySetResult(result);
         }
         else
@@ -343,19 +454,26 @@ public sealed class DesktopSession
 
     private void Publish(JsonObject message)
     {
-        if (ShellJson.Text(message, "event") == "state" && message["data"] is JsonObject state)
+        var name = ShellJson.Text(message, "event");
+        if (name == "state" && message["data"] is JsonObject state)
         {
-            var merged = (JsonObject)LastState.DeepClone();
+            var merged = new JsonObject();
+            foreach (var (key, previous) in LastState)
+                if (!state.ContainsKey(key)) merged[key] = previous?.DeepClone();
             foreach (var (key, value) in state)
                 merged[key] = value?.DeepClone();
             LastState = merged;
+            if (state["runtime_preparing"] is JsonValue preparing && preparing.TryGetValue<bool>(out var pending) && !pending)
+                MarkStartup("runtime_finished");
         }
 
         foreach (var listener in Received?.GetInvocationList() ?? [])
         {
             try
             {
-                ((Action<JsonObject>)listener)((JsonObject)message.DeepClone());
+                var receive = (Action<JsonObject>)listener;
+                if (!_eventNames.TryGetValue(receive, out var names) || Array.IndexOf(names, name) >= 0)
+                    receive((JsonObject)message.DeepClone());
             }
             catch (Exception error)
             {
@@ -383,8 +501,8 @@ public sealed class DesktopSession
 
     private void CompletePending(Exception error)
     {
-        foreach (var completion in _pending.Values)
-            completion.TrySetException(error);
+        foreach (var request in _pending.Values)
+            request.Completion.TrySetException(error);
     }
 
     private async Task ReadStderrAsync(StreamReader reader)
