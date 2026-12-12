@@ -110,7 +110,8 @@ internal sealed partial class WitchesSceneView : Border
             _sample = new();
             return;
         }
-        var reset = _sample.Count == 0 || Field(sample, "cid") != Field(_sample, "cid");
+        var reset = _sample.Count == 0 || Field(sample, "cid") != Field(_sample, "cid")
+                    || Int(sample["run_index"]) != Int(_sample["run_index"]);
         var changed = reset || !JsonNode.DeepEquals(_sample["decision"], sample["decision"]);
         var redraw = changed || !JsonNode.DeepEquals(data, _data) || sample["boss_times"]?.ToString() != _sample["boss_times"]?.ToString()
                      || !JsonNode.DeepEquals(sample["damage"], _sample["damage"]);

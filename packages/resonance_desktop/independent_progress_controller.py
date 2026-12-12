@@ -33,9 +33,9 @@ class IndependentProgressController:
         data = payload.get("payload", payload)
         if not isinstance(data, Mapping):
             return
-        if task_id == "consciousness_deep_dive":
-            # Each observation describes one board (or one loop iteration).
-            # Missing planner or roster evidence invalidates the previous sample.
+        if task_id in {"consciousness_deep_dive", "witches"}:
+            # Each observation describes one board or run. Never carry decisions
+            # or rewards from the previous run into a fresh observation.
             self._payload = dict(data)
         else:
             self._payload.update(data)
@@ -44,7 +44,10 @@ class IndependentProgressController:
     def finish(self, task_id: str, payload: Mapping, state: str = "success") -> None:
         if task_id != self.active_task_id:
             return
-        self._payload.update(payload)
+        if task_id == "witches" and "run_index" in payload:
+            self._payload = dict(payload)
+        else:
+            self._payload.update(payload)
         self._render(task_id, state)
         self.active_task_id = ""
         self.mode = ""

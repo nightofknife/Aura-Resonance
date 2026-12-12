@@ -5,18 +5,25 @@ witches_pc:
     role: user_task
     entry_point: true
     concurrency: exclusive
-    description: 使用桥接器查看当前状态，或开始、接续一局奇妙巡游。默认只读。
+    description: 使用桥接器查看当前状态，或按设定局数完成奇妙巡游。默认只读。
     inputs:
       - name: mode
         type: enum
         enum: [inspect, run]
         required: false
         default: inspect
-        description: inspect 只读查看，run 接续或开始一局，最多消耗一张现有许可。
+        description: inspect 只读查看，run 优先接续已有对局，每新开一局使用一张现有许可。
+      - name: run_count
+        type: number
+        strict_integer: true
+        default: 1
+        min: 1
+        max: 9999
+        description: 巡游总局数，含接续的对局。仅通关并返回活动首页后继续，许可不足或未通关时停止。
       - name: strategy
         type: dict
         default: {}
-        description: 单局巡游策略。未排序的项目按内置评分选择，首领伤害目标使用实际伤害值。
+        description: 各局共用的巡游策略。未排序的项目按内置评分选择，首领伤害目标使用实际伤害值。
         properties:
           preset: {name: preset, type: enum, enum: [balanced, tokens, score, energy, custom]}
           route_priority:
@@ -54,6 +61,7 @@ witches_pc:
       timeout: -1
       params:
         mode: "{{ inputs.mode }}"
+        run_count: "{{ inputs.run_count }}"
         strategy: "{{ inputs.strategy | default({}) }}"
   returns:
     witches: "{{ nodes.run.output }}"

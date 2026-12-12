@@ -204,7 +204,7 @@ def _record(p: Mapping, inputs: Mapping, state: str) -> dict:
 def _witches(p: Mapping, inputs: Mapping, state: str) -> dict:
     inspect = (p.get("mode") or inputs.get("mode", "inspect")) == "inspect"
     title = {"idle": "等待查看书林迷津", "cancelled": "书林迷津已停止", "failed": "书林迷津未完成",
-             "success": "已读取当前状态" if inspect else "本局已结算"}.get(state, "正在读取书林迷津")
+             "success": "已读取当前状态" if inspect else "巡游已结算"}.get(state, "正在读取书林迷津")
     if state in {"running", "success"}:
         title = p.get("message") or title
     fields = (("剩余许可", "tickets"), ("行动点", "stamina"), ("战斗精力", "energy"),
@@ -231,8 +231,13 @@ def _witches(p: Mapping, inputs: Mapping, state: str) -> dict:
         recent = [d["title"] for d in parade["history"][:3] if isinstance(d, Mapping) and d.get("title")]
         if recent:
             rows.append(("此前选择", " → ".join(reversed(recent))))
-    return _view(title, rows, note=_error(p) if state == "failed" else "",
-                 meter=("迷宫层数", p.get("floor"), 20, "层"))
+    meter = ("迷宫层数", p.get("floor"), 20, "层")
+    target = p.get("run_count", inputs.get("run_count"))
+    if not inspect and type(target) is int and target > 1:
+        meter = ("已完成巡游", p.get("completed_runs", 0), target, "局")
+        if type(p.get("floor")) is int:
+            rows.insert(0, ("迷宫层数", f"{p['floor']} / 20"))
+    return _view(title, rows, note=_error(p) if state == "failed" else "", meter=meter)
 
 
 def _affix(p: Mapping, inputs: Mapping, state: str) -> dict:

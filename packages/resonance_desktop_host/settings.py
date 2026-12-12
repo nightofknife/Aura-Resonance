@@ -17,7 +17,7 @@ from packages.resonance_shared.deep_dive_run_limits import (
 )
 from packages.resonance_shared.deep_dive_run_strategy import ENCOUNTER_THEN_INSPIRATION, normalize_run_strategy
 from packages.resonance_shared.deep_dive_shop import normalize_shop_policy
-from packages.resonance_shared.witches_strategy import normalize_witches_strategy
+from packages.resonance_shared.witches_strategy import normalize_witches_strategy, validate_witches_run_count
 
 
 GAME_NAME = "雷索纳斯"
@@ -46,7 +46,7 @@ TOOL_KEYS = {
     "eternal_scuffle": ("eternal_scuffle/coins_per_run", "eternal_scuffle/run_count", config.SCUFFLE_PRIORITIES_KEY),
     "calculation_recording": ("calculation_recording/target_progress",),
     "island_decoration": ("island_decoration/options_json",),
-    "witches": ("witches/strategy_json",),
+    "witches": ("witches/strategy_json", "witches/run_count"),
     "deep_dive": ("deep_dive/battle_retry_limit", "deep_dive/count_failed_runs", "deep_dive/strategy"),
 }
 TOOL_ALIASES = {"player_data_refresh": "player_data", "consciousness_deep_dive": "deep_dive"}
@@ -239,10 +239,15 @@ class Settings:
             except ValueError:
                 return _island_decoration_options({})
         if task_id == "witches":
-            raw = self.storage.value(TOOL_KEYS[task_id][0], "{}")
+            strategy_key, count_key = TOOL_KEYS[task_id]
+            raw = self.storage.value(strategy_key, "{}")
+            try:
+                count = validate_witches_run_count(int(str(self.storage.value(count_key, 1))))
+            except ValueError:
+                count = 1
             for candidate in (raw, "{}"):
                 try:
-                    return normalize_witches_strategy(json.loads(str(candidate)))
+                    return {**normalize_witches_strategy(json.loads(str(candidate))), "run_count": count}
                 except ValueError:
                     continue
             # Keep other tools available if this activity's data files are missing.
@@ -385,7 +390,10 @@ class Settings:
             canonical = TOOL_ALIASES.get(key, key)
             saved, patch_values = self._tool(canonical), object_value(value, key)
             if canonical == "witches":
-                changes[canonical] = normalize_witches_strategy(patch_values, saved=saved)
+                strategy = dict(patch_values)
+                saved_count = saved.pop("run_count", 1)
+                count = validate_witches_run_count(strategy.pop("run_count", saved_count))
+                changes[canonical] = {**normalize_witches_strategy(strategy, saved=saved), "run_count": count}
             else:
                 changes[canonical] = {**saved, **patch_values}
         with self.storage.transaction():
@@ -401,7 +409,10 @@ class Settings:
         elif task_id == "island_decoration":
             self.storage.setValue(TOOL_KEYS[task_id][0], json.dumps(_island_decoration_options(value)))
         elif task_id == "witches":
-            self.storage.setValue(TOOL_KEYS[task_id][0], json.dumps(value, ensure_ascii=False))
+            strategy_key, count_key = TOOL_KEYS[task_id]
+            strategy = dict(value)
+            self.storage.setValue(count_key, strategy.pop("run_count"))
+            self.storage.setValue(strategy_key, json.dumps(strategy, ensure_ascii=False))
         elif task_id == "deep_dive":
             strategy = normalize_run_strategy(value["strategy"])
             retries = integer(value["battle_retry_limit"], 0, 2_147_483_647, "每场最多重打次数")

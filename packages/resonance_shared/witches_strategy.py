@@ -1,4 +1,4 @@
-"""Witches2 strategy presets, shared by the desktop host and single-run action."""
+"""Witches2 run settings shared by the desktop host and the game plan."""
 
 from __future__ import annotations
 
@@ -19,6 +19,12 @@ _LISTS = {
     "flame_priority": ("flames", "火焰优先级"),
     "tea_priority": ("tea", "茶歇优先级"),
 }
+
+
+def validate_witches_run_count(value: Any) -> int:
+    if type(value) is not int or not 1 <= value <= 9999:
+        raise ValueError("巡游局数必须是 1～9999 的整数。")
+    return value
 
 
 @lru_cache(maxsize=4)

@@ -115,11 +115,13 @@ internal static class ProtocolPeer
                     Event("result", foreign);
                     result = new { };
                     break;
+                case "test_witches_progress":
                 case "test_dive_progress":
                     var progress = active.DeepClone().AsObject();
                     progress["phase"] = "event";
-                    progress["name"] = "task.resonance_pc_deep_dive_loop_progress";
-                    progress["task_id"] = "consciousness_deep_dive";
+                    var witches = command == "test_witches_progress";
+                    progress["name"] = witches ? "task.resonance_pc_witches_progress" : "task.resonance_pc_deep_dive_loop_progress";
+                    progress["task_id"] = witches ? "witches" : "consciousness_deep_dive";
                     progress["payload"] = args["sample"]!.DeepClone();
                     Event("progress", progress);
                     result = new { };
@@ -133,7 +135,7 @@ internal static class ProtocolPeer
                     {
                         var receipt = active.DeepClone().AsObject();
                         receipt["status"] = terminal;
-                        receipt["business"] = new JsonObject { ["success"] = !cancelRequested };
+                        receipt["business"] = args["business"]?.DeepClone() ?? new JsonObject { ["success"] = !cancelRequested };
                         Event("result", receipt);
                     }
                     active.Clear();

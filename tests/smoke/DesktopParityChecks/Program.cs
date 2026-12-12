@@ -94,6 +94,7 @@ internal static partial class Program
             var tools = new ToolsView(session);
             await CheckWorkflow(window, session, workflow, tools);
             await CheckTools(window, session, workflow, tools);
+            await CheckWitches(window, session);
             Require(errors.Count == 0, string.Join(Environment.NewLine, errors));
             Console.WriteLine("WPF settings, freight startup options, workflow ordering, freight preview, tools, cancellation and busy locks passed.");
         }

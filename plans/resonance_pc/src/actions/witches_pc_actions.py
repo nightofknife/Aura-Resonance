@@ -1,4 +1,4 @@
-"""Observe the current Witches2 page or complete at most one labyrinth run."""
+"""Observe the current Witches2 page or play a bounded number of labyrinth runs."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ from packages.aura_core.observability.logging.core_logger import current_cid, lo
 from packages.aura_core.observability.runtime_trace import log_event
 from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
 from packages.aura_core.utils.exceptions import StopTaskException
-from packages.resonance_shared.witches_strategy import normalize_witches_strategy, witches_catalog
+from packages.resonance_shared.witches_strategy import (
+    normalize_witches_strategy, validate_witches_run_count, witches_catalog,
+)
 
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._witches_decisions import Parade, boss_decision
@@ -60,6 +62,7 @@ _REASONS = {
     "unknown_panel": "未识别当前界面，已停止操作。",
     "unexpected_prompt": "发现未预期的确认弹窗，已停止操作。",
     "unexpected_home": "未确认最终结算就回到活动首页，已停止，避免再次入场。",
+    "unexpected_run": "下一局开始前活动页面或对局状态已变化，已停止。",
     "no_progress": "页面长时间未变化，已停止，未重复提交。",
     "action_limit": "本局操作次数达到保护上限，已停止。",
     "stale_session": "桥接会话已变化，已停止本次巡游。",
@@ -130,16 +133,26 @@ class _Stop(Exception):
 class _Run:
     def __init__(self, mode, bridge, event_bus, cid):
         self.mode, self.bridge, self.bus = mode, bridge, event_bus
-        self.run_id = uuid4().hex
         self.cid = cid
-        self.sequence = self.actions = 0
+        self.run_count = 1
+        self.sequence = self.completed_runs = 0
+        self.started_at = time.monotonic()
+        self.generation = None
+        self.strategy = self.parade = None
+        self._start_round()
+
+    def _start_round(self):
+        # The bridge permits one ticket confirmation per run_id. Only rotate it
+        # after a verified win and return to the idle activity page.
+        self.run_index = self.completed_runs + 1
+        self.run_id = uuid4().hex
+        self.actions = 0
         self.scene = "unknown"
         self.metrics = {}
         self.snapshot = {}
         self.layout = {}
         self.convoy_path = set()
         self.route = []
-        self.started_at = time.monotonic()
         self.opened = self.started = self.caught = False
         self.ticket_before = None
         self.ticket_checked = False
@@ -152,8 +165,8 @@ class _Run:
         self.pending_grid = None
         self.last_request = None
         self.retries = 0
-        self.parade = None
-        self.strategy = None
+        if self.parade is not None:
+            self.parade = Parade(self.strategy, self.parade.catalog)
         self.plan = None
         self.boss_reason = ""
 
@@ -164,8 +177,15 @@ class _Run:
     async def report(self, message, status="running", reason=None):
         self.sequence += 1
         s = self.snapshot
+        if self.run_count > 1:
+            if status == "running" and self.completed_runs < self.run_index:
+                message = f"第 {self.run_index}/{self.run_count} 局 · {message}"
+            else:
+                message = f"已完成 {self.completed_runs}/{self.run_count} 局 · {message}"
         payload = dict(schema=_SCHEMA, mode=self.mode, cid=self.cid, sequence=self.sequence,
                        scene=self.scene, status=status, message=message, **self.metrics)
+        if self.mode == "run":
+            payload.update(run_index=self.run_index, run_count=self.run_count, completed_runs=self.completed_runs)
         fields = ("grid_id", "event_id", "dialog_id", "level_id", "panel_url", "wait_reason", "native_auto",
                   "revision", "energy", "energy_cost", "joined", "gift_tickets", "bought_tickets", "battle_frame",
                   "chain_index", "chain_total", "chain_energy_left", "time_limit_sec", "battle_type", "book_source",
@@ -174,7 +194,7 @@ class _Run:
                   "pending_event_id", "incoming_seal", "copy_score", "converted_slot", "lantern_item_id")
         payload.update({k: s[k] for k in fields if k in s})
         payload.update(action_count=self.actions, elapsed_sec=int(time.monotonic() - self.started_at))
-        if status != "running" and self.route:
+        if (status != "running" or self.completed_runs == self.run_index) and self.route:
             payload["route"] = list(self.route)
         if self.parade:
             payload["parade"] = self.parade.view(self.route, self.layout)
@@ -259,6 +279,12 @@ class _Run:
         rows = s["rows"]
         self.plan = None
         self.boss_reason = ""
+        # Only the first run may resume an existing game. Later runs must pass
+        # through our own entry and ticket confirmation before playing.
+        if self.run_index > 1 and not self.ticket_checked:
+            expected = "ticket_confirm" if self.opened else "home"
+            if self.scene != expected or s.get("joined") is not False:
+                raise _Stop("unexpected_run")
         if self.scene == "home":
             if self.opened or (self.started and not s.get("joined")):
                 raise _Stop("unexpected_home")
@@ -281,7 +307,7 @@ class _Run:
                         and _find(rows, "open_books")):
                     return _find(rows, "open_books")
             plan = self.plan = plan_move(s, self.layout, self.caught, self.strategy["route_priority"])
-            log_event("witches.route", cid=self.cid, floor=s["floor"], grid_id=s.get("grid_id"),
+            log_event("witches.route", cid=self.cid, run_index=self.run_index, floor=s["floor"], grid_id=s.get("grid_id"),
                       target=plan.move and plan.move["id"], energy=s.get("energy"), planned_energy=plan.energy,
                       convoy_grid=plan.convoy_grid, arm_lantern=plan.arm_lantern)
             if plan.arm_lantern:
@@ -361,7 +387,33 @@ class _Run:
             self.outcome = s["outcome"]
 
     async def execute(self):
-        last, stable, generation, auto_off = None, None, None, None
+        while True:
+            s = await self._play_round()
+            if self.mode == "inspect":
+                reason = s.get("wait_reason")
+                note = ""
+                if reason == "battle_in_progress":
+                    note = "，自动战斗已关闭" if s.get("native_auto") is False else ""
+                elif reason:
+                    note = " · " + _REASONS.get(reason, f"等待页面就绪（{reason}）")
+                elif self.scene == "home":
+                    note = "，已有对局可接续" if s.get("joined") else "，当前没有未完成的对局"
+                result = await self.report(f"只读查看 · {_scene_label(s)}{note}", "completed")
+                result["snapshot"] = s
+                return result
+            if self.outcome != "win":
+                return await self.report("本局未通关，已返回活动首页。", "failed", "run_lost")
+            self.completed_runs += 1
+            if self.completed_runs == self.run_count:
+                return await self.report("巡游已结算，已返回活动首页。", "completed")
+            if s.get("wait_reason") == "no_tickets" or s.get("tickets") == 0:
+                raise _Stop("no_tickets")
+            await self.report("本局已结算，准备下一局。")
+            _check_cancel()
+            self._start_round()
+
+    async def _play_round(self):
+        last, stable, auto_off = None, None, None
         unavailable_since = None
         changed_at = heartbeat = last_progress = time.monotonic()
         while True:
@@ -385,9 +437,9 @@ class _Run:
                 continue
             unavailable_since = None
             _check_cancel()
-            if generation is not None and generation != s["session_generation"]:
+            if self.generation is not None and self.generation != s["session_generation"]:
                 raise _Stop("stale_session")
-            generation = s["session_generation"]
+            self.generation = s["session_generation"]
             self.observe(s)
             scene = self.scene
             label = _scene_label(s)
@@ -399,20 +451,11 @@ class _Run:
                     continue
                 if scene == "unknown":
                     raise _Stop(reason or "unknown_panel")
-                note = ""
-                if reason == "battle_in_progress":
-                    note = "，自动战斗已关闭" if s.get("native_auto") is False else ""
-                elif reason:
-                    note = " · " + _REASONS.get(reason, f"等待页面就绪（{reason}）")
-                elif scene == "home":
-                    note = "，已有对局可接续" if s.get("joined") else "，当前没有未完成的对局"
-                result = await self.report(f"只读查看 · {label}{note}", "completed")
-                result["snapshot"] = s
-                return result
-            if scene == "home" and self.outcome and not s.get("joined"):
-                if self.outcome != "win":
-                    return await self.report("本局未通关，已返回活动首页。", "failed", "run_lost")
-                return await self.report("本局已结算，已返回活动首页。", "completed")
+                return s
+            # During loading the homepage can briefly have no run data at all.
+            if (scene == "home" and self.outcome and s.get("joined") is False
+                    and (s["status"] == "ready" or reason == "no_tickets")):
+                return s
             if self.actions >= 450:
                 raise _Stop("action_limit")
             now = time.monotonic()
@@ -441,7 +484,7 @@ class _Run:
                 _check_cancel()
                 request = uuid4().hex
                 self.last_request = {"action": row["action"], "id": row["id"], "request_id": request}
-                log_event("witches.action", cid=self.cid, scene=scene, revision=s["revision"],
+                log_event("witches.action", cid=self.cid, run_index=self.run_index, scene=scene, revision=s["revision"],
                           floor=self.metrics.get("floor"), grid_id=s.get("grid_id"), choice=row, **self.last_request)
                 response = await self.bridge.run_async(self.bridge.execute_witches_action, self.run_id, s, row, request,
                                                        strategy=self.strategy)
@@ -459,15 +502,20 @@ class _Run:
 
 
 @action_info(name="resonance_pc.run_witches", public=True, read_only=False,
-             description="Inspect or complete a single Witches book labyrinth run via the input bridge.")
+             description="Inspect or complete the requested number of Witches book labyrinth runs via the input bridge.")
 @requires_services(app="plans/aura_base/app", event_bus="core/event_bus")
-async def run_witches(mode: str = "inspect", strategy: dict | None = None, app=None, event_bus=None, context=None) -> dict:
+async def run_witches(mode: str = "inspect", strategy: dict | None = None, run_count: int = 1,
+                      app=None, event_bus=None, context=None) -> dict:
     bridge = getattr(getattr(app, "controller", None), "bridge", None)
     cid = context.data.get("cid") if context is not None else current_cid()
     task = _Run(mode, bridge, event_bus, str(cid or ""))
     if mode not in ("inspect", "run"):
-        return await task.report("请选择只读查看或运行一局。", "blocked", "invalid_mode")
+        return await task.report("请选择只读查看或奇妙巡游。", "blocked", "invalid_mode")
     if mode == "run":
+        try:
+            task.run_count = validate_witches_run_count(run_count)
+        except ValueError as exc:
+            return await task.report(str(exc), "blocked", "invalid_run_count")
         try:
             task.configure(strategy)
         except (ValueError, OSError, KeyError, TypeError) as exc:
