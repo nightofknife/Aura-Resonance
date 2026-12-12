@@ -6,6 +6,7 @@ This section is for maintaining the Resonance plan, GUI and release package.
 - [Aura 桌面端与运行时优化方案](./desktop-runtime-optimization-roadmap.md)
 - [桌面端优化实测、日志读法与回归范围](./desktop-runtime-optimization-results.md)
 - [PC 跑商分段计时、复用条件与验证范围](./resonance-pc-trade-timing-20261212.md)
+- [PC 用户数据刷新、分项保存与扫描验证](./resonance-pc-player-refresh.md)
 - [PC Refactoring Contract Baseline](./resonance-pc-refactoring-contract-baseline.md)
 - [Framework OCR](./ocr-service.md)
 - [Public Observation Service](./observation-service.md)

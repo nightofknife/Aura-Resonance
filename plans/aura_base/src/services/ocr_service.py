@@ -168,6 +168,18 @@ class OcrService:
             )
         )
 
+    def recognize_lines(self, images: list[np.ndarray]) -> list[OcrResult]:
+        """Batch upright recognition-only inputs in order, including unrecognized lines."""
+        if not images:
+            return []
+        return self._submit_to_loop_and_wait(self._recognize_lines_async(images))
+
+    async def _recognize_lines_async(self, images: list[np.ndarray]) -> list[OcrResult]:
+        engine = await self._get_engine_async()
+        async with self._ocr_semaphore:
+            lines = await asyncio.to_thread(engine.recognize_lines, images)
+        return [OcrResult(found=bool(text), text=text, confidence=score) for text, score in lines]
+
     def recognize_all(
         self, source_image: np.ndarray, *, recognition_only: bool = False,
         det_resize_long: int | None = None,

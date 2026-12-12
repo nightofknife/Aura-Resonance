@@ -135,15 +135,34 @@ class ProfileDetailsReader:
         if getattr(result, "success", True) is False:
             raise _recognition_error(step, "点击回执", "template", "unconfirmed", f"{step}时游戏未接受点击。")
 
-    def _text(self, frame, region, scope):
-        scope.checkpoint()
+    @staticmethod
+    def _crop_line(frame, region):
         pixels = frame.crop(region).rgb_image()
-        image = cv2.resize(pixels, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        result = self.ocr.recognize_text(image, recognition_only=True, use_textline_orientation=False)
-        scope.checkpoint()
+        return cv2.resize(pixels, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+
+    @staticmethod
+    def _line_text(result):
         if not result.confidence >= .84:
             return ""
         return "".join(unicodedata.normalize("NFKC", str(result.text or "")).split())
+
+    def _text(self, frame, region, scope):
+        scope.checkpoint()
+        result = self.ocr.recognize_text(self._crop_line(frame, region), recognition_only=True,
+                                         use_textline_orientation=False)
+        scope.checkpoint()
+        return self._line_text(result)
+
+    def _column(self, frame, regions, scope):
+        batch = getattr(self.ocr, "recognize_lines", None)
+        if not callable(batch):
+            return [self._text(frame, region, scope) for region in regions]
+        scope.checkpoint()
+        results = batch([self._crop_line(frame, region) for region in regions])
+        scope.checkpoint()
+        if len(results) != len(regions):
+            return [""] * len(regions)
+        return [self._line_text(result) for result in results]
 
     def _read_values(self, keys, *, include_city_total=False):
         regions = [_COLLAPSE.roi, *(_FIELD_REGIONS[key] for key in keys)]
@@ -185,10 +204,13 @@ class ProfileDetailsReader:
         if not centers or any(not 41 <= after - before <= _CITY_MAX_ROW_GAP
                               for before, after in zip(centers, centers[1:])):
             return None
+        # Equal-width crops per batch keep the same input geometry as single-line OCR.
+        names = self._column(frame, [(762, cy - 12, 255, 24) for cy in centers], scope)
+        scores = self._column(frame, [(1030, cy - 12, 130, 24) for cy in centers], scope)
         rows = []
-        for cy in centers:
-            name = _city_label(self._text(frame, (762, cy - 12, 255, 24), scope))
-            value = _integer(self._text(frame, (1030, cy - 12, 130, 24), scope))
+        for label, score in zip(names, scores, strict=True):
+            name = _city_label(label)
+            value = _integer(score)
             if name is None or value is None:
                 return None
             rows.append((name, value))
@@ -228,6 +250,9 @@ class ProfileDetailsReader:
             if stationary >= 2:
                 if len(collected) == len(first.rows) and first.centers[-1] >= _CITY_VIEW_BOTTOM - 25:
                     raise _recognition_error("读取城市声望", "后续城市", "text", "unconfirmed", "首屏排满但向下拖动后未出现后续城市。")
+                if total is not None and sum(collected.values()) != total:
+                    raise _recognition_error("读取城市声望", "声望总和", "text", "unconfirmed",
+                                             "已读城市声望之和与个人详情不一致。")
                 return collected
             previous = following
         raise _recognition_error("读取城市声望", "列表底部", "text", "unconfirmed", "城市声望列表未确认到达底部。")

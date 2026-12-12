@@ -18,6 +18,9 @@ import numpy as np
 from packages.aura_core.utils.exceptions import StopTaskException
 from packages.aura_core.observability.logging.core_logger import logger
 
+from ._player_catalog_search import CatalogSearch, find_catalog_matches
+from ._player_grid import next_grid, stable_grid
+
 
 Region = Tuple[int, int, int, int]
 
@@ -268,6 +271,7 @@ def load_inventory_digit_catalog(
             "white_min": white_min,
             "white_min_candidates": white_min_candidates,
             "_templates": templates,
+            "_digit_masks": _pack_digit_templates(templates),
             "_template_paths": template_paths,
         }
     )
@@ -631,6 +635,16 @@ def _resolve_inventory_template_paths(
     catalog["_template_paths"] = resolved_paths
     if _catalog_category(catalog) == "materials":
         catalog["_template_images"] = resolved_images
+    elif callable(getattr(vision, "find_templates_batch", None)):
+        # Keep the two passes on the exact same snapshot of each asset. The
+        # native VisionService path would also convert decoded BGR(A) to RGB.
+        rgb = [cv2.cvtColor(im, cv2.COLOR_BGR2RGB) for im in resolved_images
+               if im.ndim == 3 and im.shape[2] in (3, 4)]
+        if len(rgb) == len(resolved_images):
+            search = CatalogSearch.prepare(_catalog_category(catalog), rgb, layout)
+            if search is not None:
+                catalog["_search"] = search
+                catalog["_template_images"] = rgb
     return resolved_paths
 
 
@@ -869,33 +883,14 @@ def normalize_quantity_digit(
     return canvas
 
 
-def _digit_dice_score(left: np.ndarray, right: np.ndarray) -> float:
-    left_mask = left > 0
-    right_mask = right > 0
-    denominator = int(left_mask.sum()) + int(right_mask.sum())
-    if denominator == 0:
-        return 0.0
-    return float(2 * np.logical_and(left_mask, right_mask).sum() / denominator)
+def _digit_mask(pixels: np.ndarray) -> tuple[int, int]:
+    bits = int.from_bytes(np.packbits(pixels > 0).tobytes(), "big")
+    return bits, bits.bit_count()
 
 
-def _shifted_digit_score(
-    glyph: np.ndarray,
-    template: np.ndarray,
-    tolerance: int,
-) -> float:
-    best = 0.0
-    for offset_y in range(-tolerance, tolerance + 1):
-        for offset_x in range(-tolerance, tolerance + 1):
-            transform = np.float32([[1, 0, offset_x], [0, 1, offset_y]])
-            shifted = cv2.warpAffine(
-                glyph,
-                transform,
-                (glyph.shape[1], glyph.shape[0]),
-                flags=cv2.INTER_NEAREST,
-                borderValue=0,
-            )
-            best = max(best, _digit_dice_score(shifted, template))
-    return best
+def _pack_digit_templates(templates):
+    return {str(digit): tuple(_digit_mask(sample) for sample in samples)
+            for digit, samples in templates.items()}
 
 
 def match_quantity_digit(
@@ -907,12 +902,17 @@ def match_quantity_digit(
     if not isinstance(templates, Mapping):
         raise ValueError("inventory digit templates are not loaded")
     tolerance = max(int(digit_reader.get("shift_tolerance", 1)), 0)
+    # The translations are independent of the 37 reference glyphs. Compute
+    # each once, keeping the original clipping and binary Dice denominator.
+    padded = np.pad(normalized, tolerance)
+    h, w = normalized.shape
+    offsets = range(2 * tolerance + 1)
+    shifts = [_digit_mask(padded[y:y + h, x:x + w]) for y in offsets for x in offsets]
+    masks = digit_reader.get("_digit_masks") or _pack_digit_templates(templates)
     scores = {
-        str(digit): max(
-            _shifted_digit_score(normalized, template, tolerance)
-            for template in samples
-        )
-        for digit, samples in templates.items()
+        digit: max(2 * (a & b).bit_count() / (n + m) if n + m else 0.0
+                   for a, n in shifts for b, m in samples)
+        for digit, samples in masks.items()
     }
     ranking = sorted(scores.items(), key=lambda entry: entry[1], reverse=True)
     if len(ranking) < 2:
@@ -1197,9 +1197,7 @@ def scan_inventory_page(
     items = catalog.get("items")
     template_paths = catalog.get("_template_paths")
     category = _catalog_category(catalog)
-    template_images = (
-        catalog.get("_template_images") if category == "materials" else template_paths
-    )
+    template_images = catalog.get("_template_images", template_paths)
     digit_reader = catalog.get("_digit_reader")
     expiry_digit_reader = catalog.get("_expiry_digit_reader")
     count_mode = str(catalog.get("_count_mode") or "")
@@ -1288,9 +1286,7 @@ def scan_inventory_page(
                 raise ValueError("inventory item score_scale must be greater than zero")
             batch_match_options["score_scale"] = score_scale
 
-    batch_results = vision.find_all_templates_batch(
-        **batch_match_options,
-    )
+    batch_results = find_catalog_matches(vision, catalog.get("_search"), **batch_match_options)
     if not isinstance(batch_results, list) or len(batch_results) != len(items):
         raise _inventory_error(
             "framework vision batch result count does not match inventory templates"
@@ -1420,14 +1416,8 @@ def _capture_stable_grid(
     attempts: int = 5,
     interval_sec: float = 0.2,
 ) -> np.ndarray:
-    previous = _capture_grid(app, region)
-    for _ in range(max(int(attempts), 1)):
-        time.sleep(max(float(interval_sec), 0.01))
-        current = _capture_grid(app, region)
-        if previous.shape == current.shape and float(cv2.absdiff(previous, current).mean()) <= 1.5:
-            return current
-        previous = current
-    return previous
+    return stable_grid(app, lambda: _capture_grid(app, region), attempts=int(attempts),
+                       interval=float(interval_sec), max_diff=1.5)
 
 
 def _save_debug_scan_image(
@@ -1604,6 +1594,9 @@ def _read_equipment_presence(
     owned_ids: set[str] = set()
     pages_scanned = 0
     unchanged_scrolls = 0
+    # A constantly animated or cycling list must not consume the entire
+    # 900-second refresh deadline, or claim a partial union as complete.
+    deadline = time.monotonic() + 600
     page_image = _capture_stable_grid(app, region)
     while True:
         _save_debug_scan_image(page_image, category="equipment", page_number=pages_scanned + 1)
@@ -1630,12 +1623,11 @@ def _read_equipment_presence(
         if unchanged_scrolls >= 3:
             completion_reason = "three_consecutive_unchanged_scrolls"
             break
-        app.drag(
-            *scroll_start, *scroll_end,
-            duration=0.5,
-            hold_before_release_sec=_SCROLL_HOLD_BEFORE_RELEASE_SEC,
-        )
-        current = _capture_stable_grid(app, region)
+        if time.monotonic() >= deadline:
+            raise _inventory_error("equipment list did not reach the bottom within 600 seconds")
+        current = next_grid(app, page_image, lambda: _capture_stable_grid(app, region),
+                            scroll_start, scroll_end, duration=.5,
+                            hold=_SCROLL_HOLD_BEFORE_RELEASE_SEC, equipment=True)
         # Compare pixels, not equipment identities: pages of duplicates still scroll.
         unchanged = (
             page_image.shape == current.shape
@@ -1766,15 +1758,9 @@ def read_inventory_category(
             raise _inventory_error("warehouse scan exceeded maximum scroll count")
         previous_image = page_image
         previous_observations = page_observations
-        app.drag(
-            int(scroll_start[0]),
-            int(scroll_start[1]),
-            int(scroll_end[0]),
-            int(scroll_end[1]),
-            duration=0.5,
-            hold_before_release_sec=_SCROLL_HOLD_BEFORE_RELEASE_SEC,
-        )
-        page_image = _capture_stable_grid(app, region)
+        page_image = next_grid(app, page_image, lambda: _capture_stable_grid(app, region),
+                               scroll_start, scroll_end, duration=.5,
+                               hold=_SCROLL_HOLD_BEFORE_RELEASE_SEC)
 
     unique_observations = _dedupe_physical_observations(all_observations)
     public_observations = [

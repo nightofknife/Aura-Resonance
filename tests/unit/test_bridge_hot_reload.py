@@ -193,7 +193,8 @@ def test_old_host_instance_rejection_does_not_mark_input_uncertain():
                 "pid": 222, "process_created": "100", "status": "rejected",
                 "error": {"code": "session_invalid", "message": "The bridge instance changed"}}
 
-    client = BridgeClient(222, transport=SimpleNamespace(exchange=exchange))
+    # Keep this simulated drag out of the next test's buffered session log.
+    client = BridgeClient(222, transport=SimpleNamespace(exchange=exchange), record_requests=False)
     client.host_instance = 1
     with pytest.raises(TargetRuntimeError, match="bridge instance changed"):
         client.request("drag")

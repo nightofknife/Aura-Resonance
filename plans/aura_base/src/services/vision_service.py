@@ -46,6 +46,16 @@ class TemplateLibrary:
     extensions: tuple[str, ...]
 
 
+def lab_chroma_blur(img: np.ndarray) -> np.ndarray:
+    """Shared colour transform for both resolutions of a Lab template search."""
+    if img.ndim != 3 or img.shape[2] != 3:
+        raise ValueError("lab_chroma_blur requires a three-channel RGB image")
+    blurred = cv2.GaussianBlur(img, (3, 3), 0)
+    lab = cv2.cvtColor(blurred, cv2.COLOR_RGB2LAB).astype(np.float32)
+    lab[:, :, 0] *= 0.2
+    return lab
+
+
 @service_info(alias="vision", public=True)
 class VisionService:
     """
@@ -773,12 +783,7 @@ class VisionService:
         if preprocess == "blur":
             return cv2.GaussianBlur(img, (3, 3), 0)
         if preprocess == "lab_chroma_blur":
-            if img.ndim != 3 or img.shape[2] != 3:
-                raise ValueError("lab_chroma_blur requires a three-channel RGB image")
-            blurred = cv2.GaussianBlur(img, (3, 3), 0)
-            lab = cv2.cvtColor(blurred, cv2.COLOR_RGB2LAB).astype(np.float32)
-            lab[:, :, 0] *= 0.2
-            return lab
+            return lab_chroma_blur(img)
         if preprocess == "normalize":
             normalized = cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX)
             return normalized.astype(np.uint8) if normalized.dtype != np.uint8 else normalized

@@ -598,6 +598,31 @@ class ResonancePcInputBridgeService:
             raise TargetRuntimeError("input_result_unknown", "桥接器返回了无效的原生战斗操作结果。")
         return result
 
+    def _read_player_snapshot(self, op: str, args: dict, key: str, label: str) -> dict:
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", f"{label}直读需要启用桥接输入器。")
+        with self._business_read(), target_operation_guard(self.target_runtime), activity(
+                "data", f"bridge.{op}", log_lifecycle=False), self._lock:
+            self._ready()
+            if not self._capabilities.get(op):
+                raise TargetRuntimeError(f"{op}_unsupported", f"当前桥接宿主不支持{label}直读，请更新桥接器。")
+            reply = self._client.request(op, args, viewport=self._viewport, timeout=3.0)
+            data = reply["result"].get(key)
+            if (not isinstance(data, dict) or data.get("schema") != f"resonance_pc.{op}.v1"
+                    or data.get("status") not in ("waiting", "ready")):
+                raise TargetRuntimeError(f"{op}_invalid", f"桥接器返回了无效的{label}数据。")
+            return data
+
+    def read_warehouse_inventory(self, *, items: bool = False, materials: bool = False, equipment: bool = False) -> dict:
+        """Read selected Depot categories together while the warehouse is open."""
+        if not (items or materials or equipment):
+            raise TargetRuntimeError("input_parameter_invalid", "仓库直读至少需要选择一项分类。")
+        args = {"items": items, "materials": materials, "equipment": equipment}
+        return self._read_player_snapshot("warehouse_inventory", args, "warehouse", "仓库")
+
+    def read_player_characters(self) -> dict:
+        return self._read_player_snapshot("player_characters", {}, "characters", "角色")
+
     def read_witches_snapshot(self, run_id: str, *, include_map: bool = False,
                               strategy: dict | None = None) -> dict:
         if not self.enabled:
