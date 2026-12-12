@@ -1,0 +1,59 @@
+witches_pc:
+  meta:
+    title: 书林迷津
+    domain: 活动玩法
+    role: user_task
+    entry_point: true
+    concurrency: exclusive
+    description: 使用桥接器查看当前状态，或开始、接续一局奇妙巡游。默认只读。
+    inputs:
+      - name: mode
+        type: enum
+        enum: [inspect, run]
+        required: false
+        default: inspect
+        description: inspect 只读查看，run 接续或开始一局，最多消耗一张现有许可。
+      - name: strategy
+        type: dict
+        default: {}
+        description: 单局巡游策略。未排序的项目按内置评分选择，首领伤害目标使用实际伤害值。
+        properties:
+          preset: {name: preset, type: enum, enum: [balanced, tokens, score, energy, custom]}
+          route_priority:
+            name: route_priority
+            type: list
+            item: {name: event, type: enum, enum: [convoy, npc, book, cauldron, tea, upgrade, treasure, lantern, tracker, common, timed, chain, shop, broken_lantern]}
+          book_priority:
+            name: book_priority
+            type: list
+            item: {name: book_id, type: number, strict_integer: true, min: 1}
+          upgrade_priority:
+            name: upgrade_priority
+            type: list
+            item: {name: book_id, type: number, strict_integer: true, min: 1}
+          upgrade_follow_books: {name: upgrade_follow_books, type: boolean}
+          blocked_books:
+            name: blocked_books
+            type: list
+            item: {name: book_id, type: number, strict_integer: true, min: 1}
+          free_refresh: {name: free_refresh, type: boolean}
+          flame_priority:
+            name: flame_priority
+            type: list
+            item: {name: effect_id, type: number, strict_integer: true, min: 1}
+          tea_priority:
+            name: tea_priority
+            type: list
+            item: {name: buff_id, type: number, strict_integer: true, min: 1}
+          boss_attempts: {name: boss_attempts, type: number, strict_integer: true, min: 1, max: 3}
+          boss_mode: {name: boss_mode, type: enum, enum: [score, target]}
+          boss_target: {name: boss_target, type: number, strict_integer: true, enum: [20000000, 100000000, 500000000, 1000000000, 5000000000, 10000000000]}
+  steps:
+    run:
+      action: resonance_pc.run_witches
+      timeout: -1
+      params:
+        mode: "{{ inputs.mode }}"
+        strategy: "{{ inputs.strategy | default({}) }}"
+  returns:
+    witches: "{{ nodes.run.output }}"

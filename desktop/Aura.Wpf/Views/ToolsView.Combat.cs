@@ -117,6 +117,65 @@ public partial class ToolsView
             Meter: progress is >= 0 and <= 100 ? ("当前关卡进度", progress.Value, 100, "%") : null);
     }
 
+    private ToolPage BuildWitches(JsonNode? config)
+    {
+        var content = Stack();
+        var instructions = Text();
+        content.Children.Add(Group("", instructions));
+        var editor = new WitchesStrategyEditor(_session.RootPath, config);
+        editor.Changed += () => QueueConfig(Witches, editor.Collect);
+        content.Children.Add(editor);
+        WitchesSceneView? scene = null;
+        var inspect = new ToolAction("读取当前状态", WitchesRef, "inspect", () => new JsonObject(), "正在读取书林迷津……");
+        var run = new ToolAction("开始或接续一局", WitchesRef, "run", editor.Collect, "正在核对许可与对局状态……");
+        return new ToolPage("书林迷津", Scroll(content), inspect, run)
+        {
+            Modes = [new(0, "只读查看"), new(1, "单局巡游")],
+            ResultContent = index => index == 1 ? scene ??= new WitchesSceneView(_session.RootPath) : null,
+            ModeChanged = index => instructions.Text = index == 0
+                ? "查看剩余许可和当前进度，不点击、不消耗许可。以下策略仅在「单局巡游」中生效。"
+                : "优先接续已有对局，结算后停止。新开局最多消耗一张现有许可，赠送许可用完后会用已购许可。\n" +
+                  "只选免费的 100 点行动点，可用局内道具与书页，不购票、不花桦石。\n" +
+                  "请提前开启游戏内自动战斗。沿用当前编队，战斗消耗精力。精力紧张时可使用已有的不可读典籍跳过适用关卡。"
+        };
+    }
+
+    private static Report WitchesReport(ToolRun run, JsonObject sample, string state, string reason = "")
+    {
+        var inspect = run.Action.Mode == "inspect";
+        var headline = state switch
+        {
+            "running" => First(Field(sample, "message"), run.Action.InitialHeadline),
+            "success" => First(Field(sample, "message"), inspect ? "已读取书林迷津状态" : "本局已结算"),
+            "cancelled" => "书林迷津已停止",
+            _ => inspect ? "未能读取书林迷津状态" : "本局尚未确认完成"
+        };
+        if (!inspect && sample["parade"] is JsonObject)
+            return new Report(state, headline, reason, Parade: sample);
+        var facts = new List<(string, string)> { ("本次操作", inspect ? "只读查看" : "单局巡游") };
+        if (Int(sample["tickets"]) is int tickets && tickets >= 0)
+            facts.Add(("剩余许可", $"{tickets} 张"));
+        if (Int(sample["stamina"]) is int stamina && stamina >= 0)
+            facts.Add(("行动点", $"{stamina} 点"));
+        if (Int(sample["energy"]) is int energy && energy >= 0)
+            facts.Add(("战斗精力", $"{energy} 点"));
+        if (Int(sample["chain_energy_left"]) is int chain)
+            facts.Add(("连战所需精力", $"{chain} 点（含当前关）"));
+        if (Int(sample["equipped"]) is int equipped && Int(sample["books"]) is int books)
+            facts.Add(("已装配 / 藏书", $"{equipped} / {books}"));
+        if (Int(sample["flames"]) is int flames && Int(sample["coin"]) is int coin)
+            facts.Add(("本局资源", $"火焰 {flames} / 4 · 书页 {coin}"));
+        if (Int(sample["boss_times"]) is int times && (times < 3 || Int(sample["floor"]) == 20))
+            facts.Add(("首领剩余挑战", $"{times} 次"));
+        if (Number(sample["damage"]) is > 0)
+            facts.Add(("首领最高伤害", NumericText(sample["damage"])));
+        if (Field(sample, "reward_text") is { Length: > 0 } reward)
+            facts.Add(("巡游结算奖励", reward));
+        var floor = Int(sample["floor"]);
+        return new Report(state, headline, reason, facts,
+            Meter: floor is >= 0 and <= 20 ? ("迷宫层数", floor.Value, 20, "层") : null);
+    }
+
     private ToolPage BuildScuffle(JsonNode? config)
     {
         var content = Stack();

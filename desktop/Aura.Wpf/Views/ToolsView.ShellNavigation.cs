@@ -17,7 +17,7 @@ public partial class ToolsView
         var sameTool = _selected == run.PageId;
         page.Mode = mode;
         page.OpenReports.Add(run.Action.Mode);
-        OpenTool(run.PageId, animate);
+        OpenTool(run.PageId, animate, restoreSelection: true);
         if (animate && sameTool)
             SurfaceMotion.Reveal(ReportView);
         return true;
@@ -52,7 +52,7 @@ public partial class ToolsView
                 changed |= reportOpen ? page.OpenReports.Add(reportKey) : page.OpenReports.Remove(reportKey);
             }
             if (changed)
-                OpenTool(tool, animate: false);
+                OpenTool(tool, animate: false, restoreSelection: true);
         };
     }
 

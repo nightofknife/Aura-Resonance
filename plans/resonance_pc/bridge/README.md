@@ -48,6 +48,33 @@ the game once when migrating from the original single-DLL bridge.
   session and leaves the Lua stack and virtual input state as it found them.
 - Keyboard, text and relative look commands are deliberately unsupported in v1.
 
+### 书林迷津 · 奇妙巡游
+
+在桌面端「独立功能 → 活动与养成 → 书林迷津」打开任务。游戏需停在活动首页或未完成的对局中，
+并启用桥接输入器。任务引用为 `tasks:witches_pc.yaml:witches_pc`。
+
+- `mode: inspect` 是默认模式。读取当前页面、两种许可的库存和对局进度，不触发游戏按钮。
+- `mode: run` 接续当前局。没有未完成的对局时，最多使用一张现有许可，先用赠送许可，
+  其次用已购许可。只选免费的 100 点行动点，不购票、不购买精力、不付费复活。
+- 战斗沿用当前编队和游戏内自动战斗，普通战斗会消耗精力。请预先开启自动战斗。
+  在首领结算页，若最高伤害不足 100 亿、挑战次数有余且重试不消耗精力，最多重试两次。
+- 移动只提交当前地图可点击的下一层格子。规划计入普通战、限时战、五连战和门战的精力消耗。
+  精力紧张时，普通战和五连战可以使用背包已有的不可读典籍，不购买快通道具。
+- 任务可以使用恢复道具、追踪道具、万花筒、烙印、提灯和失落之匣。自动选书、免费换书、
+  尝试旋转新书填补空位，并可用本局书页装帧或操作哲人釜。跳过商店购买和随机传送。
+- 结算返回首页后停止。未知页面、需要复活或退出、无法确认用票时保留现场。
+  如果停在许可确认弹窗，重启任务不会接管这个弹窗。
+
+`witches_snapshot` 返回当前页面、可用操作和页面版本。首次进入地图时，
+`include_map` 可附带紧凑的格子列表。提交 `witches_action` 时，宿主重新读取页面，
+核对版本、动作、索引和目标 ID。收到 `submitted` 仅表示已调用游戏按钮，
+后续通过独立快照确认许可、位置、道具和书籍装配。未确认的用票记录保存在当前游戏的 Lua 会话中。
+
+实时事件为 `task.resonance_pc_witches_progress`。按本次任务的 `cid` 筛选
+`witches.progress`、`witches.route` 和 `witches.action` 日志可以跟踪页面变化、路线、上次请求和停止原因。
+详见[首局复盘与事件覆盖](../../../docs/developer-guide/resonance-pc-witches.md)。
+战斗等待期间每 12 秒刷新一次进度。停止任务只停止后续操作，已提交的游戏行为仍可能完成。
+
 ### Island inventory and placement
 
 Read `island_inventory` in the island editor for counts across the island bag, the
