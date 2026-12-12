@@ -39,14 +39,27 @@ class _VisitTrade:
 
     async def _entry(self, page):
         if page == "city_main":
-            await flow.tracked_to_thread(flow.resonance_pc_open_city_panel_from_main,
-                                         app=self.common["app"], vision=self.common["vision"])
+            # The exchange entry checks the planned city's badge before clicking.
+            panel = await flow.tracked_to_thread(flow._open_city_panel_from_main,
+                                                 app=self.common["app"], vision=self.common["vision"],
+                                                 identify_city=False)
+            if panel.get("success") is not True or panel.get("page_state") != "city_panel":
+                flow._raise_error("open_city_panel_failed", "未确认到站城市面板", panel)
         elif page != "city_panel":
             flow._raise_error("unexpected_page_state_before_city_trade", "无法从当前页面进入交易所",
                               {"page_state": page})
 
-    async def sell(self, city, index, raise_to_cap, page, fields):
+    async def sell(self, city, index, raise_to_cap, page, fields, *, empty_start=False):
         async def operation():
+            if empty_start:
+                flow._check_trade_cancelled()
+                flow.logger.info("[FreightTrade] skipped opening sale city=%s reason=confirmed_empty_cargo", city)
+                return {"success": True, "current_city": city, "page_state": page, "sell_node": None,
+                        "sell_raise_to_cap": False, "sell": {
+                            "success": True, "page_state": page, "sold_confirmed": False,
+                            "sell_result": "empty_cargo", "skipped": True,
+                            "selection": {"status": "empty_cargo", "source": "startup_profile", "clicks": []},
+                            "negotiation": {"skipped": True, "requested_to_cap": False}}}
             await self._entry(page)
             return await flow._execute_freight_city_trade(
                 auto_trade_goods_investment=bool(index and self.options["auto_trade_goods_investment"]),
@@ -55,7 +68,8 @@ class _VisitTrade:
                 buy_bargain_to_cap=False, return_to_main=False, progress_context=fields, **self.common)
         sale = await self.journal.run(self.segment, index, "sell", operation,
                                       intent={"city": city, "raise_to_cap": raise_to_cap})
-        if sale.get("success") is not True or sale.get("page_state") != "shop_page":
+        expected_page = page if empty_start else "shop_page"
+        if sale.get("success") is not True or sale.get("page_state") != expected_page:
             flow._raise_error("sell_transaction_not_confirmed", "本段到站卖货未确认", sale)
         return sale
 
@@ -74,6 +88,8 @@ class _VisitTrade:
             if page != "shop_page":
                 await self._entry(page)
             entry = {"success": True, "page_state": "shop_page"} if page == "shop_page" else None
+            if entry and sale.get("current_city") == city:
+                entry["sale_return_menu_ready"] = (sale.get("sell") or {}).get("back")
             return await flow._execute_freight_city_trade(
                 current_city=city, buy_products=products, books_used=books,
                 sell_raise_to_cap=False, buy_bargain_to_cap=bargain,
@@ -98,7 +114,7 @@ def _fields(index, count, city):
 
 
 async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal, replan,
-                               passenger_session=None, prepare_passenger=None, **options):
+                               passenger_session=None, prepare_passenger=None, empty_start=False, **options):
     """The compiled plan is a preview except for the complete first segment."""
     trade = _VisitTrade(options, journal)
     session = passenger_session
@@ -131,7 +147,7 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                 travel_costs=options["recovery_travel_costs"], context=options["recovery_context"],
                 **{k: options[k] for k in ("engine", "app", "ocr", "vision", "city_shop_data", "persistent_data")})
             page = start_rest["page_state"]
-        trade.previous_sale = await trade.sell(start_city, 0, False, page, start_fields)
+        trade.previous_sale = await trade.sell(start_city, 0, False, page, start_fields, empty_start=empty_start)
         page = trade.previous_sale["page_state"]
 
         while plan.get("status") == "ok" and plan.get("route"):

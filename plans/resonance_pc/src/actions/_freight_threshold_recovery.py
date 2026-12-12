@@ -1,8 +1,9 @@
 """Per-city recovery orchestration with observed fatigue and independent thresholds."""
 from __future__ import annotations
 
-from copy import deepcopy
 from asyncio import CancelledError
+from collections.abc import Callable
+from copy import deepcopy
 from typing import Any
 
 from packages.resonance_shared.freight_parameters import FATIGUE_MEDICINES
@@ -39,6 +40,7 @@ class FreightRecoverySession:
         self.water_plans: list[dict] = []
         self.final_fatigue: int | None = None
         self.ledger = FreightFatigueLedger()
+        self.start_profile_valid: Callable[[], bool] | None = None
         self.travel_cost = travel_cost
         self.medicine_enabled = medicine_enabled
         self.medicine_start, self.medicine_stop = medicine_start, medicine_stop
@@ -131,6 +133,15 @@ class FreightRecoverySession:
     @staticmethod
     def _observed(value):
         return type(value) is int and value >= 0
+
+    def _startup_departure_estimate(self, event, baseline, confirmed_trade_fatigue):
+        """Recheck the startup snapshot at the first departure, after trading."""
+        if (len(self.events) != 1 or event["scope"] != "route" or event["city_index"] != 0
+                or event["phase"] != "pre_departure" or event["estimate_source"] != "profile"
+                or not self._observed(baseline) or not self._observed(confirmed_trade_fatigue)
+                or self.start_profile_valid is None or self.start_profile_valid() is not True):
+            return None
+        return baseline + confirmed_trade_fatigue
 
     def _skip(self, reason, page_state, fatigue):
         return {"success": True, "triggered": False, "status": "skipped", "reason": reason,
@@ -311,7 +322,8 @@ class FreightRecoverySession:
         return "city_main"
 
     async def check(self, *, city_name, city_index, page_state, scope="route", phase="arrival",
-                    rest_stop=None, confirm_after_trade=False, water_only=False):
+                    rest_stop=None, confirm_after_trade=False, water_only=False,
+                    confirmed_trade_fatigue: int | None = None):
         """A rest callback may share one visit with unrelated local shopping."""
         plan_pending = scope == "route" and self._has_remaining_water_stop(city_index)
         planned_due = plan_pending and self.planned_water_due(city_index)
@@ -331,16 +343,22 @@ class FreightRecoverySession:
                 thresholds = (("sparkling_water", self.water_enabled, self.water_start),
                               ("bento", self.bento_enabled, self.bento_start),
                               ("fatigue_medicine", self.medicine_enabled, self.medicine_start))
-                if self.ledger.source != "route_derived":
-                    current = None
-                event.update(estimated_arrival_fatigue=current, estimate_source=self.ledger.source,
+                arrival = current if self.ledger.source == "route_derived" else None
+                event.update(estimated_arrival_fatigue=arrival, estimate_source=self.ledger.source,
                              estimate_invalid_reason=self.ledger.invalid_reason)
-                # Trading may change fatigue. The pre-trade value only gates profile navigation.
+                # An estimate may skip navigation, never authorize consumption or become an actual reading.
                 self.invalidate_fatigue()
-                should_refresh = planned_due or current is None or any(
-                    enabled and current > start for _, enabled, start in thresholds)
-                logger.info("[FreightRecovery] city=%s estimated_arrival_fatigue=%s refresh_profile=%s",
-                            city_name, current, should_refresh)
+                startup = None if planned_due else self._startup_departure_estimate(
+                    event, current, confirmed_trade_fatigue)
+                if startup is not None:
+                    event.update(estimated_post_trade_fatigue=startup, confirmed_trade_fatigue=confirmed_trade_fatigue)
+                    should_refresh = any(enabled and startup >= start for _, enabled, start in thresholds)
+                else:
+                    should_refresh = planned_due or arrival is None or any(
+                        enabled and arrival > start for _, enabled, start in thresholds)
+                logger.info("[FreightRecovery] city=%s estimated_arrival_fatigue=%s "
+                            "estimated_post_trade_fatigue=%s refresh_profile=%s",
+                            city_name, arrival, startup, should_refresh)
                 if not should_refresh:
                     reason = "estimate_at_or_below_start_threshold"
                     event.update(success=True, status="skipped", page_state=page_state, reason=reason)

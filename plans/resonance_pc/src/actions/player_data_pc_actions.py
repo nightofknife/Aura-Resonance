@@ -20,7 +20,7 @@ from packages.aura_core.scheduler.operation_scope import OperationTimeout
 from packages.aura_core.utils.exceptions import StopTaskException, TaskControlException
 from packages.aura_core.utils.task_errors import recognition_failure
 from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS
-from ....aura_base.src.services.observation_service import CaptureError, ObservationService
+from ....aura_base.src.services.observation_service import CaptureError, Frame, ObservationService
 
 from ._fatigue_observation import FatigueConfirmation, fatigue_window_key, read_fatigue_pair
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
@@ -581,10 +581,57 @@ def _parse_city_name(items: List[Dict[str, Any]]) -> str:
     return _join_text(items).strip()
 
 
+def _read_cargo_observation(app: Any, ocr: Any) -> tuple[str, Frame | None]:
+    region = _PROFILE_FIELD_REGIONS["cargo"]
+    if getattr(app, "target_runtime", None) is not None:
+        try:
+            frame = ObservationService(app=app).capture_regions((region,))
+        except CaptureError:
+            check_cancelled()
+        else:
+            check_cancelled()
+            result = ocr.recognize_all(source_image=frame.crop(region).rgb_image())
+            return _join_text(getattr(result, "results", [])), frame
+    # Without a bound observation the ordinary profile value is still useful.
+    return _read_region_text(app, ocr, region), None
+
+
+def _confirm_empty_cargo_window(app: Any, ocr: Any, cargo: dict, first: Frame | None) -> str | None:
+    """Only distinct fresh zero readings from the same window can bypass the opening sale."""
+    if (cargo.get("current") != 0 or not cargo.get("max") or first is None
+            or first.stale or not first.id):
+        return None
+    window = fatigue_window_key(first.target_identity)
+    if not window:
+        return None
+    region = _PROFILE_FIELD_REGIONS["cargo"]
+    check_cancelled()
+    try:
+        frame = ObservationService(app=app).capture_regions((region,))
+        if (frame.stale or not frame.id or frame.id == first.id
+                or fatigue_window_key(frame.target_identity) != window):
+            return None
+        check_cancelled()
+        result = ocr.recognize_all(source_image=frame.crop(region).rgb_image())
+        text = _join_text(result.results).replace("／", "/")
+    except (OperationTimeout, TaskControlException):
+        raise
+    except Exception:
+        # This optional confirmation must not turn an ordinary profile read into a failure.
+        check_cancelled()
+        return None
+    check_cancelled()
+    if re.fullmatch(rf"\s*0\s*/\s*{cargo['max']}\s*\+?\s*", text):
+        return window
+    return None
+
+
 def _read_profile_stage(app: Any, ocr: Any, sections: Sequence[str] = _DEFAULT_PROFILE_SECTIONS,
                         *, on_updated: Any = None,
-                        on_fatigue_window: Callable[[str], None] | None = None) -> Dict[str, Any]:
+                        on_fatigue_window: Callable[[str], None] | None = None,
+                        on_empty_cargo_window: Callable[[str], None] | None = None) -> Dict[str, Any]:
     result = {}
+    cargo_frame = None
     for section in _DEFAULT_PROFILE_SECTIONS:
         if section not in sections:
             continue
@@ -597,7 +644,10 @@ def _read_profile_stage(app: Any, ocr: Any, sections: Sequence[str] = _DEFAULT_P
         # Missing or partial OCR must not overwrite a previous value with 0/0.
         deadline = time.monotonic() + 3.0
         while True:
-            text = _read_region_text(app, ocr, _PROFILE_FIELD_REGIONS[section])
+            if section == "cargo" and on_empty_cargo_window is not None:
+                text, cargo_frame = _read_cargo_observation(app, ocr)
+            else:
+                text = _read_region_text(app, ocr, _PROFILE_FIELD_REGIONS[section])
             match = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*\+?\s*", text.replace("／", "/"))
             if match and int(match[2]) > 0:
                 result[section] = {"current": int(match[1]), "max": int(match[2])}
@@ -615,6 +665,10 @@ def _read_profile_stage(app: Any, ocr: Any, sections: Sequence[str] = _DEFAULT_P
                 )
             check_cancelled()
             time.sleep(0.2)
+    if cargo_frame is not None and on_empty_cargo_window is not None:
+        window = _confirm_empty_cargo_window(app, ocr, result["cargo"], cargo_frame)
+        if window:
+            on_empty_cargo_window(window)
     return result
 
 
@@ -930,6 +984,7 @@ def resonance_pc_player_data_refresh(
     profile_section_updated_at: Dict[str, str] = {}
     inventory_category_updated_at: Dict[str, str] = {}
     profile_fatigue_window = None
+    empty_cargo_window = None
     result: Dict[str, Any] = {}
 
     def mark_profile_updated(section: str) -> None:
@@ -938,6 +993,10 @@ def resonance_pc_player_data_refresh(
     def record_fatigue_window(window_key: str) -> None:
         nonlocal profile_fatigue_window
         profile_fatigue_window = window_key
+
+    def record_empty_cargo_window(window_key: str) -> None:
+        nonlocal empty_cargo_window
+        empty_cargo_window = window_key
 
     def save_recovery_section(section: str, value: dict) -> None:
         check_cancelled()
@@ -993,7 +1052,8 @@ def resonance_pc_player_data_refresh(
             if "profile" in selected:
                 profile_data = _read_profile_stage(app, ocr, selected_profile_sections,
                                                   on_updated=mark_profile_updated,
-                                                  on_fatigue_window=record_fatigue_window)
+                                                  on_fatigue_window=record_fatigue_window,
+                                                  on_empty_cargo_window=record_empty_cargo_window)
                 details = [section for section in selected_profile_sections if section in PROFILE_DETAIL_LABELS]
                 if details:
                     profile_data.update(ProfileDetailsReader(app, ocr, vision).read(details))
@@ -1116,6 +1176,8 @@ def resonance_pc_player_data_refresh(
         })
     if profile_fatigue_window is not None:
         result["metadata"]["fatigue_window"] = profile_fatigue_window
+    if empty_cargo_window is not None:
+        result["metadata"]["cargo_window"] = empty_cargo_window
     if inventory_category_updated_at:
         result["metadata"]["inventory_category_updated_at"] = copy.deepcopy(
             inventory_category_updated_at

@@ -630,11 +630,17 @@ def execute_trade_goods_investment_from_shop(*, mode: int, city_name: str, app: 
             report("skipped", reason=result["reason"], transaction_count=0,
                    white_score=entry["white_score"], gray_score=entry["gray_score"])
             return result
-        if product_limit != 0:
+        cached = records is not None and records.all_at_target(target)
+        if cached:
+            _cancel_check()
+            product_index = product_limit
+            report("running", cached=True)
+        visit_page = product_limit != 0 and not cached
+        if visit_page:
             _open_investment_entry(app, vision, reader, entry["center"])
             frame, cards = _cards(app, reader)
             frame, cards = _initial_card_indices(app, reader, frame, cards)
-        while product_limit != 0:
+        while visit_page:
             _cancel_check()
             pending = [card for card in cards if not card["partial"] and card["investment_index"] > product_index]
             if not pending:
@@ -724,7 +730,7 @@ def execute_trade_goods_investment_from_shop(*, mode: int, city_name: str, app: 
                 single_next_attempt = True
             if product_limit is not None and product_index >= product_limit:
                 break
-        if product_limit != 0:
+        if visit_page:
             shop_menu_ready = _return_shop(app, vision, reader)
     except Exception as exc:
         if isinstance(exc, TradeGoodsInvestmentError):
@@ -733,7 +739,8 @@ def execute_trade_goods_investment_from_shop(*, mode: int, city_name: str, app: 
                transaction_count=len(transactions), transactions=list(transactions),
                detail=getattr(exc, "detail", {}))
         raise
-    result = {"success": True, "triggered": True, "status": "invested" if transactions else "skipped",
+    result = {"success": True, "triggered": not cached, "status": "invested" if transactions else "skipped",
+              "cached": cached,
               "reason": reason, "city_name": city_name, "mode": mode, "target_level": target,
               "transaction_count": len(transactions), "transactions": transactions,
               "upgraded_levels": sum(row["to_level"] - row["from_level"] for row in transactions),

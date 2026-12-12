@@ -35,7 +35,7 @@ from ._bounded_observation import ObservationBudget, wait_for_observation
 from ._recognition_failure import with_template_failure
 from ._template_observation import capture_template_frame, observe_template
 from ._navigation_templates import EXCHANGE_MENU, GLOBAL_BACK, GLOBAL_CITY_MAIN
-from ._cancellable_wait import async_sleep_slices, sleep_slices
+from ._cancellable_wait import sleep_slices
 
 from ..services.city_shop_data_pc_service import ResonancePcCityShopDataService, CityShopDataError
 from ..services.resonance_pc_market_data_service import ResonancePcMarketDataService
@@ -71,6 +71,7 @@ from ._freight_recovery_policy import (
 )
 from ._freight_threshold_recovery import FreightRecoverySession
 from ._freight_segment_ledger import SegmentLedger
+from ._freight_receipts import _summarize_goods_investment, _summarize_negotiation_execution
 from ._freight_action_journal import FreightActionJournal
 from ._freight_carriage import COUNT_TASK, CarriageStock, validate_carriage_snapshot
 from ._freight_fatigue_medicine import consume_fatigue_medicine
@@ -295,11 +296,6 @@ _WORKER_PROGRESS_CONTEXT: contextvars.ContextVar[Dict[str, Any]] = contextvars.C
 def _sleep_with_cancel(duration: float) -> None:
     """Keep UI settling waits responsive without interrupting held gestures."""
     sleep_slices(duration, sleep=time.sleep, check_cancelled=_check_trade_cancelled)
-
-
-async def _sleep_with_cancel_async(duration: float) -> None:
-    await async_sleep_slices(duration, sleep=asyncio.sleep, check_cancelled=_check_trade_cancelled)
-
 
 
 def _with_trade_progress(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -613,14 +609,16 @@ def _wait_template(
     timeout_sec: float = 3.0,
     interval_sec: float = 0.3,
     _budget: Optional[ObservationBudget] = None,
+    _observe: Optional[Callable[[], dict]] = None,
 ) -> Dict[str, Any]:
     budget = _budget if _budget is not None else ObservationBudget(
         timeout_sec, monotonic=time.monotonic, check_cancelled=_check_trade_cancelled,
         immediate_first_probe=True,
     )
     result = wait_for_observation(
-        observe=lambda: _match_template(app, vision, template, region, threshold),
-        accept=lambda value: value.get("valid") is True and value.get("found") is True,
+        observe=_observe or (lambda: _match_template(app, vision, template, region, threshold)),
+        accept=lambda value: value.get("valid") is True and (
+            value.get("found") is True or value.get("stop_wait") is True),
         budget=budget, poll_seconds=max(float(interval_sec), 0.05), sleep=_sleep_with_cancel,
     )
     if result.matched:
@@ -661,6 +659,13 @@ def _enter_exchange(*, city_name: str, app: Any, vision: Any, city_shop_data: An
              "stable_matches": _SHOP_MENU_READY_STABLE_MATCHES, "match": match, "last_match": match}
     observe_operation("city_trade.enter", "交易所菜单已确认", "completed", city_name=city_name, menu_confirmed=True)
     return {"success": True, "page_state": "shop_page", "click": point, "menu_ready": ready}
+
+
+def _confirmed_return_menu(value: Any, *sources: str) -> bool:
+    return (isinstance(value, dict) and value.get("source") in sources
+            and value.get("success") is True and value.get("page_state") == "shop_page"
+            and type(value.get("stable_matches")) is int
+            and value["stable_matches"] >= _SHOP_MENU_READY_STABLE_MATCHES)
 
 
 def _wait_for_shop_menu_ready(
@@ -725,19 +730,90 @@ def _wait_for_shop_menu_ready(
     )
 
 
+def _settlement_frame_matcher(app, vision, *regions):
+    """Capture the union once. The returned matcher owns only this observation round."""
+    left = min(x for x, _, _, _ in regions)
+    top = min(y for _, y, _, _ in regions)
+    right = max(x + width for x, _, width, _ in regions)
+    bottom = max(y + height for _, y, _, height in regions)
+    frame = capture_template_frame(app=app, region=(left, top, right - left, bottom - top),
+                                   check_cancelled=_check_trade_cancelled)
+    plan_root = Path(__file__).resolve().parents[2]
+
+    def match(template, region, threshold, *, require_center=False):
+        x, y, width, height = region
+        crop = {**frame, "region": tuple(region)}
+        if frame["valid"]:
+            crop["image"] = frame["image"][y - top:y - top + height, x - left:x - left + width]
+        return observe_template(
+            app=app, vision=vision, template=plan_root / template,
+            region=region, threshold=threshold, check_cancelled=_check_trade_cancelled,
+            frame=crop, require_center=require_center,
+        )
+
+    return match
+
+
+def _observe_buy_outcome(app, vision, *, threshold=0.82, check_button=False):
+    """Observe the mutually exclusive purchase outcomes from one client frame."""
+    regions = [_BUY_SETTLEMENT["region"], _BUY_CONFIRM_PANEL_REGION]
+    if check_button:
+        regions.append(_BUY_CONFIRM_BUTTON_REGION)
+    match = _settlement_frame_matcher(app, vision, *regions)
+    return _match_buy_outcome(match, threshold=threshold, check_button=check_button)
+
+
+def _match_buy_outcome(match, *, threshold, check_button=False):
+    """A preview must not authorize a settlement dismissal, even on a retry."""
+    settlement = match(_BUY_SETTLEMENT["template"], _BUY_SETTLEMENT["region"], threshold)
+    if not settlement["valid"]:
+        return settlement
+    panel = match(_BUY_CONFIRM_PANEL_TEMPLATE, _BUY_CONFIRM_PANEL_REGION, _BUY_CONFIRM_PANEL_THRESHOLD)
+    if not panel["valid"] or (settlement["found"] and panel["found"]):
+        return {"valid": False, "found": None, "settlement": settlement, "preview": panel,
+                "reason": "buy_outcome_conflict" if panel["valid"] else "buy_preview_unknown"}
+    if panel["found"]:
+        settlement["confirm_panel"] = panel
+        if check_button:
+            settlement["confirm_button"] = match(
+                _BUY_BUTTON_TEMPLATE, _BUY_CONFIRM_BUTTON_REGION, _BUY_BUTTON_THRESHOLD, require_center=True,
+            )
+    return settlement
+
+
+def _observe_buy_preview(app, vision, *, button=False):
+    # The preview reuses the underlying buy button. A title seen in a previous
+    # frame cannot authorize a click, even when retrying a known-unsent input.
+    outcome = _observe_buy_outcome(app, vision, check_button=button)
+    control = outcome.get("confirm_button" if button else "confirm_panel")
+    if not outcome["valid"] or (control and not control["valid"]):
+        _raise_error("trade_template_observation_failed", "Purchase preview is unknown", outcome)
+    if outcome["found"]:
+        return {"valid": True, "found": False, "stop_wait": True, "reason": "settlement_visible"}
+    return control or {"valid": True, "found": False}
+
+
 def _wait_settlement_template(app, vision, template, region, *, threshold, timeout_sec,
-                              interval_sec=0.3, _budget=None):
+                              interval_sec=0.3, _budget=None, stop_on_buy_preview=False):
     budget = _budget if _budget is not None else ObservationBudget(
         timeout_sec, monotonic=time.monotonic, check_cancelled=_check_trade_cancelled,
         immediate_first_probe=True,
     )
 
-    result = wait_for_observation(
-        observe=lambda: observe_template(
+    def observe():
+        if template == _BUY_SETTLEMENT["template"]:
+            return _observe_buy_outcome(app, vision, threshold=threshold)
+        return observe_template(
             app=app, vision=vision, template=Path(__file__).resolve().parents[2] / template,
             region=_coerce_region(region), threshold=threshold, check_cancelled=_check_trade_cancelled,
-        ),
-        accept=lambda value: value["valid"] is False or value["found"] is True,
+        )
+
+    result = wait_for_observation(
+        observe=observe,
+        # After submission a lingering preview may fade. Only the initial wait
+        # may return early to hand the preview to the confirmation flow.
+        accept=lambda value: not value["valid"] or value["found"] is True
+        or (stop_on_buy_preview and "confirm_panel" in value),
         budget=budget, poll_seconds=max(float(interval_sec), 0.05), sleep=_sleep_with_cancel,
     )
     # A timely valid negative remains evidence after the presence-wait elapses.
@@ -751,40 +827,29 @@ def _wait_settlement_template(app, vision, template, region, *, threshold, timeo
 def _wait_settlement_exit(app, vision, cfg, *, threshold, budget, allow_retry):
     settlement_region = _coerce_region(cfg["region"])
     menu_region = _coerce_region(_SHOP_MENU_READY_REGION)
-    regions = (settlement_region, menu_region)
-    left = min(x for x, _, _, _ in regions)
-    top = min(y for _, y, _, _ in regions)
-    right = max(x + width for x, _, width, _ in regions)
-    bottom = max(y + height for _, y, _, height in regions)
-    plan_root = Path(__file__).resolve().parents[2]
+    is_buy = cfg["template"] == _BUY_SETTLEMENT["template"]
+    regions = [settlement_region, menu_region]
+    if is_buy:
+        regions.append(_BUY_CONFIRM_PANEL_REGION)
+    stable = 0
 
     def observe():
-        frame = capture_template_frame(
-            app=app, region=(left, top, right - left, bottom - top),
-            check_cancelled=_check_trade_cancelled,
-        )
-
-        def match(template, region, threshold):
-            x, y, width, height = region
-            crop = {**frame, "region": region}
-            if frame["valid"]:
-                crop["image"] = frame["image"][y - top:y - top + height, x - left:x - left + width]
-            return observe_template(
-                app=app, vision=vision, template=plan_root / template, region=region,
-                threshold=threshold, check_cancelled=_check_trade_cancelled, frame=crop,
-            )
-
-        settlement = match(cfg["template"], settlement_region, threshold)
-        if settlement["valid"] and not settlement["found"]:
+        match = _settlement_frame_matcher(app, vision, *regions)
+        settlement = (_match_buy_outcome(match, threshold=threshold) if is_buy
+                      else match(cfg["template"], settlement_region, threshold))
+        if settlement["valid"] and not settlement["found"] and "confirm_panel" not in settlement:
             settlement["shop_menu"] = match(_SHOP_MENU_READY_TEMPLATE, menu_region, _SHOP_MENU_READY_THRESHOLD)
         return settlement
 
-    result = wait_for_observation(
-        observe=observe,
-        accept=lambda value: (allow_retry and value["found"] is True)
-        or value.get("shop_menu", {}).get("found") is True,
-        budget=budget, poll_seconds=0.3, sleep=_sleep_with_cancel,
-    )
+    def accept(value):
+        nonlocal stable
+        # Each hit proves both that the report is gone and that the menu is present.
+        stable = stable + 1 if value.get("shop_menu", {}).get("found") is True else 0
+        value["stable_matches"] = stable
+        return (allow_retry and value["found"] is True) or stable >= _SHOP_MENU_READY_STABLE_MATCHES
+
+    result = wait_for_observation(observe=observe, accept=accept, budget=budget,
+                                  poll_seconds=0.15, sleep=_sleep_with_cancel)
     if result.matched or (result.in_time and result.value["found"] is True):
         return result.value
     return {"valid": False, "found": None, "reason": "shop_menu_not_confirmed" if result.in_time
@@ -798,6 +863,7 @@ def _close_settlement(
     *,
     timeout_sec: float = 3.0,
     threshold: float = 0.82,
+    stop_on_buy_preview: bool = False,
 ) -> Dict[str, Any]:
     cfg = _BUY_SETTLEMENT if str(kind) == "buy" else _SELL_SETTLEMENT
     logger.info(
@@ -820,9 +886,11 @@ def _close_settlement(
         timeout_sec=timeout_sec,
         interval_sec=0.3,
         _budget=first_budget,
+        stop_on_buy_preview=stop_on_buy_preview,
     )
     if not first.get("found"):
-        logger.warning(
+        log = logger.info if first.get("confirm_panel") else logger.warning
+        log(
             "[TradeSettlement] phase=initial_not_found kind=%s match=%s context=%s",
             kind,
             first,
@@ -877,8 +945,8 @@ def _close_settlement(
             else:
                 retried, final_match = dismiss_visible(recheck, recheck_budget)
                 if retried:
-                    _sleep_with_cancel(0.8)
-                    final_budget = ObservationBudget(1.5, monotonic=time.monotonic,
+                    # No more clicks are allowed. Use the settling time for passive observation.
+                    final_budget = ObservationBudget(2.3, monotonic=time.monotonic,
                                                      check_cancelled=_check_trade_cancelled)
                     final_match = _wait_settlement_exit(
                         app, vision, cfg, threshold=threshold, budget=final_budget, allow_retry=False,
@@ -887,7 +955,8 @@ def _close_settlement(
                     "[TradeSettlement] phase=after_second_exit kind=%s still_visible=%s match=%s context=%s",
                     kind, bool(final_match.get("found")), final_match, dict(_WORKER_PROGRESS_CONTEXT.get()),
                 )
-        final_absence_verified = final_match.get("shop_menu", {}).get("found") is True
+        final_absence_verified = (final_match.get("shop_menu", {}).get("found") is True
+                                  and final_match.get("stable_matches", 0) >= _SHOP_MENU_READY_STABLE_MATCHES)
         if not final_absence_verified:
             logger.warning(
                 "[TradeSettlement] phase=completed kind=%s reported_closed=false final_absence_verified=false retried=%s final_match=%s context=%s",
@@ -914,6 +983,9 @@ def _close_settlement(
             "retried": retried,
             "final_match": final_match,
             "final_absence_verified": final_absence_verified,
+            "shop_ready": ({"success": True, "page_state": "shop_page", "source": "settlement_return",
+                            "stable_matches": final_match["stable_matches"], "match": final_match["shop_menu"]}
+                           if final_absence_verified else None),
             "exit_point": {"x": _SETTLEMENT_EXIT_POINT[0], "y": _SETTLEMENT_EXIT_POINT[1]},
         }
 
@@ -1277,7 +1349,9 @@ def resonance_pc_buy_goods_on_buy_page(
     pending = list(selection["missing_products"])
     warnings = list(selection["warnings"])
     scan_trace = list(selection["scan_trace"])
-    buy_result = "partial" if pending else "complete"
+    quantity_unconfirmed = list(selection.get("quantity_unconfirmed_products") or [])
+    # Keep partially filled orders out of the ledger's full-order profit estimate.
+    buy_result = "partial" if pending or quantity_unconfirmed else "complete"
     observe_operation("buy.selection", "选择并核实商品", "completed",
                       selected_products=selected, missing_products=pending,
                       stop_reason=selection["stop_reason"])
@@ -1375,12 +1449,14 @@ def resonance_pc_buy_goods_on_buy_page(
         )
         _sleep_with_cancel(0.5)
 
-        settlement = _close_settlement(app, vision, "buy", timeout_sec=3.0)
+        settlement = _close_settlement(app, vision, "buy", timeout_sec=3.0, stop_on_buy_preview=True)
         confirm_panel = None
         confirm_click = None
         settlement_after_confirm = None
         if not settlement.get("settlement_confirmed") and not settlement.get("observation_unknown"):
-            panel_match = _wait_template(
+            # Keep the original grace period for a late response. A visible
+            # preview exits the initial settlement wait immediately.
+            panel_match = (settlement.get("first_match") or {}).get("confirm_panel") or _wait_template(
                 app,
                 vision,
                 _BUY_CONFIRM_PANEL_TEMPLATE,
@@ -1388,6 +1464,7 @@ def resonance_pc_buy_goods_on_buy_page(
                 threshold=_BUY_CONFIRM_PANEL_THRESHOLD,
                 timeout_sec=2.0,
                 interval_sec=0.3,
+                _observe=lambda: _observe_buy_preview(app, vision),
             )
             logger.info(
                 "[TradeBuy] phase=confirmation_probe match=%s context=%s",
@@ -1397,26 +1474,25 @@ def resonance_pc_buy_goods_on_buy_page(
                 confirm_panel = panel_match
                 confirm_budget = ObservationBudget(2.0, monotonic=time.monotonic,
                                                    check_cancelled=_check_trade_cancelled)
-                button_match = _wait_template(
-                    app,
-                    vision,
-                    _BUY_BUTTON_TEMPLATE,
-                    _BUY_CONFIRM_BUTTON_REGION,
-                    threshold=_BUY_BUTTON_THRESHOLD,
-                    timeout_sec=2.0,
-                    interval_sec=0.3,
-                    _budget=confirm_budget,
-                )
+
+                def wait_confirm_button():
+                    return _wait_template(
+                        app, vision, _BUY_BUTTON_TEMPLATE, _BUY_CONFIRM_BUTTON_REGION,
+                        threshold=_BUY_BUTTON_THRESHOLD, timeout_sec=2.0, _budget=confirm_budget,
+                        _observe=lambda: _observe_buy_preview(app, vision, button=True),
+                    )
+
+                button_match = wait_confirm_button()
                 if button_match.get("found") and confirm_budget.active():
                     button_match, confirm_click = _click_with_fresh_match(
-                        app, button_match, confirm_budget, lambda: _wait_template(
-                            app, vision, _BUY_BUTTON_TEMPLATE, _BUY_CONFIRM_BUTTON_REGION,
-                            threshold=_BUY_BUTTON_THRESHOLD, _budget=confirm_budget))
+                        app, button_match, confirm_budget, wait_confirm_button)
                 else:
-                    confirm_click = {"clicked": False, "reason": "template_not_found"}
+                    confirm_click = {"clicked": False, "reason": button_match.get("reason") or "template_not_found"}
                 confirm_click.update(method="template", template=_BUY_BUTTON_TEMPLATE,
                                      match=button_match)
-                _sleep_with_cancel(0.8)
+                if confirm_click.get("clicked"):
+                    _sleep_with_cancel(0.8)
+            if confirm_panel or panel_match.get("reason") == "settlement_visible":
                 settlement_after_confirm = _close_settlement(app, vision, "buy", timeout_sec=3.0)
 
         bought = bool(settlement.get("settlement_confirmed")) or bool(
@@ -1438,7 +1514,9 @@ def resonance_pc_buy_goods_on_buy_page(
             _raise_error("buy_settlement_close_unconfirmed", "Purchase confirmed but settlement closure is unknown",
                          {"settlement": settlement, "settlement_after_confirm": settlement_after_confirm,
                           "selected_products": selected, "page_state": "unknown"})
-        shop_ready = _wait_for_shop_menu_ready(app, vision)
+        shop_ready = confirmed_settlement.get("shop_ready")
+        if not _confirmed_return_menu(shop_ready, "settlement_return"):
+            shop_ready = _wait_for_shop_menu_ready(app, vision)
         observe_operation("buy.confirming", "确认买入与结算", "completed", bought_confirmed=bought)
         logger.info(
             "[TradeBuy] phase=confirmation_completed bought_confirmed=%s initial_settlement=%s confirm_panel_found=%s confirm_click=%s settlement_after_confirm=%s context=%s",
@@ -1464,6 +1542,7 @@ def resonance_pc_buy_goods_on_buy_page(
             "buy_result": buy_result,
             "selected_product_ids": list(selection["selected_product_ids"]),
             "selected_products": selected,
+            "quantity_unconfirmed_products": quantity_unconfirmed,
             "missing_products": pending,
             "books_requested": int(books_used or 0),
             "book_result": book_result,
@@ -1483,6 +1562,7 @@ def resonance_pc_buy_goods_on_buy_page(
             "completed",
             data={
                 "selected_products": list(selected),
+                "quantity_unconfirmed_products": quantity_unconfirmed,
                 "missing_products": list(pending),
                 "bought": bought,
                 "buy_result": buy_result,
@@ -1588,7 +1668,9 @@ def resonance_pc_sell_goods_on_sell_page(
         observe_operation("sell.confirming", "确认卖出与结算", "completed", sold_confirmed=True)
 
     sold = bool(settlement.get("closed"))
-    back = session.return_to_shop(sold)
+    ready = settlement.get("shop_ready") if sold else None
+    back = ({**ready, "clicked": False} if _confirmed_return_menu(ready, "settlement_return")
+            else session.return_to_shop(sold))
     result = {
         "success": True,
         "page_state": "shop_page",
@@ -1695,8 +1777,13 @@ def _execute_city_trade_inside_current_city_scoped(
             _raise_error("trade_shop_entry_unconfirmed", "Cannot reuse an unconfirmed exchange entry", shop_entry)
         enter_shop = shop_entry
         shop_menu_ready = enter_shop.get("investment_return_menu_ready")
+        if not perform_sale and products:
+            # _open_trade_page still requires two fresh, exclusive menu frames before clicking.
+            sale_ready = enter_shop.get("sale_return_menu_ready")
+            if _confirmed_return_menu(sale_ready, "settlement_return", "sell_return"):
+                shop_menu_ready = sale_ready
         if shop_menu_ready is None:
-            # Investment returns from an inner page; never retry a city coordinate here.
+            # Never retry a city coordinate when returning from an inner page.
             shop_menu_ready = _wait_for_shop_menu_ready(app, vision)
     sell_node = None
     sell = None
@@ -1861,12 +1948,7 @@ async def _execute_freight_city_trade(*, auto_trade_goods_investment: bool = Fal
     )
     menu_ready = investment.get("shop_menu_ready")
     if (investment.get("city_name") == trade_inputs["current_city"]
-            and isinstance(menu_ready, dict)
-            and menu_ready.get("source") == "investment_return"
-            and menu_ready.get("success") is True
-            and menu_ready.get("page_state") == "shop_page"
-            and type(menu_ready.get("stable_matches")) is int
-            and menu_ready["stable_matches"] >= _SHOP_MENU_READY_STABLE_MATCHES):
+            and _confirmed_return_menu(menu_ready, "investment_return")):
         entry = {**entry, "investment_return_menu_ready": menu_ready}
     _check_trade_cancelled()
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
@@ -1877,22 +1959,6 @@ async def _execute_freight_city_trade(*, auto_trade_goods_investment: bool = Fal
     _check_trade_cancelled()
     result = await tracked_to_thread(_execute_city_trade_inside_current_city, **trade_inputs, shop_entry=entry)
     return {**result, "trade_goods_investment": investment}
-
-
-def _summarize_goods_investment(execution: Dict[str, Any], final_sale: Optional[Dict[str, Any]],
-                                *, enabled: bool, mode: int) -> Dict[str, Any]:
-    visits = []
-    for leg in execution.get("leg_results") or []:
-        investment = (leg.get("city_trade") or {}).get("trade_goods_investment") or {}
-        if investment.get("triggered"):
-            visits.append({"city_index": int(leg.get("index") or 0), **investment})
-    endpoint = (final_sale or {}).get("trade_goods_investment") or {}
-    if endpoint.get("triggered"):
-        visits.append({"city_index": len(execution.get("leg_results") or []), **endpoint})
-    return {"enabled": enabled, "mode": mode, "target_level": mode, "visits": visits,
-            "triggered_count": len(visits),
-            "transaction_count": sum(int(visit.get("transaction_count") or 0) for visit in visits),
-            "upgraded_levels": sum(int(visit.get("upgraded_levels") or 0) for visit in visits)}
 
 
 def _has_recovery_rest_point(city_name: str, city_shop_data) -> bool:
@@ -1963,22 +2029,22 @@ async def _refresh_recovery_fatigue(*, page_state: str, context, engine) -> int:
     return current
 
 
-_START_FATIGUE_MAX_AGE_SEC = 120
+_START_PROFILE_MAX_AGE_SEC = 120
 
 
-def _read_start_fatigue_snapshot(snapshot: Any, app: Any) -> tuple[int, int] | None:
+def _read_start_profile_pair(snapshot: Any, app: Any, field: str) -> tuple[int, int] | None:
     if not isinstance(snapshot, dict):
         return None
     metadata, status = snapshot.get("metadata"), snapshot.get("status")
     if not isinstance(metadata, dict) or metadata.get("persisted") is not True or not isinstance(status, dict):
         return None
-    fatigue = status.get("fatigue")
-    if not isinstance(fatigue, dict):
+    pair = status.get(field)
+    if not isinstance(pair, dict):
         return None
-    current, maximum = fatigue.get("current"), fatigue.get("max")
+    current, maximum = pair.get("current"), pair.get("max")
     if type(current) is not int or current < 0 or type(maximum) is not int or maximum <= 0:
         return None
-    observed_at, window = metadata.get("fatigue_observed_at"), metadata.get("fatigue_window")
+    observed_at, window = metadata.get(f"{field}_observed_at"), metadata.get(f"{field}_window")
     if not isinstance(observed_at, str) or not isinstance(window, str) or not window:
         return None
     try:
@@ -1988,7 +2054,7 @@ def _read_start_fatigue_snapshot(snapshot: Any, app: Any) -> tuple[int, int] | N
     if observed.tzinfo is None:
         return None
     age = (datetime.now(timezone.utc) - observed).total_seconds()
-    if not 0 <= age <= _START_FATIGUE_MAX_AGE_SEC:
+    if not 0 <= age <= _START_PROFILE_MAX_AGE_SEC:
         return None
     try:
         current_window = fatigue_window_key(read_target_identity(getattr(app, "target_runtime", None)))
@@ -2469,13 +2535,13 @@ async def _execute_route(
             await reporter.emit("passenger_planning", status, data={"passenger": snapshot})
 
     async def boundary_cancellation(
-        city_index: int, *, travel: Optional[Dict[str, Any]] = None, wait: bool = False,
+        city_index: int, *, travel: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
-            if wait:
-                await _sleep_with_cancel_async(2.0)
-            else:
-                _check_trade_cancelled()
+            # Give pending cancellation a turn. The station/panel probes gate the next input.
+            if travel is not None:
+                await asyncio.sleep(0)
+            _check_trade_cancelled()
         except CityTradeFlowError as exc:
             if exc.code != "trade_cancelled":
                 raise
@@ -2692,9 +2758,7 @@ async def _execute_route(
             # Recruitment was safely declined after procurement. The cargo has now reached its buyer.
             declined_batch = (not blocked and local_index == 0 and wants_passengers
                               and leg_result.get("passenger_recruited") is False)
-            failure = await boundary_cancellation(
-                index if blocked else index + 1, travel=travel, wait=not (blocked or declined_batch),
-            )
+            failure = await boundary_cancellation(index if blocked else index + 1, travel=travel)
             if failure or blocked or declined_batch:
                 break
         summary = await resonance_pc_trade_route_execution_summary(route_run_key, state_store=state_store)
@@ -2783,6 +2847,27 @@ async def _execute_route(
             await resonance_pc_trade_route_execution_cleanup(route_run_key, state_store=state_store)
 
 
+def _confirmed_trade_fatigue(city_trade: dict) -> int | None:
+    """Only explicit negotiation receipts can justify skipping a profile read."""
+    total = 0
+    for side in ("sell", "buy"):
+        action = city_trade.get(side)
+        if side == "buy" and side in city_trade and action is None:
+            continue
+        if not isinstance(action, dict) or action.get("success") is not True:
+            return None
+        receipt = action.get("negotiation")
+        if not isinstance(receipt, dict):
+            return None
+        cost = receipt.get("actual_fatigue_used")
+        if cost is None and receipt.get("skipped") is True and receipt.get("requested_to_cap") is False:
+            continue
+        if type(cost) is not int or cost < 0:
+            return None
+        total += cost
+    return total
+
+
 async def _execute_trade_leg(
     *,
     index: int,
@@ -2857,7 +2942,8 @@ async def _execute_trade_leg(
         try:
             recovered = await recovery_session.check(
                 city_name=str(leg.get("from_city") or ""), city_index=index,
-                page_state=page_state, phase="pre_departure", confirm_after_trade=True)
+                page_state=page_state, phase="pre_departure", confirm_after_trade=True,
+                confirmed_trade_fatigue=_confirmed_trade_fatigue(city_trade) if index == 0 else None)
         except Exception as exc:
             if hasattr(exc, "code") and isinstance(getattr(exc, "detail", None), dict):
                 exc.detail = {**exc.detail, "city_trade": city_trade}
@@ -3267,73 +3353,6 @@ async def _execute_rubbish_recycling_after_arrival(
         result["elapsed_ms"],
     )
     return result
-
-
-def _summarize_negotiation_execution(
-    execution: Dict[str, Any],
-    final_sale: Optional[Dict[str, Any]],
-) -> Dict[str, Any]:
-    entries: List[Dict[str, Any]] = []
-
-    def append_city_trade(city_trade: Any) -> None:
-        if not isinstance(city_trade, dict):
-            return
-        city = str(city_trade.get("current_city") or "")
-        for result_key, operation in (("sell", "raise"), ("buy", "bargain")):
-            operation_result = city_trade.get(result_key)
-            if not isinstance(operation_result, dict):
-                continue
-            negotiation = operation_result.get("negotiation")
-            if not isinstance(negotiation, dict):
-                continue
-            entries.append(
-                {
-                    "city": city,
-                    "operation": operation,
-                    **dict(negotiation),
-                }
-            )
-
-    for leg_result in execution.get("leg_results") or []:
-        if isinstance(leg_result, dict):
-            append_city_trade(leg_result.get("city_trade"))
-    append_city_trade(final_sale)
-
-    degraded_entries = [
-        entry
-        for entry in entries
-        if bool(entry.get("requested_to_cap"))
-        and str(entry.get("stop_reason") or "") in {
-            "attempt_limit_reached", "attempts_exhausted",
-        }
-    ]
-    warnings = []
-    for entry in degraded_entries:
-        operation_name = "买入砍价" if entry.get("operation") == "bargain" else "卖出抬价"
-        city_prefix = f"{entry.get('city')} " if entry.get("city") else ""
-        attempts = int(entry.get("attempts_used") or 0)
-        if entry.get("stop_reason") == "attempts_exhausted":
-            warnings.append(
-                f"{city_prefix}{operation_name}次数已耗尽，本次尝试 {attempts} 次且未达到 20%，"
-                "已按当前价格继续成交。"
-            )
-        else:
-            warnings.append(
-                f"{city_prefix}{operation_name}尝试 {attempts} 次仍未达到 20%，"
-                "已按当前价格继续成交。"
-            )
-    return {
-        "negotiation_results": entries,
-        "negotiation_attempts_used_total": sum(
-            int(entry.get("attempts_used") or 0) for entry in entries
-        ),
-        "negotiation_actual_fatigue_used": sum(
-            int(entry.get("actual_fatigue_used") or 0) for entry in entries
-        ),
-        "negotiation_cap_miss_count": len(degraded_entries),
-        "negotiation_degraded": bool(degraded_entries),
-        "warnings": warnings,
-    }
 
 
 async def _execute_freight_reposition(
@@ -4247,10 +4266,12 @@ async def resonance_pc_auto_cycle_trade_flow(
         medicine_limits=medicine_limits, planned_water=route_water, route=water_route,
     ) if auto_sparkling_water or plan_sparkling_water or auto_bento or use_fatigue_medicine else None)
     if recovery_session is not None and plan.get("status") == "ok" and route:
-        start_fatigue = _read_start_fatigue_snapshot(recovery_snapshot, app)
+        start_fatigue = _read_start_profile_pair(recovery_snapshot, app, "fatigue")
         if start_fatigue is not None:
             initial_fatigue, maximum_fatigue = start_fatigue
             recovery_session.ledger.set_observed(initial_fatigue, "profile", maximum_fatigue)
+            recovery_session.start_profile_valid = lambda: (
+                _read_start_profile_pair(recovery_snapshot, app, "fatigue") == start_fatigue)
             logger.info("[FreightRecovery] reused start fatigue city=%s fatigue=%s/%s",
                         current.get("city_name"), initial_fatigue, maximum_fatigue)
     plan["sparkling_water_plan"] = water_plan
@@ -4482,9 +4503,13 @@ async def resonance_pc_auto_cycle_trade_flow(
                                     leg_count=len(projection["route"]), data=data)
             return next_plan
 
+        # A reposition or an intervening rest visit invalidates the opening cargo observation.
+        empty_start = ("cargo" in selected_startup and reposition_execution is None
+                       and not auto_black_moon_local_purchase and page_state == "city_panel"
+                       and _read_start_profile_pair(recovery_snapshot, app, "cargo") == (0, cargo_capacity))
         execution, final_sale = await run_freight_segments(
             plan=plan, start_page_state=page_state, ledger=ledger, stock=stock, journal=journal,
-            replan=replan,
+            replan=replan, empty_start=empty_start,
             negotiation_max_attempts=normalized_negotiation_max_attempts,
             arrival_timeout_seconds=normalized_arrival_timeout_seconds,
             auto_pickup=auto_pickup,

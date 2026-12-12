@@ -80,6 +80,17 @@ class InvestmentLevelRecords:
         level = self._levels(document)[investment_index - 1]
         return level if level is not None else self._local_levels[investment_index - 1]
 
+    def all_at_target(self, target: int) -> bool:
+        """Skipping the entire page requires one complete, order-verified city record."""
+        if self._persistent_data is None or self.catalog_signature is None:
+            return False
+        try:
+            document = self._persistent_data.read(file=USER_INFO_FILE)
+        except PersistentDataNotFoundError:
+            return False
+        # Preserve the live loop's stop at a locked successor for targets below 10.
+        return all(level is not None and level >= max(10, target) for level in self._levels(document))
+
     def record(self, investment_index: int, actual_level: int) -> bool:
         """Persist a visually confirmed actual level; never pass a click target."""
         self._check_index(investment_index)

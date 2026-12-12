@@ -15,8 +15,20 @@ from packages.resonance_shared.passenger_parameters import (
 )
 from plans.resonance_pc.src.actions import _freight_passenger_session as passenger
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
+from plans.resonance_pc.src.actions._train_carriage_catalog import CARRIAGE_NAMES
 from plans.resonance_pc.src.actions.passenger_pc_actions import PassengerPcError
 from tests.unit.test_resonance_pc_sparkling_water_trade import Market, harness, routes, run_full, segmented_plan
+
+
+def _carriage_snapshot():
+    """The preflight found one passenger carriage and no spare cars."""
+    empty = dict.fromkeys(CARRIAGE_NAMES, 0)
+    mounted = {**empty, "车长室": 1, "基础客厢": 1, "重型货厢": 2}
+    return {
+        "success": True, "page_state": "city_main", "total_carriages": 4, "train_capacity": 4,
+        "carriage_counts": mounted, "protected_carriage_counts": dict(mounted),
+        "garage_counts": empty, "garage_used": 0, "garage_capacity": 8,
+    }
 
 
 @pytest.fixture
@@ -54,8 +66,21 @@ def attached(harness, monkeypatch):
 
     def planner(**request):
         remaining = state.get("freight_route", routes())[state["completed"]:]
+
+        def segment(**metadata):
+            result = segmented_plan(remaining, **metadata)
+            if remaining and "current_formation_id" in request:
+                mounted, = request["formation_candidates"]
+                assert mounted["id"] == request["current_formation_id"]
+                if "seat_capacity" in metadata:
+                    assert metadata["seat_capacity"] == mounted["seat_capacity"]
+                result["committed_segment"].update(
+                    formation_id=mounted["id"], seat_capacity=mounted["seat_capacity"],
+                )
+            return result
+
         if not remaining or "passenger_options" not in request:
-            return segmented_plan(remaining)
+            return segment()
         options = request["passenger_options"]
         plan = passenger.build_passenger_plan(
             remaining, options, inventory=request["passenger_inventory"],
@@ -63,9 +88,9 @@ def attached(harness, monkeypatch):
             min_trip_revenue=request["passenger_min_trip_revenue"], revenue_first=True,
         )
         first = next((trip for trip in plan["trips"] if trip["from_index"] == 0), None)
-        return segmented_plan(remaining, passenger_trip=first, seat_capacity=options["seat_capacity"],
-                              passenger=plan, expected_passenger_revenue=plan["expected_revenue"],
-                              expected_combined_profit=plan["expected_revenue"])
+        return segment(passenger_trip=first, seat_capacity=options["seat_capacity"],
+                       passenger=plan, expected_passenger_revenue=plan["expected_revenue"],
+                       expected_combined_profit=plan["expected_revenue"])
 
     def recruit(destination, *, known_flyers_before, quote_guard, submission_observer, **kwargs):
         assert kwargs["read_passenger_count"] is False
@@ -107,6 +132,9 @@ def run_attached(*, passenger_options=None, **overrides):
                 auto_rubbish_recycling=False, auto_passenger=True,
                 passenger_options={"max_flyers": 70} if passenger_options is None else passenger_options)
     args.update(overrides)
+    if ((args.get("trade_mode", "free") == "free" and args["auto_passenger"])
+            or "carriages" in (args.get("startup_refresh") or [])):
+        args.setdefault("preflight_carriage_snapshot", _carriage_snapshot())
     return run_full(**args)
 
 
@@ -750,6 +778,7 @@ def test_passenger_replanning_events_never_advance_freight_revision(attached):
         try:
             result = await trade.resonance_pc_auto_cycle_trade_flow.__wrapped__(
                 auto_passenger=True, passenger_options={"max_flyers": 70},
+                preflight_carriage_snapshot=_carriage_snapshot(),
                 app=object(), ocr=object(), vision=object(), state_store=object(),
                 resonance_pc_city_shop_data=object(), resonance_pc_market_data=Market(),
                 resonance_pc_trade_planner=object(), context=state["context"], engine=state["engine"],

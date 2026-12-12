@@ -15,7 +15,12 @@ from packages.aura_core.scheduler.run_control import InputNotSent, business_mono
 
 
 MATCH_THRESHOLD = .92
+ROW_REUSE_MAX_MEAN_DELTA = .25
 ICON_COLUMN = (500, 140, 130, 545)
+# Capture the shelf and cart together. Their icons have different display sizes.
+BUY_VIEW = (500, 133, 749, 552)
+CART_ICONS = (867, 133, 382, 239)
+CART_ICON_SIZE = 85
 CROP = (8, 24, 80, 56)
 ICON_SIZE = (96, 96)
 ROW_CLICK_GAP = 50
@@ -107,12 +112,23 @@ def _same_frame(first: np.ndarray, second: np.ndarray) -> bool:
     return first.shape == second.shape and float(cv2.absdiff(first, second).mean()) <= 1.2
 
 
+def _view_region(view, region):
+    x, y, w, h = region
+    x, y = x - BUY_VIEW[0], y - BUY_VIEW[1]
+    return view[y:y+h, x:x+w].copy()
+
+
 class _Selection:
-    def __init__(self, app, vision, check_cancelled, trace_callback):
+    def __init__(self, app, vision, check_cancelled, trace_callback, catalog):
         self.app, self.vision = app, vision
         self.check_cancelled = check_cancelled
         self.trace_callback = trace_callback
         self.trace: list[dict] = []
+        # Unrequested products must also compete with look-alike requested icons.
+        self.templates = [item for item in catalog.products.values() if item.available is not None]
+        self.visible = []
+        self.cart = None
+        self.cart_only = set()
 
     def event(self, phase, **data):
         entry = {"phase": phase, **data}
@@ -127,16 +143,18 @@ class _Selection:
 
     def capture(self):
         self.check_cancelled()
-        result = self.app.capture(rect=ICON_COLUMN)
+        result = self.app.capture(rect=BUY_VIEW)
         frame = getattr(result, "image", None)
         if (not getattr(result, "success", False) or not isinstance(frame, np.ndarray)
-                or frame.shape != (ICON_COLUMN[3], ICON_COLUMN[2], 3) or frame.dtype != np.uint8):
-            raise TradeBuySelectionError("buy_capture_failed", "Unable to capture the product-icon column")
-        return frame
+                or frame.shape != (BUY_VIEW[3], BUY_VIEW[2], 3) or frame.dtype != np.uint8):
+            raise TradeBuySelectionError("buy_capture_failed", "Unable to capture the shelf and cart")
+        self.cart = _view_region(frame, CART_ICONS)
+        return _view_region(frame, ICON_COLUMN)
 
-    def settled(self):
-        self.pause(.15)
-        first = self.capture()
+    def settled(self, first=None):
+        if first is None:
+            self.pause(.15)
+            first = self.capture()
         for _ in range(12):
             self.pause(.15)
             second = self.capture()
@@ -145,13 +163,13 @@ class _Selection:
             first = second
         raise TradeBuySelectionError("buy_view_not_stable", "Product list did not settle")
 
-    def candidates(self, frame, items):
+    def matches(self, frame, items):
         self.check_cancelled()
         hits = self.vision.find_templates_batch(source_image=frame,
             template_images=[item.available for item in items], **_match_args())
+        self.check_cancelled()
         if len(hits) != len(items):
             raise TradeBuySelectionError("buy_template_match_failed", "Incomplete matching results")
-        found = []
         for item, hit in zip(items, hits):
             if not _match_ok(hit):
                 continue
@@ -161,23 +179,64 @@ class _Selection:
             x, y, width, height = (int(value) for value in rect)
             if (width, height) != (CROP[2], CROP[3]):
                 raise TradeBuySelectionError("buy_template_match_failed", "Unexpected template dimensions")
+            yield item, (x, y, width, height), float(hit.confidence)
+
+    def candidates(self, frame):
+        found = []
+        self.visible = []
+        for item, rect, score in self.matches(frame, self.templates):
+            self.visible.append(item)
             # A rectangle match near the viewport edge is not a fully visible icon.
-            left, top = x - CROP[0], y - CROP[1]
+            left, top = rect[0] - CROP[0], rect[1] - CROP[1]
             if left < 0 or top < 0 or left + ICON_SIZE[0] > frame.shape[1] or top + ICON_SIZE[1] > frame.shape[0]:
-                self.event("partial_icon", product_id=item.product_id, score=hit.confidence)
+                self.event("partial_icon", product_id=item.product_id, score=score)
                 continue
-            found.append((item, (x, y, width, height), float(hit.confidence)))
+            found.append((item, rect, score))
         winners = []
         for item, rect, score in found:
-            competitors = [(other, confidence) for other, box, confidence in found
-                           if other.product_id != item.product_id
-                           and abs(rect[0]-box[0]) < CROP[2]//2
-                           and abs(rect[1]-box[1]) < CROP[3]//2]
-            if any(confidence >= score-1e-6 for _, confidence in competitors):
+            # A look-alike's best match can be on a different row. Check the
+            # visible templates locally, including after an invalidated reuse.
+            if len(self.visible) > 1 and self.available_at(frame, item, rect, scanned=frame) is None:
                 self.event("competing_match_rejected", product_id=item.product_id, score=score)
                 continue
             winners.append((item, rect, score))
         return sorted(winners, key=lambda row: row[1][1])
+
+    def recheck(self, scanned, confirmation, current, previous_rect, candidate):
+        # The selection animation can extend beyond the clicked row. Compare the
+        # next icon to the original scan, then verify its winner at the same spot.
+        item, rect, _ = candidate
+        x, y, w, h = rect
+        if y - previous_rect[1] < ICON_SIZE[1]:
+            return None
+        icon = np.s_[y:y+h, x:x+w]
+        if any(cv2.absdiff(scanned[icon], image[icon]).mean() > ROW_REUSE_MAX_MEAN_DELTA
+               for image in (confirmation, current)):
+            return None
+        return self.available_at(current, item, rect, scanned=scanned)
+
+    def available_at(self, frame, item, rect, *, scanned=None):
+        # Cover the same competition radius as candidates(). On unchanged pixels
+        # only templates which matched somewhere in the full scan can compete.
+        x, y, w, h = rect
+        dx, dy = w//2 - 1, h//2 - 1
+        left, top = max(0, x - dx), max(0, y - dy)
+        region = np.s_[top:y+h+dy, left:x+w+dx]
+        crop = frame[region]
+        unchanged = scanned is not None and np.array_equal(scanned[region], crop)
+        pool = self.visible if unchanged else self.templates
+        winner = None
+        other = 0.
+        for rival, box, score in self.matches(crop, pool):
+            if rival.product_id != item.product_id:
+                other = max(other, score)
+            elif (left + box[0], top + box[1]) == (x, y):
+                winner = score
+        if winner is None or other >= winner-1e-6:
+            return None
+        if scanned is not None and scanned is not frame:
+            self.event("candidates_reused", product_id=item.product_id, templates_checked=len(pool))
+        return item, rect, winner
 
     def in_row(self, frame, template, rect):
         x, y, width, height = rect
@@ -186,9 +245,17 @@ class _Selection:
         return self.vision.find_template(source_image=frame[top:bottom, left:right],
                                          template_image=template, **_match_args())
 
+    def cart_match(self, cart, item):
+        scale = ICON_SIZE[0] / CART_ICON_SIZE
+        normalized = cv2.resize(cart, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+        match = next(self.matches(normalized, [item]), None)
+        return normalized, match
+
     def confirm(self, item, rect):
         deadline = business_monotonic(time.monotonic) + 1.6
-        frame = None
+        frame = previous_hit = None
+        before = self.cart
+        cart_changed = False
         for _ in range(8):
             self.pause(.2)
             frame = self.capture()
@@ -197,8 +264,31 @@ class _Selection:
             self.event("selection_probe", product_id=item.product_id, score=float(hit.confidence))
             if matched:
                 return True, frame
+            # A partial purchase can fill the train while leaving the shelf icon
+            # available. Require a new cart item, stable across two observations,
+            # and rule out a better match to a different product before accepting.
+            if not _same_frame(before, self.cart):
+                cart_changed = True
+                cart, candidate = self.cart_match(self.cart, item)
+                hit_rect = candidate[1] if candidate is not None else None
+                if hit_rect is not None and hit_rect == previous_hit:
+                    if self.cart_match(before, item)[1] is not None:
+                        break
+                    if self.available_at(cart, item, hit_rect) is not None:
+                        self.cart_only.add(item.product_id)
+                        self.event("cart_selection_confirmed", product_id=item.product_id,
+                                   score=candidate[2], rect=list(hit_rect))
+                        return True, frame
+                previous_hit = hit_rect
+            else:
+                previous_hit = None
             if business_monotonic(time.monotonic) >= deadline:
                 break
+        # A changed cart without stable proof is ambiguous. The shelf remaining
+        # available must never by itself authorize a second input in that case.
+        if cart_changed or self.cart_match(before, item)[1] is not None:
+            self.event("cart_selection_uncertain", product_id=item.product_id)
+            return False, None
         return False, frame
 
     def select(self, item, rect):
@@ -207,29 +297,36 @@ class _Selection:
         icon_top = ICON_COLUMN[1] + rect[1] - CROP[1]
         x = icon_left + ICON_SIZE[0] + ROW_CLICK_GAP
         y = icon_top + ICON_SIZE[1]//2
+        uninterrupted = True
         for attempt in (1, 2):
-            self.check_cancelled()
             while True:
+                self.check_cancelled()
                 try:
                     self.app.click(x=x, y=y)
                     break
                 except InputNotSent:
+                    uninterrupted = False
+                    before = self.cart
                     frame = self.capture()
                     if _match_ok(self.in_row(frame, item.selected, rect)):
-                        return True, frame
-                    if not _match_ok(self.in_row(frame, item.available, rect)):
-                        return False, frame
+                        return True, None
+                    if not _same_frame(before, self.cart) or self.cart_match(self.cart, item)[1] is not None:
+                        self.event("cart_selection_uncertain", product_id=item.product_id)
+                        return False, None
+                    if self.available_at(frame, item, rect) is None:
+                        return False, None
             self.event("product_clicked", product_id=item.product_id, attempt=attempt,
                        click_target="row_blank", template_rect=list(rect), x=x, y=y)
             confirmed, frame = self.confirm(item, rect)
             if confirmed:
                 self.event("selection_confirmed", product_id=item.product_id, attempt=attempt)
-                return True, frame
-            if attempt == 2 or not _match_ok(self.in_row(frame, item.available, rect)):
+                # Only a clean first click can seed the next row's observation.
+                return True, frame if uninterrupted and attempt == 1 else None
+            if frame is None or attempt == 2 or self.available_at(frame, item, rect) is None:
                 break
             self.event("retry_click", product_id=item.product_id)
         self.event("selection_unconfirmed", product_id=item.product_id)
-        return False, frame
+        return False, None
 
     def scroll(self):
         self.check_cancelled()
@@ -247,7 +344,7 @@ def select_buy_products(*, product_list, app, vision, max_scan_rounds=6,
     """Select requested identities from the current position, never rewind or OCR."""
     catalog = catalog if catalog is not None else load_product_templates()
     requested = list(dict.fromkeys(str(name).strip() for name in product_list if str(name).strip()))
-    session = _Selection(app, vision, check_cancelled, trace_callback)
+    session = _Selection(app, vision, check_cancelled, trace_callback, catalog)
     supported, misses = {}, {}
     for name in requested:
         pid = catalog.names.get(name)
@@ -257,9 +354,6 @@ def select_buy_products(*, product_list, app, vision, max_scan_rounds=6,
         else:
             supported[pid] = item
     pending = dict(supported)
-    # Compare identities even outside the request, so a similar unwanted item
-    # cannot win just because its stronger, correct template was not requested.
-    all_templates = [item for item in catalog.products.values() if item.available is not None]
     selected = []
     unchanged = 0
     stop_reason = "no_supported_products" if not pending else "scan_limit"
@@ -270,22 +364,30 @@ def select_buy_products(*, product_list, app, vision, max_scan_rounds=6,
                 stop_reason = "all_products_processed"
             break
         session.event("scan_started", page=page+1, pending_product_ids=list(pending))
+        candidates = []
         while pending:
-            candidates = [row for row in session.candidates(frame, all_templates)
-                          if row[0].product_id in pending]
             if not candidates:
-                break
-            item, rect, score = candidates[0]
+                scanned = frame
+                candidates = [row for row in session.candidates(frame)
+                              if row[0].product_id in pending]
+                if not candidates:
+                    break
+            item, rect, score = candidates.pop(0)
             session.event("product_match", product_id=item.product_id, score=score, rect=list(rect))
-            confirmed, frame = session.select(item, rect)
+            confirmed, confirmation = session.select(item, rect)
             pending.pop(item.product_id)
             if confirmed:
                 selected.append(item)
             else:
                 misses[item.name] = "selection_not_confirmed"
-            # Refresh all candidate coordinates after a click, not just the old OCR list.
             if pending:
-                frame = session.settled()
+                frame = session.settled(first=confirmation)
+                if candidates and confirmation is not None:
+                    checked = session.recheck(scanned, confirmation, frame, rect, candidates[0])
+                    if checked is not None:
+                        candidates[0] = checked
+                        continue
+                candidates.clear()
         if not pending:
             stop_reason = "all_products_processed"
             break
@@ -302,7 +404,12 @@ def select_buy_products(*, product_list, app, vision, max_scan_rounds=6,
     missing = [name for name in requested if name in misses]
     warnings = [{"code": "trade_product_not_selected", "product": name,
                  "product_id": catalog.names.get(name), "reason": misses[name]} for name in missing]
+    # The cart proves identity but cannot certify the planned purchase quantity.
+    partial = [item for item in selected if item.product_id in session.cart_only]
+    warnings.extend({"code": "trade_product_quantity_unconfirmed", "product": item.name,
+                     "product_id": item.product_id, "reason": "cart_only"} for item in partial)
     return {"selected_products": [item.name for item in selected],
             "selected_product_ids": [item.product_id for item in selected],
+            "quantity_unconfirmed_products": [item.name for item in partial],
             "missing_products": missing, "warnings": warnings,
             "scan_trace": session.trace, "stop_reason": stop_reason}

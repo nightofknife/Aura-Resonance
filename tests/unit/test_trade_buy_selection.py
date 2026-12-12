@@ -51,11 +51,15 @@ class App:
     def __init__(self, pages, on_click=None):
         self.pages, self.page, self.on_click = pages, 0, on_click
         self.inputs, self.captures = [], 0
+        self.cart = np.zeros((239, 382, 3), dtype=np.uint8)
 
     def capture(self, *, rect):
-        assert rect == m.ICON_COLUMN
+        assert rect == m.BUY_VIEW
         self.captures += 1
-        return SimpleNamespace(success=True, image=self.pages[self.page].copy())
+        image = np.zeros((552, 749, 3), dtype=np.uint8)
+        image[7:, :130] = self.pages[self.page]
+        image[:239, 367:] = self.cart
+        return SimpleNamespace(success=True, image=image)
 
     def click(self, **point):
         self.inputs.append(("click", point))
@@ -126,6 +130,75 @@ def test_lost_click_retries_once_only_while_available():
     assert app.clicks == [{"x": 656, "y": 208}]*2
 
 
+def cart_product():
+    # A smooth icon tolerates the game's 96 -> 85 pixel cart scaling.
+    item = product()
+    available = cv2.GaussianBlur(item.available, (7, 7), 1.5)
+    return m.ProductTemplate("water", "water", available, item.selected)
+
+
+def add_to_cart(app, item):
+    app.cart[126:176, 202:273] = cv2.resize(item.available, (71, 50))
+
+
+def test_partial_stock_is_confirmed_by_a_new_stable_cart_icon_without_retry():
+    item = cart_product()
+    app = App([frame((item.available, 20))], lambda app, point: add_to_cart(app, item))
+    result = run(app, catalog(item))
+    assert result["selected_products"] == ["water"] and not result["missing_products"]
+    assert result["quantity_unconfirmed_products"] == ["water"]
+    assert result["warnings"][0]["code"] == "trade_product_quantity_unconfirmed"
+    assert len(app.clicks) == 1
+    assert [row["phase"] for row in result["scan_trace"]].count("cart_selection_confirmed") == 1
+
+
+def test_partial_shelf_item_can_still_outscore_a_different_good_on_a_later_row():
+    item = cart_product()
+    second_row = item.available.copy()
+    second_row[:4, :4] = 0
+    lookalike = second_row.copy()
+    lookalike[4:10, 4:10] = 0
+    other = m.ProductTemplate("other", "other", lookalike, item.selected)
+    app = App([frame((item.available, 20), (second_row, 150))], lambda app, point: add_to_cart(app, item))
+    result = run(app, catalog(item, other), max_scan_rounds=1)
+    assert result["selected_products"] == ["water"] and result["missing_products"] == ["other"]
+    assert [click["y"] for click in app.clicks] == [208]
+    assert any(e["phase"] == "competing_match_rejected" and e["product_id"] == "other"
+               for e in result["scan_trace"])
+
+
+@pytest.mark.parametrize("case", ["already_present", "transient", "competitor", "interrupted"])
+def test_cart_does_not_confirm_preexisting_transient_or_competing_goods(case):
+    item = cart_product()
+
+    class CartApp(App):
+        def capture(self, **kwargs):
+            observation = super().capture(**kwargs)
+            if case == "transient" and self.captures == 3:
+                self.cart.fill(0)
+            return observation
+
+    def clicked(app, point):
+        if len(app.clicks) == 1:
+            add_to_cart(app, item)
+            app.cart[0, 0] = 255
+            if case == "interrupted":
+                raise m.InputNotSent("paused")
+
+    app = CartApp([frame((item.available, 20))], clicked)
+    if case == "already_present":
+        add_to_cart(app, item)
+    items = catalog(item)
+    if case == "competitor":
+        # The shelf has an unambiguous winner, but the cart icon is closer to another good.
+        resized = cv2.resize(cv2.resize(item.available, (71, 50)), (80, 56))
+        items = catalog(item, m.ProductTemplate("other", "other", resized, item.selected))
+    result = run(app, items, ["water"])
+    assert len(app.clicks) == 1
+    assert result["missing_products"] == ["water"]
+    assert any(e["phase"] == "cart_selection_uncertain" for e in result["scan_trace"])
+
+
 def test_failed_two_clicks_is_missing_not_fatal_or_retried_after_scrolling():
     item, other = product(), product("absent", 2)
     app = App([frame((item.available, 20))])
@@ -141,6 +214,133 @@ def test_uncertain_after_click_does_not_retry():
     app = App([frame((item.available, 20))], lambda app, point: app.pages.__setitem__(0, frame()))
     result = run(app, catalog(item))
     assert not result["selected_products"] and len(app.clicks) == 1
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_retry_rejects_a_better_unrequested_match_on_the_same_row(interrupted):
+    item = product()
+    similar = item.available.copy()
+    similar[:4, :4] = 0
+    other = m.ProductTemplate("other", "other", similar, item.selected)
+
+    def clicked(app, point):
+        app.pages[0] = frame((other.available, 20))
+        if interrupted and len(app.clicks) == 1:
+            raise m.InputNotSent("paused")
+
+    app = App([frame((item.available, 20))], clicked)
+    result = run(app, catalog(item, other), ["one"])
+    assert result["missing_products"] == ["one"] and len(app.clicks) == 1
+
+
+def test_stable_rows_share_one_catalog_scan_but_each_click_is_confirmed():
+    items = [product(), product("two", 2), product("three", 3)]
+    vision = CpuVision()
+
+    def view(count):
+        return frame(*[(item.selected if i < count else item.available, 20 + 130*i)
+                       for i, item in enumerate(items)])
+
+    app = App([view(0)], lambda app, point: app.pages.__setitem__(0, view(len(app.clicks))))
+    result = run(app, catalog(*items), ["three", "two", "one"], vision=vision)
+    assert result["selected_product_ids"] == ["one", "two", "three"]
+    assert [click["y"] for click in app.clicks] == [208, 338, 468]
+    assert vision.shapes.count(("batch", (545, 130, 3))) == 1
+    assert vision.shapes.count(("single", (60, 84, 3))) == 3
+    assert [e["product_id"] for e in result["scan_trace"] if e["phase"] == "candidates_reused"] == ["two", "three"]
+    # Initial stable pair, one confirmation per click and one fresh frame between clicks.
+    assert app.captures == 2 + 3 + 2 and not app.drags
+
+
+def test_selection_animation_rechecks_only_the_affected_icon_neighborhood():
+    one, two, other = product(), product("two", 2), product("other", 3)
+    vision = CpuVision()
+    animated = frame((one.selected, 20), (two.available, 150))
+    animated[120:130] = 175  # effect outside the clicked icon
+    animated[185:187, 30:32] = 0  # a small flicker inside the next icon
+    app = App([frame((one.available, 20), (two.available, 150)), animated,
+               frame((one.selected, 20), (two.selected, 150))],
+              lambda app, point: setattr(app, "page", app.page+1))
+    result = run(app, catalog(one, two, other), ["one", "two"], vision=vision)
+    assert result["selected_products"] == ["one", "two"]
+    assert vision.shapes.count(("batch", (545, 130, 3))) == 1
+    assert any(e["phase"] == "candidates_reused" and e["templates_checked"] == 3 for e in result["scan_trace"])
+
+
+@pytest.mark.parametrize("size", [2, 4])
+def test_delayed_change_to_similar_unrequested_item_requires_new_identity_competition(size):
+    one, two = product(), product("two", 2)
+    similar = two.available.copy()
+    similar[:size, :size] = 0
+    other = m.ProductTemplate("other", "other", similar, two.selected)
+    vision = CpuVision()
+
+    class DelayedChange(App):
+        def capture(self, **kwargs):
+            observation = super().capture(**kwargs)
+            if self.captures == 3:  # first selected frame still contains the original second row
+                self.pages[0] = frame((one.selected, 20), (other.available, 150))
+            return observation
+
+    app = DelayedChange([frame((one.available, 20), (two.available, 150))],
+        lambda app, point: app.pages.__setitem__(0, frame((one.selected, 20), (two.available, 150))))
+    result = run(app, catalog(one, two, other), ["one", "two"], vision=vision, max_scan_rounds=1)
+    assert result["selected_products"] == ["one"] and result["missing_products"] == ["two"]
+    assert len(app.clicks) == 1 and vision.shapes.count(("batch", (545, 130, 3))) == 2
+    assert any(entry["phase"] == "competing_match_rejected" and entry["product_id"] == "two"
+               for entry in result["scan_trace"])
+
+
+def test_reuse_still_checks_rival_previously_matched_on_the_clicked_row():
+    one = product()
+    second_row = one.available.copy()
+    second_row[:4, :4] = 0
+    weaker_match = second_row.copy()
+    weaker_match[4:10, 4:10] = 0
+    two = m.ProductTemplate("two", "two", weaker_match, one.selected)
+    # The global best for "one" initially masks its stronger match on row two.
+    app = App([frame((one.available, 20), (second_row, 150))],
+              lambda app, point: app.pages.__setitem__(0, frame((one.selected, 20), (second_row, 150))))
+    result = run(app, catalog(one, two), max_scan_rounds=1)
+    assert result["selected_products"] == ["one"] and result["missing_products"] == ["two"]
+    assert [point["y"] for point in app.clicks] == [208]
+    assert any(e["phase"] == "competing_match_rejected" for e in result["scan_trace"])
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_unconfirmed_or_interrupted_click_invalidates_remaining_candidates(interrupted):
+    one, two = product(), product("two", 2)
+    vision = CpuVision()
+
+    def clicked(app, point):
+        if len(app.clicks) == 1:
+            if interrupted:
+                app.pages[0] = frame((one.selected, 20), (two.available, 150))
+                raise m.InputNotSent("paused")
+            app.pages[0] = frame((two.available, 150))
+        else:
+            app.pages[0] = frame((two.selected, 150))
+
+    app = App([frame((one.available, 20), (two.available, 150))], clicked)
+    result = run(app, catalog(one, two), vision=vision)
+    assert result["selected_products"] == (["one", "two"] if interrupted else ["two"])
+    assert [click["y"] for click in app.clicks] == [208, 338]
+    assert vision.shapes.count(("batch", (545, 130, 3))) == 2
+
+
+def test_cancel_before_using_cached_candidate_prevents_second_click():
+    one, two = product(), product("two", 2)
+    app = App([frame((one.available, 20), (two.available, 150))],
+        lambda app, point: app.pages.__setitem__(0, frame((one.selected, 20), (two.available, 150))))
+
+    def cancelled():
+        if app.captures >= 4:
+            raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        m.select_buy_products(app=app, vision=CpuVision(), catalog=catalog(one, two),
+                              product_list=["one", "two"], check_cancelled=cancelled)
+    assert len(app.clicks) == 1 and not app.drags
 
 
 def test_new_frame_coordinates_are_used_after_each_confirmed_click():
