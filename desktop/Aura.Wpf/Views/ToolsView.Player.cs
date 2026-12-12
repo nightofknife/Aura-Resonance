@@ -17,8 +17,8 @@ public partial class ToolsView
     [
         ("location", "当前位置", "当前所在城市"),
         ("profile", "用户信息", "选择要更新的用户信息"),
-        ("inventory", "仓库", "按所选分类扫描模板目录内已支持的内容，耗时较长"),
-        ("characters", "角色", "模板识别已收录角色及点亮星级"),
+        ("inventory", "仓库", "开启桥接后在仓库直读道具、材料和装备数量，关闭时逐页识别。"),
+        ("characters", "角色", "开启桥接后在主界面直读已拥有角色和星级，关闭时逐页识别。"),
         ("prison_products", "监狱成品", "读取当前可见成品及数量")
     ];
 
@@ -100,7 +100,7 @@ public partial class ToolsView
         }
 
         var shortcuts = Buttons();
-        void Shortcut(string label, string[] stageKeys, string[]? profileKeys = null)
+        void Shortcut(string label, string[] stageKeys, string[]? profileKeys = null, bool allCategories = false)
         {
             shortcuts.Children.Add(Button(label, () =>
             {
@@ -109,10 +109,14 @@ public partial class ToolsView
                 if (profileKeys is not null)
                     foreach (var (key, check) in profiles)
                         check.IsChecked = profileKeys.Contains(key, StringComparer.Ordinal);
+                if (allCategories)
+                    foreach (var check in categories.Values)
+                        check.IsChecked = true;
                 Sync();
             }));
         }
-        Shortcut("全部", PlayerStages.Select(stage => stage.Key).ToArray(), ProfileSections.Select(section => section.Key).ToArray());
+        Shortcut("全部", PlayerStages.Select(stage => stage.Key).ToArray(),
+            ProfileSections.Select(section => section.Key).ToArray(), allCategories: true);
         Shortcut("基础信息", ["location", "profile"], defaultProfiles);
         Shortcut("仅仓库", ["inventory"]);
         Shortcut("仅角色", ["characters"]);
@@ -429,11 +433,13 @@ public partial class ToolsView
         var showExpiry = category == "items" && !expiryDisabled;
         var items = Objects(rawRows).Where(row => !equipment || Bool(row["owned"]) == true ||
             (!presence && !row.ContainsKey("owned") && Number(row["count"]) > 0)).ToArray();
+        var direct = Field(categoryData, "source") == "warehouse_bridge";
+        var showOwned = equipment && (!direct || items.Any(row => Int(row["count"]) is not > 0));
         var search = _inventorySearch.Text.Trim();
         var rows = items.Select(row =>
         {
             var name = First(Field(row, "name"), Field(row, "item_id"), Field(row, "material_id"), Field(row, "equipment_id"), "—");
-            var quantity = equipment ? "已拥有" : Display(row["count"]);
+            var quantity = showOwned ? "已拥有" : Display(row["count"]);
             var expiry = Field(row["expiry"], "value");
             return showExpiry ? new[] { name, quantity, expiry.Length > 0 ? expiry + " 天" : "—" } : [name, quantity];
         }).Where(row => search.Length == 0 || row[0].Contains(search, StringComparison.OrdinalIgnoreCase));
@@ -447,18 +453,24 @@ public partial class ToolsView
         };
         if (Get(categoryData, "matched_stack_count") is { } stacks)
             info.Add($"{Str(stacks)} 个物品堆");
-        if (Get(categoryData, "pages_scanned") is { } pages)
+        if (direct)
+            info.Add("桥接直读");
+        else if (Get(categoryData, "pages_scanned") is { } pages)
             info.Add($"{Str(pages)} 页");
+        if (Get(categoryData, "unmapped_record_ids") is JsonArray { Count: > 0 } unknown)
+            info.Add($"{unknown.Count} 个编号未收录");
         if (expiryDisabled)
             info.Add("期限识别已暂停，限时道具按类型合并");
-        if (equipment)
+        if (equipment && direct)
+            info.Add($"共 {Str(Get(categoryData, "equipment_instance_count"))} 件，仅列出目录内已拥有的种类");
+        else if (equipment)
             info.Add("装备数量未知，未列出不代表未拥有");
         if (Get(Get(_playerSnapshot["metadata"], "inventory_category_updated_at"), category) is { } updated)
             info.Add("更新于 " + Timestamp(updated));
         _inventoryResults.Children.Add(Text(string.Join(" · ", info)));
         var caption = InventoryCategories.First(option => option.Key == category).Label;
         _inventoryResults.Children.Add(Table(showExpiry ? [caption, "数量", "期限"]
-            : [caption, equipment ? "拥有状态" : "数量"], rows));
+            : [caption, showOwned ? "拥有状态" : "数量"], rows));
     }
 
     private void RenderCharacters()
@@ -467,7 +479,9 @@ public partial class ToolsView
         var characters = Objects(Get(category, "entries")).ToArray();
         _characterResults.Children.Clear();
         var detail = characters.Length > 0 ? $"{characters.Length} 个角色" : "尚无数据";
-        if (Get(category, "pages_scanned") is { } pages)
+        if (Field(category, "source") == "character_bridge")
+            detail += " · 桥接直读";
+        else if (Get(category, "pages_scanned") is { } pages)
             detail += $" · {Str(pages)} 页";
         if (Get(Get(_playerSnapshot["metadata"], "section_updated_at"), "characters") is { } updated)
             detail += " · 更新于 " + Timestamp(updated);

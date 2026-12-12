@@ -280,6 +280,16 @@ class OnnxOcrPipeline:
                         output.append(crop)
         return output
 
+    def recognize_lines(self, images: Sequence[np.ndarray]) -> list[tuple[str, float]]:
+        """Recognize upright line crops, keeping an empty slot for every missed line."""
+        crops = [self._ensure_bgr_image(image) for image in images]
+        if any(not crop.size for crop in crops):
+            raise ValueError("Recognition-only OCR requires non-empty input images.")
+        texts, scores = self._recognize_crops(crops)
+        threshold = float(self.metadata.default_score_threshold)
+        return [(text, float(score)) if text and score >= threshold else ("", 0.0)
+                for text, score in zip(texts, scores, strict=True)]
+
     def _recognize_crops(
         self, crops: list[np.ndarray], *, timing: OcrTiming | None = None,
     ) -> tuple[list[str], list[float]]:

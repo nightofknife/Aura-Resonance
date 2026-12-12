@@ -48,6 +48,21 @@ the game once when migrating from the original single-DLL bridge.
   session and leaves the Lua stack and virtual input state as it found them.
 - Keyboard, text and relative look commands are deliberately unsupported in v1.
 
+### 角色和普通仓库直读
+
+确认游戏主界面后，用户数据任务通过 `player_characters` 读取已拥有角色，返回
+`resonance_pc.player_characters.v1`。每条记录包含配置编号、配置名称和点亮星数。
+只刷新角色时不打开个人菜单和角色页。未加载玩家数据或处于访客模式时不返回角色。
+
+打开普通仓库后，任务调用 `warehouse_inventory`，用 `items`、`materials`、`equipment`
+三个布尔参数指定所需分类，返回 `resonance_pc.warehouse_inventory.v1`。道具使用游戏已生成的
+完整列表，按配置编号统计堆数和数量。若游戏记住了其他页签，任务会确认仓库后选中道具页。
+材料和装备不需要切换页签。装备合并重复件并附带总件数 `instances`，不返回装备实例编号。
+两个接口都不滚动页面，桥接日志省略角色和仓库明细。
+
+桌面端关闭桥接时角色与三类仓库都走原来的逐页识别。
+详见[用户数据刷新](../../../docs/developer-guide/resonance-pc-player-refresh.md)。
+
 ### 书林迷津 · 奇妙巡游
 
 在桌面端「独立功能 → 活动与养成 → 书林迷津」打开任务。游戏需停在活动首页或未完成的对局中，

@@ -12,6 +12,8 @@
 #include "il2cpp.hpp"
 #include "island_layout.hpp"
 #include "island_shop.hpp"
+#include "player_characters.hpp"
+#include "warehouse_inventory.hpp"
 #include "witches.hpp"
 #include "witches_battle.hpp"
 #include "witches_events.hpp"
@@ -1201,6 +1203,19 @@ bool valid_island_instance(const std::string &instance) {
   return !instance.empty() && instance.size() <= 32 && instance.find_first_not_of("0123456789") == std::string::npos;
 }
 } // namespace
+
+nlohmann::json read_player_characters() {
+  return execute_panel_script(Json::object(), player_characters_script, "AuraResonance.Characters.v1",
+                              "player_characters_unavailable", "player_characters_failed");
+}
+
+nlohmann::json read_warehouse_inventory(bool items, bool materials, bool equipment) {
+  if (!items && !materials && !equipment)
+    throw Error("warehouse_inventory_invalid", "No warehouse category selected");
+  return execute_panel_script(Json{{"items", items}, {"materials", materials}, {"equipment", equipment}},
+                              warehouse_inventory_script, "AuraResonance.Warehouse.v1",
+                              "warehouse_inventory_unavailable", "warehouse_inventory_failed");
+}
 
 nlohmann::json execute_island_layout(const nlohmann::json &args) {
   const auto command = args.at("command").get<std::string>();

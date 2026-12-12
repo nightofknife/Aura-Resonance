@@ -20,6 +20,8 @@ from packages.aura_core.utils.exceptions import StopTaskException
 
 from ._bounded_observation import ObservationBudget
 from ._navigation_templates import NavigationTemplateProfile
+from ._player_catalog_search import CatalogSearch, find_catalog_matches
+from ._player_grid import next_grid, stable_grid
 
 
 Region = Tuple[int, int, int, int]
@@ -350,6 +352,7 @@ def load_character_catalog(
         "layout": layout,
         "characters": characters,
         "templates": flattened,
+        "_search": CatalogSearch.prepare("characters", [item["template_image"] for item in flattened], layout),
         "entry_template_path": str(entry_template),
         # This entry is always matched in grayscale; prepare it once per catalog.
         "entry_template_image": cv2.cvtColor(
@@ -414,7 +417,8 @@ def _match_character_candidates(
         raise RuntimeError("framework vision service is required for character matching")
 
     template_images = [item["template_image"] for item in templates]
-    batch_results = vision.find_all_templates_batch(
+    batch_results = find_catalog_matches(
+        vision, catalog.get("_search"),
         source_image=page_image,
         template_images=template_images,
         threshold=float(layout["character_match_threshold"]),
@@ -641,14 +645,8 @@ def _capture_stable_grid(app: Any, catalog: Mapping[str, Any]) -> np.ndarray:
     attempts = int(layout["stable_capture_attempts"])
     interval = float(layout["stable_capture_interval_sec"])
     max_diff = float(layout["stable_capture_max_mean_diff"])
-    previous = _capture_region(app, region, label="character grid")
-    for _ in range(max(attempts, 1)):
-        time.sleep(max(interval, 0.01))
-        current = _capture_region(app, region, label="character grid")
-        if previous.shape == current.shape and float(cv2.absdiff(previous, current).mean()) <= max_diff:
-            return current
-        previous = current
-    return previous
+    return stable_grid(app, lambda: _capture_region(app, region, label="character grid"),
+                       attempts=attempts, interval=interval, max_diff=max_diff)
 
 
 def _save_debug_scan_image(page_image: np.ndarray, page_number: int) -> Optional[Path]:
@@ -808,15 +806,10 @@ def read_player_characters(
 
         scroll_start = layout["scroll_start"]
         scroll_end = layout["scroll_end"]
-        app.drag(
-            int(scroll_start[0]),
-            int(scroll_start[1]),
-            int(scroll_end[0]),
-            int(scroll_end[1]),
-            duration=float(layout["scroll_duration_sec"]),
-            hold_before_release_sec=float(layout["scroll_hold_before_release_sec"]),
-        )
-        page_image = _capture_stable_grid(app, catalog)
+        page_image = next_grid(app, page_image, lambda: _capture_stable_grid(app, catalog),
+                               scroll_start, scroll_end,
+                               duration=float(layout["scroll_duration_sec"]),
+                               hold=float(layout["scroll_hold_before_release_sec"]))
 
     if not known:
         raise _character_error("no supported character was recognized")

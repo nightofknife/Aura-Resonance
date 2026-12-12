@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import re
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -15,8 +17,10 @@ import cv2
 
 from packages.aura_core.api import action_info, requires_services
 from packages.aura_core.context.persistence.persistent_data_service import PersistentDataService
+from packages.aura_core.observability.failure_evidence import attach_evidence, evidence_from
 from packages.aura_core.observability.logging.core_logger import logger
-from packages.aura_core.scheduler.operation_scope import OperationTimeout
+from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
+from packages.aura_core.scheduler.operation_scope import OperationTimeout, current_operation_scope
 from packages.aura_core.utils.exceptions import StopTaskException, TaskControlException
 from packages.aura_core.utils.task_errors import recognition_failure
 from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS
@@ -26,6 +30,7 @@ from ._fatigue_observation import FatigueConfirmation, fatigue_window_key, read_
 from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
 
 from .character_pc_actions import (
+    _ROSTER_PAGE_MARKER,
     enter_character_page,
     load_character_catalog,
     read_player_characters,
@@ -41,6 +46,8 @@ from ._player_data_persistence import (
     load_pc_user_info,
 )
 from ._player_profile_details import ProfileDetailsReader
+from ._player_bridge import read_character_snapshot, read_warehouse_snapshot
+from ._warehouse_inventory import warehouse_category
 from .player_recovery_pc_actions import RecoveryReader, check_cancelled, load_recovery_layout
 from ._navigation_templates import PROFILE_MENU
 from .passenger_pc_actions import (
@@ -66,6 +73,7 @@ _CURRENCY_ITEM_IDS = {
     "iron_alliance_coin": "iron_coins",
     "birch_crystal": "birch_stone",
 }
+_CURRENCY_RECORD_IDS = {11400001: "iron_coins", 11400005: "birch_stone"}
 
 
 def _scan_inventory_stage(
@@ -565,20 +573,45 @@ def _read_profile_fatigue(app: Any, ocr: Any, *, on_window: Callable[[str], None
     )
 
 
+@lru_cache(maxsize=1)
+def _city_names() -> dict[str, str]:
+    meta = _PLAN_ROOT / "data" / "meta"
+    names = json.loads((meta / "cities.json").read_text(encoding="utf-8"))
+    aliases = json.loads((meta / "city_aliases.json").read_text(encoding="utf-8"))
+    rules = json.loads((meta / "trade_rules.json").read_text(encoding="utf-8"))
+    stations = rules["prestige_points"]["station_names"]
+    return {**{name: name for name in (*names.values(), *stations.values())},
+            **aliases, "7号自由港": "七号自由港"}
+
+
 def _parse_city_name(items: List[Dict[str, Any]]) -> str:
-    candidates = []
+    names = _city_names()
+    candidates = set()
+    fragments = []
     for item in items:
-        text = _text_of(item).strip()
-        if not text:
+        text = "".join(_text_of(item).split())
+        if not text or _normalize_text(text) in _MAIN_PAGE_MARKERS:
             continue
-        compact = _normalize_text(text)
-        if any(marker in compact for marker in ("访问城市", "访问地区", "STARTENGINE", "启程")):
-            continue
-        if any(token in text for token in ("城", "站", "局", "港", "矿")):
-            candidates.append(text)
-    if candidates:
-        return max(candidates, key=len)
-    return _join_text(items).strip()
+        fragments.append(text)
+        if text in names:
+            candidates.add(names[text])
+    if not candidates:
+        return names.get("".join(fragments), "")
+    return candidates.pop() if len(candidates) == 1 else ""
+
+
+def _read_location(app, ocr):
+    for attempt in range(3):
+        check_cancelled()
+        city = _parse_city_name(_capture_ocr_items(app, ocr, _MAIN_CITY_REGION))
+        if city:
+            return {"current_city": city}
+        if attempt < 2:
+            time.sleep(.15)
+    raise StopTaskException(
+        "未确认当前城市，保留原位置。", success=False,
+        details=recognition_failure("读取当前位置", "城市名称", "text", "unconfirmed"),
+    )
 
 
 def _read_cargo_observation(app: Any, ocr: Any) -> tuple[str, Frame | None]:
@@ -781,16 +814,32 @@ def _currencies_from_inventory(payload: Any) -> Dict[str, int]:
     if not isinstance(raw_items, list):
         return {}
 
-    currencies: Dict[str, int] = {}
+    # The bridge checks both balances against the account data. The game
+    # omits zero balances, and several unrelated tokens share the gold icon.
+    direct = items_payload.get("source") == "warehouse_bridge"
+    currencies: Dict[str, int] = dict.fromkeys(_CURRENCY_RECORD_IDS.values(), 0) if direct else {}
     for raw_item in raw_items:
         if not isinstance(raw_item, Mapping):
             continue
-        currency_key = _CURRENCY_ITEM_IDS.get(str(raw_item.get("item_id") or ""))
+        currency_key = (_CURRENCY_RECORD_IDS.get(raw_item.get("source_record_id")) if direct
+                        else _CURRENCY_ITEM_IDS.get(str(raw_item.get("item_id") or "")))
         count = raw_item.get("count")
         if currency_key is None or isinstance(count, bool) or not isinstance(count, (int, float)):
             continue
         currencies[currency_key] = int(count)
     return currencies
+
+
+def _refresh_source(fresh):
+    sources = [value.get("source") == "warehouse_bridge"
+               for value in _inventory_categories(fresh.get("inventory")).values()]
+    if "characters" in fresh:
+        sources.append(fresh["characters"].get("source") == "character_bridge")
+    if not any(sources):
+        return "ocr"
+    if all(sources) and not (fresh.keys() - {"inventory", "characters", "currencies", "metadata"}):
+        return "bridge"
+    return "ocr+bridge"
 
 
 def _merge_latest(
@@ -806,7 +855,7 @@ def _merge_latest(
 
     if "location" in section_updated_at:
         merged["location"] = copy.deepcopy(fresh["location"])
-    if "profile" in section_updated_at:
+    if "profile" in section_updated_at or profile_section_updated_at:
         # Retire identity fields only when this section is successfully refreshed.
         profile = merged.get("profile")
         if isinstance(profile, dict):
@@ -825,7 +874,7 @@ def _merge_latest(
                     previous[key] = copy.deepcopy(updates[key])
             merged[group] = previous
 
-    if "inventory" in section_updated_at:
+    if "inventory" in section_updated_at or inventory_category_updated_at:
         fresh_inventory = fresh["inventory"]
         fresh_categories = _inventory_categories(fresh_inventory)
         if fresh_categories:
@@ -865,7 +914,7 @@ def _merge_latest(
         previous_section_times = copy.deepcopy(previous_section_times)
     if "prison_products" in fresh and "prison_products" not in section_updated_at:
         previous_section_times.pop("prison_products", None)
-    if "profile" in section_updated_at:
+    if "profile" in section_updated_at or profile_section_updated_at:
         sub_times = metadata.get("profile_section_updated_at")
         sub_times = dict(sub_times) if isinstance(sub_times, Mapping) else {}
         fresh_sub_times = profile_section_updated_at
@@ -887,7 +936,7 @@ def _merge_latest(
         previous_category_times.update(inventory_category_updated_at)
     metadata.update(
         {
-            "source": "ocr",
+            "source": _refresh_source(fresh),
             "updated_at": updated_at,
             "section_updated_at": previous_section_times,
         }
@@ -899,10 +948,31 @@ def _merge_latest(
     return merged
 
 
+def _grid_visible(app, vision, page):
+    if page == "inventory":
+        templates = _load_warehouse_page_templates(vision)
+        return _match_warehouse_page(app, templates).get("found") is True
+    if page == "characters":
+        marker = _ROSTER_PAGE_MARKER
+        return bool(_match_navigation_template(
+            app, vision, marker.path, marker.roi, threshold=marker.threshold,
+        ).get("found"))
+    return False
+
+
+def _restore_profile_after_error(app, vision, page):
+    """Unwind a known grid once. Unknown overlays never authorize Back or another stage."""
+    check_cancelled()
+    if _grid_visible(app, vision, page):
+        check_cancelled()
+        app.click(x=_CLICK_BACK[0], y=_CLICK_BACK[1])
+    _wait_for_profile_panel(app, vision, label=f"profile after {page} error", timeout_sec=3)
+
+
 def _best_effort_return_to_main(app: Any, ocr: Any, page: str, vision: Any = None) -> None:
     try:
         if page in {"inventory", "characters"}:
-            app.click(x=_CLICK_BACK[0], y=_CLICK_BACK[1])
+            _restore_profile_after_error(app, vision, page)
             page = "profile"
         if page in {"profile", "unknown"} and vision is not None:
             _close_profile_panel_to_main(app, vision)
@@ -967,15 +1037,20 @@ def resonance_pc_player_data_refresh(
         if vision is None:
             raise RuntimeError("vision service is required for recovery refresh")
         recovery_layout = load_recovery_layout(vision)
+    bridge = None
+    if selected.intersection({"inventory", "characters"}):
+        candidate = getattr(getattr(app, "controller", None), "bridge", None)
+        if getattr(candidate, "enabled", False) is True:
+            bridge = candidate
+    panel_stages = selected.intersection(_PROFILE_PANEL_STAGES)
+    direct_characters = "characters" in selected and bridge is not None
+    if direct_characters:
+        panel_stages.discard("characters")
     character_catalog: Optional[Dict[str, Any]] = None
-    if "characters" in selected:
-        if vision is None:
-            raise RuntimeError("vision service is required for character refresh")
+    if "characters" in panel_stages:
         character_catalog = load_character_catalog(vision=vision)
     prepared_inventory_catalogs: Dict[str, Dict[str, Any]] = {}
-    if "inventory" in selected:
-        if vision is None:
-            raise RuntimeError("vision service is required for inventory refresh")
+    if "inventory" in selected and bridge is None:
         prepared_inventory_catalogs = {
             category: prepare_inventory_catalog(category, vision)
             for category in selected_inventory_categories
@@ -986,6 +1061,26 @@ def resonance_pc_player_data_refresh(
     profile_fatigue_window = None
     empty_cargo_window = None
     result: Dict[str, Any] = {}
+    failures: dict[str, StopTaskException] = {}
+
+    def record_failure(part: str, exc: StopTaskException) -> None:
+        if exc.success or is_current_task_cancel_requested():
+            raise exc
+        scope = current_operation_scope()
+        if scope is not None:
+            scope.checkpoint()
+        failures[part] = exc
+        logger.warning("[PlayerRefresh] failed=%s error=%s", part, exc)
+
+    def persist(fresh, sections, *, categories=None, fields=None):
+        check_cancelled()
+        timestamp = _utc_now_iso()
+        persistent_data.update(
+            file=USER_INFO_FILE, updater=lambda existing: _merge_latest(
+                existing, fresh, section_updated_at=sections, updated_at=timestamp,
+                inventory_category_updated_at=categories, profile_section_updated_at=fields,
+            ),
+        )
 
     def mark_profile_updated(section: str) -> None:
         profile_section_updated_at[section] = _utc_now_iso()
@@ -1000,6 +1095,8 @@ def resonance_pc_player_data_refresh(
 
     def save_recovery_section(section: str, value: dict) -> None:
         check_cancelled()
+        if value.get("degraded") or value.get("requires_refresh"):
+            raise StopTaskException(f"恢复资源 {section} 未可靠识别，保留原数据。", success=False)
         timestamp = value.get("updated_at") or _utc_now_iso()
         def merge_section(existing):
             merged = copy.deepcopy(existing)
@@ -1020,6 +1117,7 @@ def resonance_pc_player_data_refresh(
             metadata["updated_at"] = timestamp
             return merged
         persistent_data.update(file=USER_INFO_FILE, updater=merge_section)
+        result.setdefault("recovery", {})[section] = copy.deepcopy(value)
 
     _wait_for_any_marker(
         app,
@@ -1031,18 +1129,173 @@ def resonance_pc_player_data_refresh(
         prefer_main_template=True,
     )
 
+    panel_required = bool(panel_stages)
     if "location" in selected:
-        main_items = _capture_ocr_items(app, ocr, _MAIN_CITY_REGION)
-        result["location"] = {"current_city": _parse_city_name(main_items)}
-        section_updated_at["location"] = _utc_now_iso()
+        try:
+            result["location"] = _read_location(app, ocr)
+        except StopTaskException as exc:
+            if not panel_required and not direct_characters:
+                raise
+            record_failure("location", exc)
+        else:
+            section_updated_at["location"] = _utc_now_iso()
+            if panel_required or direct_characters:
+                persist(result, section_updated_at)
 
-    panel_required = bool(selected.intersection(_PROFILE_PANEL_STAGES))
+    if direct_characters:
+        try:
+            result["characters"] = read_character_snapshot(bridge)
+        except StopTaskException as exc:
+            if not panel_required and not result:
+                raise
+            record_failure("characters", exc)
+        else:
+            section_updated_at["characters"] = _utc_now_iso()
+            if panel_required:
+                persist(result, section_updated_at)
+
     current_page = "main"
     main_return_started = False
 
     def track_page(page: str) -> None:
         nonlocal current_page
         current_page = page
+
+    def resume_profile(part, exc):
+        nonlocal current_page
+        record_failure(part, exc)
+        page, current_page = current_page, "unknown"
+        try:
+            _restore_profile_after_error(app, vision, page)
+        except StopTaskException as navigation:
+            raise navigation from exc
+        current_page = "profile"
+
+    def read_profile():
+        details = [s for s in selected_profile_sections if s in PROFILE_DETAIL_LABELS]
+        more_stages = panel_stages - {"profile"}
+        status = {}
+        try:
+            status.update(_read_profile_stage(
+                app, ocr, selected_profile_sections, on_updated=mark_profile_updated,
+                on_fatigue_window=record_fatigue_window, on_empty_cargo_window=record_empty_cargo_window,
+            ))
+        except StopTaskException as exc:
+            # A failed basic read returns no values, even if it observed one field before failing.
+            profile_section_updated_at.clear()
+            if not (details or recovery_layout is not None or more_stages):
+                raise
+            resume_profile("profile.status", exc)
+        if details:
+            if status and more_stages:
+                persist({"status": status}, {}, fields=profile_section_updated_at)
+            try:
+                status.update(ProfileDetailsReader(app, ocr, vision).read(details))
+            except StopTaskException as exc:
+                if not (status or recovery_layout is not None or more_stages):
+                    raise
+                resume_profile("profile.details", exc)
+            else:
+                for section in details:
+                    mark_profile_updated(section)
+        if status:
+            result["status"] = status
+        if recovery_layout is not None:
+            if status and more_stages:
+                persist({"status": status}, {}, fields=profile_section_updated_at)
+            try:
+                result["recovery"] = RecoveryReader(app, ocr, vision, recovery_layout, on_page=track_page).read(
+                    selected_profile_sections, on_updated=mark_profile_updated,
+                    on_result=save_recovery_section, love_catalog=love_catalog,
+                )
+            except StopTaskException as exc:
+                if not (status or result.get("recovery") or more_stages):
+                    raise
+                resume_profile("profile.recovery", exc)
+        if not any(key.startswith("profile.") for key in failures):
+            section_updated_at["profile"] = _utc_now_iso()
+        if more_stages and profile_section_updated_at:
+            persist(result, section_updated_at, fields=profile_section_updated_at)
+
+    def read_inventory():
+        nonlocal current_page
+        current_page = "inventory"
+        _enter_warehouse_page(app, vision)
+        category_results = {}
+        snapshot = None
+        if bridge is not None:
+            try:
+                snapshot = read_warehouse_snapshot(bridge, selected_inventory_categories)
+            except StopTaskException as exc:
+                check_cancelled()
+                if not _grid_visible(app, vision, "inventory"):
+                    raise
+                for category in selected_inventory_categories:
+                    record_failure(f"inventory.{category}", exc)
+        for index, category in enumerate(selected_inventory_categories):
+            check_cancelled()
+            try:
+                if bridge is not None:
+                    if snapshot is None:
+                        continue
+                    current = snapshot
+                    # Opening the Depot normally binds the complete item list.
+                    # If another tab was restored, only re-read items.
+                    if category == "items" and current.get("items") == {"error": "items_tab"}:
+                        if not _grid_visible(app, vision, "inventory"):
+                            raise StopTaskException("仓库页面已变化，停止读取。", success=False)
+                        check_cancelled()
+                        _select_inventory_category(app, "items")
+                        current = read_warehouse_snapshot(bridge, ("items",))
+                    scan = warehouse_category(current, category)
+                else:
+                    _select_inventory_category(app, category)
+                    time.sleep(0.5)
+                    scan = _scan_inventory_stage(app, ocr, vision, category=category,
+                                                 catalog=prepared_inventory_catalogs[category])
+            except StopTaskException as exc:
+                check_cancelled()
+                if not _grid_visible(app, vision, "inventory"):
+                    raise
+                record_failure(f"inventory.{category}", exc)
+                continue
+            category_results[category] = scan
+            result["inventory"] = {"schema_version": 2, "categories": category_results}
+            if category == "items":
+                currencies = _currencies_from_inventory(result["inventory"])
+                if currencies:
+                    result["currencies"] = currencies
+            inventory_category_updated_at[category] = _utc_now_iso()
+            if scan.get("scan_complete") is True and index + 1 < len(selected_inventory_categories):
+                fresh = {"inventory": {"schema_version": 2, "categories": {category: scan}}}
+                fresh["currencies"] = _currencies_from_inventory(fresh["inventory"])
+                persist(fresh, {}, categories={category: inventory_category_updated_at[category]})
+        check_cancelled()
+        app.click(x=_CLICK_BACK[0], y=_CLICK_BACK[1])
+        current_page = "unknown"
+        _wait_for_profile_panel(app, vision, label="profile panel after warehouse item page")
+        current_page = "profile"
+        if len(category_results) == len(selected_inventory_categories):
+            section_updated_at["inventory"] = _utc_now_iso()
+        if category_results and panel_stages.intersection({"characters", "prison_products"}):
+            persist(result, section_updated_at, categories=inventory_category_updated_at,
+                    fields=profile_section_updated_at)
+
+    def read_characters():
+        nonlocal current_page
+        current_page = "characters"
+        first = enter_character_page(app, vision, character_catalog)
+        characters = read_player_characters(app, vision, character_catalog, first_page_image=first)
+        check_cancelled()
+        app.click(x=_CLICK_BACK[0], y=_CLICK_BACK[1])
+        current_page = "unknown"
+        _wait_for_profile_panel(app, vision, label="profile panel after character page")
+        current_page = "profile"
+        result["characters"] = characters
+        section_updated_at["characters"] = _utc_now_iso()
+        if "prison_products" in selected:
+            persist({"characters": characters}, {"characters": section_updated_at["characters"]})
+
     if panel_required:
         try:
             current_page = "unknown"
@@ -1050,78 +1303,21 @@ def resonance_pc_player_data_refresh(
             current_page = "profile"
 
             if "profile" in selected:
-                profile_data = _read_profile_stage(app, ocr, selected_profile_sections,
-                                                  on_updated=mark_profile_updated,
-                                                  on_fatigue_window=record_fatigue_window,
-                                                  on_empty_cargo_window=record_empty_cargo_window)
-                details = [section for section in selected_profile_sections if section in PROFILE_DETAIL_LABELS]
-                if details:
-                    profile_data.update(ProfileDetailsReader(app, ocr, vision).read(details))
-                    for section in details:
-                        mark_profile_updated(section)
-                if profile_data:
-                    result["status"] = profile_data
-                if recovery_layout is not None:
-                    result["recovery"] = RecoveryReader(app, ocr, vision, recovery_layout, on_page=track_page).read(
-                        selected_profile_sections, on_updated=mark_profile_updated,
-                        on_result=save_recovery_section, love_catalog=love_catalog,
-                    )
-                section_updated_at["profile"] = _utc_now_iso()
-
+                read_profile()
             if "inventory" in selected:
-                current_page = "inventory"
-                _enter_warehouse_page(app, vision)
-                category_results: Dict[str, Dict[str, Any]] = {}
-                for category in selected_inventory_categories:
-                    _select_inventory_category(app, category)
-                    time.sleep(0.5)
-                    category_results[category] = _scan_inventory_stage(
-                        app,
-                        ocr,
-                        vision,
-                        category=category,
-                        catalog=prepared_inventory_catalogs[category],
-                    )
-                    inventory_category_updated_at[category] = _utc_now_iso()
-                result["inventory"] = {
-                    "schema_version": 2,
-                    "categories": category_results,
-                }
-                currencies = _currencies_from_inventory(result["inventory"])
-                if currencies:
-                    result["currencies"] = currencies
-                app.click(x=_CLICK_BACK[0], y=_CLICK_BACK[1])
-                _wait_for_profile_panel(
-                    app,
-                    vision,
-                    label="profile panel after warehouse item page",
-                )
-                current_page = "profile"
-                section_updated_at["inventory"] = _utc_now_iso()
-
-            if "characters" in selected:
-                if character_catalog is None:
-                    raise RuntimeError("character catalog was not loaded")
-                current_page = "characters"
-                first_page_image = enter_character_page(
-                    app,
-                    vision,
-                    character_catalog,
-                )
-                result["characters"] = read_player_characters(
-                    app,
-                    vision,
-                    character_catalog,
-                    first_page_image=first_page_image,
-                )
-                app.click(x=_CLICK_BACK[0], y=_CLICK_BACK[1])
-                _wait_for_profile_panel(
-                    app,
-                    vision,
-                    label="profile panel after character page",
-                )
-                current_page = "profile"
-                section_updated_at["characters"] = _utc_now_iso()
+                try:
+                    read_inventory()
+                except StopTaskException as exc:
+                    if not panel_stages.intersection({"characters", "prison_products"}):
+                        raise
+                    resume_profile("inventory", exc)
+            if "characters" in panel_stages:
+                try:
+                    read_characters()
+                except StopTaskException as exc:
+                    if "prison_products" not in selected:
+                        raise
+                    resume_profile("characters", exc)
 
             if "prison_products" in selected:
                 current_page = "prison_unknown"
@@ -1138,7 +1334,6 @@ def resonance_pc_player_data_refresh(
             _close_profile_panel_to_main(app, vision)
             current_page = "main"
         except Exception:
-            from packages.aura_core.scheduler.cancellation import is_current_task_cancel_requested
             # The final return helper already exhausted its bounded retries.
             # Do not start a second three-click cycle from exception cleanup.
             if not is_current_task_cancel_requested() and not main_return_started:
@@ -1146,23 +1341,27 @@ def resonance_pc_player_data_refresh(
             raise
 
     check_cancelled()
-    updated_at = _utc_now_iso()
-    persistent_data.update(
-        file=USER_INFO_FILE,
-        updater=lambda existing: _merge_latest(
-            existing,
-            result,
-            section_updated_at=section_updated_at,
-            updated_at=updated_at,
-            inventory_category_updated_at=inventory_category_updated_at,
-            profile_section_updated_at=profile_section_updated_at,
-        ),
-    )
+    if result:
+        persist(result, section_updated_at, categories=inventory_category_updated_at,
+                fields=profile_section_updated_at)
+    if failures:
+        # Keep normal task failure semantics for freight and other consumers.
+        # A fresh timestamp exists only for successfully confirmed values.
+        report = {name: str(failure) for name, failure in failures.items()}
+        error = StopTaskException(
+            "用户数据部分读取失败，已保留成功分项。" + "、".join(report),
+            success=False, details={"failed_sections": report, "saved_stages": list(section_updated_at),
+                                    "saved_profile_sections": list(profile_section_updated_at),
+                                    "saved_inventory_categories": list(inventory_category_updated_at)},
+        )
+        for failure in failures.values():
+            attach_evidence(error, evidence_from(failure))
+        raise error from next(iter(failures.values()))
     persisted = True
 
     result["metadata"] = {
         "refreshed_at": _utc_now_iso(),
-        "source": "ocr",
+        "source": _refresh_source(result),
         "executed_stages": list(selected_stages),
         "skipped_stages": [stage for stage in _STAGE_ORDER if stage not in selected],
         "persisted": persisted,

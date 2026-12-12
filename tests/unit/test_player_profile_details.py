@@ -37,6 +37,15 @@ def test_city_scan_checks_bottom_when_the_total_is_unreadable(monkeypatch):
     assert calls == ["read", "drag", "read", "drag", "read", "drag", "read"]
 
 
+def test_city_scan_rejects_stable_list_with_wrong_total(monkeypatch):
+    cities = list(enumerate("甲乙丙丁戊己庚辛壬", start=10))
+    first, last = page(cities[:7]), page(cities[2:])
+    reader = profile.ProfileDetailsReader(SimpleNamespace(), None, None)
+    replay(reader, monkeypatch, [first, last, last, last])
+    with pytest.raises(profile.StopTaskException, match="之和"):
+        reader._read_cities(None, total=999)
+
+
 def test_city_scan_stops_on_the_first_confirmed_bottom_and_keeps_zero_rows(monkeypatch):
     cities = [(i + 10 if i < 10 else 0, name) for i, name in enumerate("甲乙丙丁戊己庚辛壬癸子丑")]
     first = page(cities[:7])

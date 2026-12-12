@@ -889,7 +889,8 @@
       "id": 10001478,
       "name": "菲妮娅·烁梦",
       "food_ids": [
-        83300019
+        83300019,
+        83300018
       ],
       "template": "templates/recovery/bento/love/roles/10001478.png"
     }

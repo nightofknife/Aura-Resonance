@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from packages.aura_core.observability.failure_evidence import attach_evidence, save_evidence_png
 from packages.aura_core.observability.logging.core_logger import logger
 from ._recovery_assets import load_plan_image, read_layout_json
 from ._bento_observation import ConsecutiveFrameStability, frames_unchanged
@@ -48,6 +49,8 @@ class LoveBentoScanner:
         self.reader, self.catalog = reader, catalog
         self.cfg = catalog['scanner']
         self.deadline = time.monotonic() + self.cfg['total_timeout_sec']
+        self._conflict = None
+        self._scores = {}
 
     def guard(self):
         check_cancelled()
@@ -101,6 +104,8 @@ class LoveBentoScanner:
             logger.info('[LoveBento] uncertain section=days point=%s reason=non_finite_score', point)
             return None
         ranked=sorted(zip(rows,results),key=lambda r:float(r[1].confidence),reverse=True)
+        self._scores[section] = [(row.get('id', row.get('value')), round(float(r.confidence), 5))
+                                 for row, r in ranked[:2]]
         best,hit=ranked[0]
         score=float(hit.confidence)
         second=float(ranked[1][1].confidence) if len(ranked)>1 else 0.
@@ -136,6 +141,7 @@ class LoveBentoScanner:
         return True
 
     def read_frame(self, frame):
+        self._conflict = None
         multi=self.reader.vision.find_all_templates(
             source_image=frame,template_image=self.cfg['anchor_template'],mask_image=self.cfg['anchor_mask'],
             threshold=self.cfg['anchor_threshold'],use_grayscale=True,match_method=cv2.TM_SQDIFF_NORMED,
@@ -155,7 +161,7 @@ class LoveBentoScanner:
             if food is None or role is None or day is None:
                 return None
             if food['id'] not in role['food_ids']:
-                logger.warning('[LoveBento] incompatible role=%s food=%s',role['id'],food['id'])
+                self._conflict = (role['id'], food['id'], day['value'], x, y)
                 return None
             values.append({'role_id':role['id'],'role_name':role['name'],
                            'food_id':food['id'],'food_name':food['name'],'remaining_days':day['value']})
@@ -179,11 +185,33 @@ class LoveBentoScanner:
     def read_page(self):
         until=min(self.deadline,time.monotonic()+self.cfg['page_timeout_sec'])
         previous=None
+        conflict, repeats = None, 0
         while time.monotonic()<until:
             frame=self.stable_frame()
             values=self.read_frame(frame)
             if values is not None and previous==values:
                 return frame,values
+            repeats = repeats + 1 if self._conflict and self._conflict == conflict else 1
+            conflict = self._conflict
+            if conflict and repeats >= 3:
+                role, food, day, x, y = conflict
+                error = _error(f'love-bento role={role} food={food} incompatible in {repeats} stable reads')
+                error.details.update(role_id=role, food_id=food, remaining_days=day,
+                                     point=[x, y], candidates=dict(self._scores))
+                # Capture only the card that failed, before restore_profile leaves the cabinet.
+                width, height = (round(n * self.catalog['geometry']['scale'])
+                                 for n in self.catalog['geometry']['background_size'])
+                card = frame[y:y + height, x:x + width]
+                try:
+                    ok, png = cv2.imencode('.png', cv2.cvtColor(card, cv2.COLOR_RGB2BGR))
+                    if ok:
+                        evidence = save_evidence_png(png.tobytes())
+                        if evidence.get("status") == "saved":
+                            attach_evidence(error, [{**evidence, "origin": "source"}])
+                except (cv2.error, OSError, ValueError) as exc:
+                    logger.warning("[LoveBento] diagnostic crop unavailable: %s", exc)
+                logger.warning("[LoveBento] %s candidates=%s", error, self._scores)
+                raise error
             previous=values
         raise _error('love-bento card remained unrecognized; old snapshot retained')
 

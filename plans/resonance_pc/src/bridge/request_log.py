@@ -11,7 +11,8 @@ from packages.aura_core.observability.runtime_trace import current_activity_id, 
 
 
 def _read_only(op, args):
-    return op in {"status", "deep_dive_board", "combat_snapshot", "island_inventory", "witches_snapshot"} or (
+    return op in {"status", "deep_dive_board", "combat_snapshot", "island_inventory",
+                  "warehouse_inventory", "player_characters", "witches_snapshot"} or (
         op == "island_placement" and args.get("command") == "status"
     ) or (
         op == "island_shop" and args.get("command") in {"status", "instances", "page"}
@@ -30,6 +31,13 @@ def _outcome(op, result):
     for key in ("combat", "witches"):
         if isinstance(fields.get(key), dict):
             fields[key].pop("battle_frame", None)
+    if op == "warehouse_inventory" and isinstance(fields.get("warehouse"), dict):
+        for category in ("items", "materials", "equipment"):
+            section = fields["warehouse"].get(category)
+            if isinstance(section, dict):
+                section.pop("rows", None)
+    if op == "player_characters" and isinstance(fields.get("characters"), dict):
+        fields["characters"].pop("rows", None)
     return fields
 
 
