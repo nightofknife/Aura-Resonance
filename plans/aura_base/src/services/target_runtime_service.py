@@ -38,6 +38,7 @@ class TargetRuntimeService:
         self._lock = threading.RLock()
         self._session: Optional[RuntimeAdapter] = None
         self._session_key: Optional[str] = None
+        self._session_key_cache: tuple[tuple[str, str, ResolvedRuntimeConfig], str] | None = None
         self._emitted_runtime_warnings: set[str] = set()
         self._debug_artifacts = DebugArtifactsManager(config)
         self._trace_runtime: dict[str, Any] = {}
@@ -480,11 +481,23 @@ class TargetRuntimeService:
         self._session_key = None
 
     def _build_session_key(self, resolved: ResolvedRuntimeConfig) -> str:
-        payload = {
-            "game_scope": current_plan_name.get() or "__global__",
-            "runtime": resolved.to_dict(),
-        }
-        return json.dumps(payload, ensure_ascii=True, sort_keys=True)
+        scope = current_plan_name.get() or "__global__"
+        # Resolve every time so a plan reload or executable override is visible
+        # immediately. Only the backend dictionaries in the frozen dataclasses
+        # can change in place. Snapshot those separately (True and 1 compare
+        # equal in Python but have different serialized session keys).
+        options = json.dumps(
+            (resolved.capture.windows, resolved.capture.candidates, resolved.input.windows),
+            ensure_ascii=True, sort_keys=True,
+        )
+        identity = scope, options, resolved
+        cached = self._session_key_cache
+        if cached is not None and identity == cached[0]:
+            return cached[1]
+        payload = {"game_scope": scope, "runtime": resolved.to_dict()}
+        key = json.dumps(payload, ensure_ascii=True, sort_keys=True)
+        self._session_key_cache = identity, key
+        return key
 
     def _build_session(self, resolved: ResolvedRuntimeConfig) -> RuntimeAdapter:
         if resolved.provider == "windows":

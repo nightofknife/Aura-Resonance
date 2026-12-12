@@ -348,10 +348,44 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
     def _capture_roi(self, roi: tuple[int, int, int, int]) -> np.ndarray:
         return self._capture_roi_with_metadata(roi)[0]
 
-    def _capture_roi_with_metadata(self, roi):
-        frame, session_id, generation, arrived_at = self._snapshot_client_frame()
+    def _capture_roi_with_metadata(self, roi: tuple[int, int, int, int]):
+        session = self._wait_for_frame()
+        session_id = getattr(session, "stream_id", None)
         x, y, width, height = roi
-        return frame[y : y + height, x : x + width].copy(), session_id, generation, arrived_at
+        # Map the window outside the callback lock. The session rechecks the
+        # texture shape while copying pixels and the associated frame metadata.
+        snapshot_region = getattr(session, "snapshot_region_with_metadata", None)
+        shape = getattr(session, "frame_shape", None)
+        if callable(snapshot_region) and shape is not None:
+            client_size, area = self._client_area_in_frame(shape)
+            unscaled = area[2:] == client_size
+            if unscaled and (x + width > client_size[0] or y + height > client_size[1]):
+                raise TargetRuntimeError("windows_capture_failed", "The client resized during WGC capture.")
+            # Scaled windows must use the same sampling grid as full capture.
+            region = (area[0] + x, area[1] + y, width, height) if unscaled else area
+            part = snapshot_region(region, expected_shape=shape)
+            if part is not None:
+                pixels, generation, arrived_at = part
+                rgb = _coerce_rgb_frame(pixels, backend=self.backend_name)
+                if unscaled:
+                    return rgb, session_id, generation, arrived_at
+                client = _client_pixel_frame(rgb, client_size)
+                return self._owned_roi(client, roi), session_id, generation, arrived_at
+
+        # A resize raced with the mapping, or the session only offers full frames.
+        snapshot = getattr(session, "snapshot_full_frame_with_metadata", None)
+        frame, generation, arrived_at = snapshot() if snapshot else (session.snapshot_full_frame(), None, None)
+        client = self._crop_wgc_frame_to_client(_coerce_rgb_frame(frame, backend=self.backend_name))
+        return self._owned_roi(client, roi), session_id, generation, arrived_at
+
+    @staticmethod
+    def _owned_roi(client: np.ndarray, roi: tuple[int, int, int, int]) -> np.ndarray:
+        x, y, width, height = roi
+        if x + width > client.shape[1] or y + height > client.shape[0]:
+            raise TargetRuntimeError("windows_capture_failed", "The client resized during WGC capture.")
+        if client.shape[:2] == (height, width):
+            return client
+        return client[y : y + height, x : x + width].copy()
 
     def _capture_roi_with_single_rebuild(self, roi: tuple[int, int, int, int]):
         rebuild_attempted = False
@@ -364,7 +398,7 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
                 rebuild_attempted = True
                 self._rebuild_session()
 
-    def _snapshot_client_frame(self):
+    def _wait_for_frame(self) -> PersistentWgcSession:
         session = self._ensure_session_matches_target(check_color=True)
         try:
             session.start_if_needed()
@@ -379,17 +413,20 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
             session = self._ensure_session_matches_target(check_color=True)
             session.start_if_needed()
         session.wait_for_fresh_frame(self.max_stale_ms, self.frame_timeout_ms)
-        snapshot = getattr(session, "snapshot_full_frame_with_metadata", None)
-        frame, generation, arrived_at = snapshot() if snapshot else (session.snapshot_full_frame(), None, None)
-        rgb = _coerce_rgb_frame(frame, backend=self.backend_name)
-        return self._crop_wgc_frame_to_client(rgb), getattr(session, "stream_id", None), generation, arrived_at
+        return session
 
     def _crop_wgc_frame_to_client(self, frame: np.ndarray) -> np.ndarray:
+        client_size, (x, y, width, height) = self._client_area_in_frame(frame.shape)
+        return _client_pixel_frame(frame[y : y + height, x : x + width], client_size)
+
+    def _client_area_in_frame(
+        self, frame_shape: tuple[int, ...],
+    ) -> tuple[tuple[int, int], tuple[int, int, int, int]]:
         client_size = self.target.get_client_rect()[2:]
         client_left, client_top, screen_width, screen_height = self.target.get_client_rect_screen()
-        frame_height, frame_width = frame.shape[:2]
+        frame_height, frame_width = frame_shape[:2]
         if (frame_width, frame_height) == (screen_width, screen_height):
-            return _client_pixel_frame(frame, client_size)
+            return client_size, (0, 0, screen_width, screen_height)
 
         # A cached texture from before a DPI/geometry change may still be larger
         # than the new client. Only use an origin for the frame we actually have.
@@ -407,15 +444,14 @@ class WindowsWgcCaptureBackend(BaseWindowsCaptureBackend):
             and offset_x + screen_width <= frame_width
             and offset_y + screen_height <= frame_height
         ):
-            client = frame[offset_y : offset_y + screen_height, offset_x : offset_x + screen_width]
-            return _client_pixel_frame(client, client_size)
+            return client_size, (offset_x, offset_y, screen_width, screen_height)
 
         raise TargetRuntimeError(
             "windows_capture_failed",
             "WGC captured frame could not be mapped back to the target client area.",
             {
                 "backend": self.backend_name,
-                "frame_shape": list(frame.shape),
+                "frame_shape": list(frame_shape),
                 "client_rect_screen": [int(client_left), int(client_top), int(screen_width), int(screen_height)],
                 "client_size": list(client_size),
                 "frame_bounds_screen": list(frame_bounds),
