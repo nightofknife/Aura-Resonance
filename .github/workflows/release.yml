@@ -364,16 +364,25 @@ jobs:
           } else {
             throw "Experimental update index requires a numbered release tag. Received '$tag'."
           }
-          $json = @{ tag = $tag } | ConvertTo-Json -Compress
-          $content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$json`n"))
           # Re-read both the tag and the blob SHA after a competing publication.
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            $writeArgs = @('-f', "branch=$branch", '-f', "content=$content", '-f', "message=Publish experimental update $tag")
+            $heads = @{ tag = $tag }
+            $writeArgs = @('-f', "branch=$branch", '-f', "message=Publish experimental update $tag")
             $existing = gh api --method GET $indexEndpoint -f "ref=$branch" 2>$null
             if ($LASTEXITCODE -eq 0) {
               $indexFile = $existing | ConvertFrom-Json
               $indexJson = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($indexFile.content))
-              $activeTag = ($indexJson | ConvertFrom-Json).tag
+              $active = $indexJson | ConvertFrom-Json
+              # Preserve a migration channel's last legacy-compatible build.
+              # An already WPF-only single-head channel keeps its existing format.
+              if ($active.tag -ceq 'v1.12.2-E.9' -or $active.current_tag) {
+                if ($active.tag -cne 'v1.12.2-E.9') { throw 'Invalid WPF compatibility target.' }
+                $heads = @{ tag = $active.tag; current_tag = $tag }
+              }
+              if ($active.tag -cmatch '^v1\.12\.2-E(\.[1-8])?$') {
+                throw 'Publish the E.9 migration build before a WPF-only package.'
+              }
+              $activeTag = if ($active.current_tag) { $active.current_tag } else { $active.tag }
               if ($activeTag -cmatch $experimentalPattern) {
                 $activeVersion = [version]($Matches['base'])
                 $activeSerial = if ($Matches.ContainsKey('serial')) { [bigint]($Matches['serial']) } else { [bigint]0 }
@@ -384,6 +393,9 @@ jobs:
               }
               $writeArgs += @('-f', "sha=$($indexFile.sha)")
             }
+            $json = $heads | ConvertTo-Json -Compress
+            $content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$json`n"))
+            $writeArgs += @('-f', "content=$content")
             gh api --method PUT $indexEndpoint @writeArgs --silent
             if ($LASTEXITCODE -eq 0) { exit 0 }
             if ($attempt -lt 3) { Start-Sleep -Seconds $attempt }
