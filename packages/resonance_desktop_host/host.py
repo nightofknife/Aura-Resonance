@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import json
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -657,7 +659,9 @@ class DesktopHost:
         if active.task_id:
             self._complete_inspector(active, data, final)
             data.update(self._inspector_view or {})
-        self._last_result = data
+        # Avoid re-broadcasting the UID and individual pulls on later state polls.
+        self._last_result = ({k: v for k, v in data.items() if k != "task_result"}
+                             if active.task_id == "recruit_history" else data)
         self._emit("result", data)
         if self._workflow_active:
             self._complete_workflow_step(active, data, final)
@@ -693,8 +697,37 @@ class DesktopHost:
             or business.get("status") != "completed"
         ):
             state = "failed"
-        data["task_result"] = business
+        if active.task_id == "recruit_history":
+            data["result_text"] = reason or ""
+            try:
+                records = self._take_recruit_history(business)
+                if state == "success":
+                    data["task_result"] = records
+                    data["result_text"] = f"同步完成，共读取 {business['count']} 条招募记录。"
+            except (OSError, ValueError, TypeError, KeyError):
+                if state == "success":
+                    state = "failed"
+                    business["reason"] = "未取得完整的抽卡数据，请重新同步。"
+                    data["result_text"] = data["failure_text"] = business["reason"]
+        else:
+            data["task_result"] = business
         self._progress.finish(active.task_id, business, state)
+
+    def _take_recruit_history(self, receipt: dict[str, Any]) -> dict:
+        """Consume the worker's one-use handoff, never a path supplied by a caller."""
+        token = receipt.get("transfer")
+        if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+            raise ValueError("Invalid recruitment receipt")
+        path = self._root / "user-data" / "recruit-inbox" / f"{token}.json"
+        try:
+            records = json.loads(path.read_text(encoding="utf-8"))
+            if (not isinstance(records, dict) or not isinstance(records.get("groups"), dict)
+                    or not records.get("account_id")
+                    or sum(map(len, records["groups"].values())) != receipt["count"]):
+                raise ValueError("Incomplete recruitment transfer")
+            return records
+        finally:
+            path.unlink(missing_ok=True)
 
     def _complete_workflow_step(self, request: RunRequest, payload: dict[str, Any], result: dict[str, Any]) -> None:
         if self._stopping or self._shutdown:

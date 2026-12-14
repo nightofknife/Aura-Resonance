@@ -13,6 +13,7 @@
 #include "island_layout.hpp"
 #include "island_shop.hpp"
 #include "player_characters.hpp"
+#include "recruit_history.hpp"
 #include "warehouse_inventory.hpp"
 #include "witches.hpp"
 #include "witches_battle.hpp"
@@ -1203,6 +1204,11 @@ bool valid_island_instance(const std::string &instance) {
   return !instance.empty() && instance.size() <= 32 && instance.find_first_not_of("0123456789") == std::string::npos;
 }
 } // namespace
+
+nlohmann::json read_recruit_history(const Json &args) {
+  return execute_panel_script(args, recruit_history_script, "AuraResonance.RecruitHistory.v1",
+                              "recruit_history_unavailable", "recruit_history_failed");
+}
 
 nlohmann::json read_player_characters() {
   return execute_panel_script(Json::object(), player_characters_script, "AuraResonance.Characters.v1",

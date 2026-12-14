@@ -80,6 +80,7 @@ hiddenimports += collect_submodules("packages.aura_game")
 hiddenimports += collect_submodules("packages.resonance_shared")
 hiddenimports += [
     "PIL.ImageGrab",
+    "PIL.ImageDraw",
     "wave",
     "win32api",
     "win32con",

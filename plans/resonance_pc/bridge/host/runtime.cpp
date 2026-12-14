@@ -4,6 +4,7 @@
 #include "island_layout.hpp"
 #include "island_shop.hpp"
 #include "player_characters.hpp"
+#include "recruit_history.hpp"
 #include "warehouse_inventory.hpp"
 #include "deep_dive_board.hpp"
 #include <algorithm>
@@ -153,6 +154,7 @@ void Runtime::observe() {
     capabilities_["island_layout"] = capabilities_["deep_dive_board"];
     capabilities_["island_shop"] = capabilities_["deep_dive_board"];
     capabilities_["warehouse_inventory"] = capabilities_["deep_dive_board"];
+    capabilities_["recruit_history"] = capabilities_["deep_dive_board"];
     capabilities_["player_characters"] = capabilities_["deep_dive_board"];
     capabilities_["witches"] = capabilities_["deep_dive_board"];
     capabilities_["combat_snapshot"] = capabilities_["deep_dive_board"];
@@ -480,12 +482,13 @@ void Runtime::begin(const std::shared_ptr<Command> &c) {
   }
   if (!owned_)
     throw Error("session_invalid", "Input ownership not acquired");
-  if (op_ == "warehouse_inventory" || op_ == "player_characters") {
+  if (op_ == "recruit_history" || op_ == "warehouse_inventory" || op_ == "player_characters") {
     try {
       if (!capabilities_.value(op_, false))
         throw Error(op_ + "_unsupported", "The client lacks the requested player data reader");
       verify_viewport(c->request.value("viewport", Json::object()));
-      auto snapshot = op_ == "player_characters" ? read_player_characters() :
+      auto snapshot = op_ == "recruit_history" ? read_recruit_history(a) :
+          op_ == "player_characters" ? read_player_characters() :
           read_warehouse_inventory(a.value("items", false), a.value("materials", false), a.value("equipment", false));
       finish("completed", "", "", std::move(snapshot));
     } catch (const Error &e) {
@@ -784,6 +787,7 @@ void Runtime::finish(const std::string &status, const std::string &code,
   if (!board.is_null()) {
     const auto key = op_ == "drag" ? "drag_hit_name" :
                      op_ == "warehouse_inventory" ? "warehouse" :
+                     op_ == "recruit_history" ? "recruit" :
                      op_ == "player_characters" ? "characters" :
                      op_ == "witches_snapshot" || op_ == "witches_action" ? "witches" :
                      op_ == "combat_snapshot" ? "combat" : op_ == "combat_action" ? "combat_action" :

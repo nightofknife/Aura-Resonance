@@ -26,6 +26,7 @@ public partial class MainWindow
         new("trade", "货运参数", "工作流程", "\uE7B8", "跑商 运货 客运 编辑"),
         new("battle", "自动战斗参数", "工作流程", "\uE945", "自动作战 战斗 编辑"),
         new("player_data_refresh", "用户数据", "独立功能", "\uE77B", "玩家 刷新 快照 仓库 角色"),
+        new("recruit_history", "抽卡数据统计", "独立功能", "\uE9D2", "招募 五星 卡池 称号 分享 导入 导出 JSON"),
         new("trade_preview", "货运试算", "独立功能", "\uE9D9", "跑商 方案 规划"),
         new("read_train_carriage_counts", "盘点列车车厢", "独立功能", "\uE7C0", "编组 挂载 数量 货运"),
         new("team_recommendation", "配队推荐", "独立功能", "\uE716", "编队 阵容"),

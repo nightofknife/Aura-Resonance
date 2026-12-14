@@ -1,0 +1,16 @@
+recruit_history:
+  meta:
+    role: user_tool
+    domain: 用户数据
+    title: 抽卡数据统计
+    description: 通过桥接在游戏主界面同步当前账号的招募记录和头像，不执行招募。
+    entry_point: true
+    concurrency: exclusive
+    inputs: []
+  steps:
+    collect:
+      action: resonance_pc.recruit_history
+      timeout_sec: 300
+      params: {}
+  returns:
+    recruit_receipt: "{{ nodes.collect.output }}"

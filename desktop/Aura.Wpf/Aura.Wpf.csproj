@@ -9,6 +9,8 @@
     <ApplicationIcon>../../packaging/assets/aura_resonance_chibi_icon-optimized.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../tools/share_cards/titles.json;../../tools/share_cards/foil.json;../../tools/share_cards/artwork.json"
+                      LogicalName="Aura.Recruit.%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="FreightProgressTreeChecks" />
     <InternalsVisibleTo Include="DesktopParityChecks" />
     <Resource Include="../../packaging/assets/aura_resonance_chibi_icon-optimized.ico" Link="Aura.ico" />

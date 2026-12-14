@@ -166,6 +166,18 @@ public partial class ToolsView
 
         switch (run.PageId)
         {
+            case Recruit:
+            {
+                var snapshot = ResultObject("recruit_history");
+                if (framework != "success" || Bool(result["success"]) == false || failure.Length > 0 ||
+                    snapshot["groups"] is not JsonObject || _recruitPanel is null)
+                    return new Report(framework == "cancelled" ? "cancelled" : "failed",
+                        framework == "cancelled" ? "已取消同步" : "同步未完成",
+                        Incomplete(snapshot, "未收到完整的招募记录，请确认已开启桥接并停在游戏主界面。"));
+                var message = _recruitPanel.Sync(snapshot);
+                _pages[Recruit].OpenReports.Remove(run.Action.Mode);
+                return new Report("success", message);
+            }
             case Player:
             {
                 var snapshot = ResultObject("player_data");

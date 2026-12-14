@@ -620,6 +620,70 @@ class ResonancePcInputBridgeService:
         args = {"items": items, "materials": materials, "equipment": equipment}
         return self._read_player_snapshot("warehouse_inventory", args, "warehouse", "仓库")
 
+    def read_recruit_history(self, pool: str | None = None, page: int = 1, *, sync: str | None = None) -> dict:
+        """Read avatar and pools, or submit/poll one 25-row history page on MainUI."""
+        args = {} if pool is None else {"pool": str(pool), "page": page}
+        if sync:
+            args["sync"] = sync
+        return self._read_player_snapshot("recruit_history", args, "recruit", "招募记录")
+
+    def collect_recruit_history(self, *, cancel_check=None) -> dict:
+        """Read each shared history once. Preserve server order and repeated pulls."""
+        sync = uuid4().hex
+
+        def fetch(pool=None, page=1):
+            deadline = time.monotonic() + 10
+            while True:
+                if cancel_check is not None:
+                    cancel_check()
+                reply = self.read_recruit_history(pool, page, sync=sync)
+                if reply.get("reason"):
+                    detail = {
+                        "main_page_required": "请回到游戏主界面后再同步招募记录。",
+                        "account_unavailable": "尚未读取到游戏 UID，请等待登录完成后重试。",
+                        "session_changed": "同步期间游戏账号或会话发生变化，请重新同步。",
+                        "timeout": "等待招募记录超时，请稍后重试。",
+                    }.get(reply["reason"], "游戏未返回有效招募记录，请稍后重试。")
+                    raise TargetRuntimeError("recruit_history_unavailable", detail)
+                if reply["status"] == "ready":
+                    return reply
+                if time.monotonic() >= deadline:
+                    raise TargetRuntimeError("recruit_history_timeout", "等待招募记录超时。")
+                time.sleep(0.12)
+
+        info = fetch()
+        account = info.get("account_id")
+        if not isinstance(account, str) or not account.isascii() or not account.isdecimal():
+            raise TargetRuntimeError("recruit_history_invalid", "未读取到账号 UID，请更新桥接器后重新同步。")
+        if not isinstance(info.get("pools"), list) or not info["pools"]:
+            raise TargetRuntimeError("recruit_history_unavailable", "尚未读取到卡池，请等待游戏加载完成后重试。")
+        groups = {}
+        for pool in info["pools"]:
+            tag = pool["tag"]
+            if tag in groups:
+                continue
+            if groups:
+                time.sleep(0.18)
+            rows = []
+            page = 1
+            total = None
+            while True:
+                result = fetch(pool["id"], page)
+                if result.get("account_id") != account:
+                    raise TargetRuntimeError("recruit_history_changed", "同步期间账号已变化，请重新同步。")
+                if total is None:
+                    total = result["total"]
+                batch = result["rows"] or []
+                if (result["tag"] != tag or result["page"] != page or result["total"] != total
+                        or not isinstance(batch, list) or len(batch) != min(25, total - len(rows))):
+                    raise TargetRuntimeError("recruit_history_changed", "招募记录分页不完整或已变化，请重新同步。")
+                rows.extend(batch)
+                if len(rows) == total:
+                    break
+                page += 1
+            groups[tag] = rows
+        return {"account_id": account, "avatar": info["avatar"], "groups": groups}
+
     def read_player_characters(self) -> dict:
         return self._read_player_snapshot("player_characters", {}, "characters", "角色")
 

@@ -81,6 +81,8 @@ TOOLS = (
     Tool("island_decoration", "recycle", "tasks:island_decoration_pc.yaml:recycle_island_decoration_pc", "蜃息岛一键回收"),
     Tool("player_data_refresh", "refresh", logic.PC_PLAYER_DATA_REFRESH_TASK_REF, "刷新用户数据", True, "player_data"),
     Tool("player_data_refresh", "cache", logic.PC_PLAYER_DATA_LATEST_TASK_REF, "读取用户数据缓存", True, "player_data"),
+    Tool("recruit_history", "run", "tasks:recruit_history_pc.yaml:recruit_history", "抽卡数据统计",
+         result_key="recruit_receipt"),
     Tool("trade_preview", "preview", logic.PC_TRADE_PREVIEW_TASK_REF, "计算跑商方案"),
     Tool("read_train_carriage_counts", "read", "tasks:read_train_carriage_counts_pc.yaml:read_train_carriage_counts_pc",
          "盘点列车车厢", True),
@@ -296,6 +298,11 @@ def prepare_tool(settings: Settings, task_ref: str, mode: str, supplied: dict[st
         raise ValueError(f"未知独立任务：{task_ref}")
     if tool.task_id == "consciousness_deep_dive" and not settings.input_bridge_enabled():
         raise ValueError("请先在「设置 → 游戏与启动」中开启「使用桥接输入器」，再启动识海深潜任务。")
+    if tool.task_id == "recruit_history":
+        if not settings.input_bridge_enabled():
+            raise ValueError("同步抽卡数据需要在「设置 → 游戏与启动」中开启「使用桥接输入器」。")
+        if supplied:
+            raise ValueError("抽卡数据同步只读取当前登录账号，不接受其他参数。")
     if tool.task_id == "island_decoration":
         if not settings.input_bridge_enabled():
             raise ValueError("请先在「设置 → 游戏与启动」中开启「使用桥接输入器」。")

@@ -328,7 +328,15 @@ def _rewards(p: Mapping, inputs: Mapping, state: str) -> dict:
                  focus=focus, groups=[("结束状态", rows)])
 
 
-_VIEWS = {"player_data_refresh": _player, "trade_preview": _trade, "team_recommendation": _team, "witches": _witches,
+def _recruit(p: Mapping, inputs: Mapping, state: str) -> dict:
+    if state == "success":
+        return _view("招募记录同步完成", focus=("本次读取", f"{p['count']} 抽"))
+    if state == "running":
+        return _view("正在分组读取招募记录", note="请保持游戏停留在主界面，无需切换到招募页面。")
+    return _view("同步已取消" if state == "cancelled" else "同步未完成", note=_error(p))
+
+
+_VIEWS = {"recruit_history": _recruit, "player_data_refresh": _player, "trade_preview": _trade, "team_recommendation": _team, "witches": _witches,
           "calculation_recording": _record, "affix_refresh": _affix, "daily_rewards": _rewards}
 
 
