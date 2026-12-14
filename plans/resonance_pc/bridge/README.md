@@ -20,7 +20,9 @@ starts it with the adjacent loader. The loader verifies the staged bootstrap aga
 embedded SHA-256 and checks the target against the project's compiled game profiles.
 The bootstrap loads the requested host SHA-256 from its content-addressed cache
 and checks the host ABI. The local client requesting a host load must run at the
-same Windows integrity level as the game. Both file checks keep the verified file
+same Windows integrity level as the game, with one exception. An elevated client
+(High) can load the host in a standard game process (Medium). A standard client
+cannot load the host in an elevated game. Both file checks keep the verified file
 locked until loading completes. A staged copy can
 reside in the per-user cache or a relocated installation. Bridge tasks use Unity's
 1280×720 render viewport for both input and capture, including while minimized.

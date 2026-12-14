@@ -40,8 +40,13 @@ DWORD integrity_level(HANDLE process) {
 
 void verify_host_loader(ULONG pid) {
   trust::FileHandle caller(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-  if (integrity_level(caller.get()) != integrity_level(GetCurrentProcess()))
-    throw Error("bridge_client_unverified", "Bridge client and game must run at the same integrity level");
+  const DWORD client_level = integrity_level(caller.get());
+  const DWORD game_level = integrity_level(GetCurrentProcess());
+  const bool elevated_to_standard =
+      client_level == SECURITY_MANDATORY_HIGH_RID && game_level == SECURITY_MANDATORY_MEDIUM_RID;
+  if (client_level != game_level && !elevated_to_standard)
+    throw Error("bridge_client_unverified",
+                "Bridge integrity levels must match unless the client is High and the game is Medium");
 }
 
 Json profile() {
