@@ -15,6 +15,8 @@ namespace Aura.Wpf;
 public partial class ToolsView : UserControl
 {
     private const string Player = "player_data_refresh";
+    private const string Recruit = "recruit_history";
+    private RecruitPanel? _recruitPanel;
     private const string Trade = "trade_preview";
     private const string Carriages = "read_train_carriage_counts";
     private const string Team = "team_recommendation";
@@ -58,6 +60,8 @@ public partial class ToolsView : UserControl
     [
         new(Player, "用户数据", DataGroup, "\uE77B", "刷新账号数据，查看本地快照。",
             "从游戏刷新所选数据，或查看本地数据快照。", "库存 仓库 监狱 疲劳 角色 缓存"),
+        new(Recruit, "抽卡数据统计", DataGroup, "\uE9D2", "查看五星出货率、卡池明细和称号卡。",
+            "开启桥接输入器并停在游戏主界面即可同步。也可以离线导入 JSON。", "招募 五星 卡池 欧气 称号 分享 导入 导出 JSON"),
         new(Trade, "货运试算", DataGroup, "\uE8EF", "按城市、行情和预算试算路线。",
             "按所选城市和参数计算货运方案。试算期间不会在游戏里买卖商品。", "跑商 商品 价格 利润 交易"),
         new(Carriages, "盘点列车车厢", DataGroup, "\uE7C0", "按车型统计列车和车库的车厢。",
@@ -296,6 +300,7 @@ public partial class ToolsView : UserControl
             _pages[id] = id switch
             {
                 Player => BuildPlayer(_toolConfig["player_data"] ?? config),
+                Recruit => BuildRecruit(),
                 Trade => BuildTrade(),
                 Carriages => new ToolPage("盘点列车车厢", new StackPanel(),
                     new ToolAction("开始盘点", CarriagesRef, "read", () => new JsonObject(), "正在盘点列车车厢……")),
@@ -416,6 +421,14 @@ public partial class ToolsView : UserControl
         ActionBar.Visibility = state.Length > 0 || showLink || StopButton.Visibility == Visibility.Visible ||
             RunButton.Visibility == Visibility.Visible || RetryButton.Visibility == Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private ToolPage BuildRecruit()
+    {
+        _recruitPanel = new RecruitPanel(_session.RootPath);
+        return new ToolPage("抽卡数据统计", _recruitPanel.View,
+            new ToolAction("同步抽卡数据", "tasks:recruit_history_pc.yaml:recruit_history", "run",
+                () => new JsonObject(), "正在通过桥接读取各卡池记录……"));
     }
 
     private void UpdateControls()
@@ -768,7 +781,7 @@ public partial class ToolsView : UserControl
         ReportSummary.Visibility = report is null ? Visibility.Collapsed : Visibility.Visible;
         ReportToggle.Visibility = report is null || showSnapshot || (ShowingWitchesRunReport && _run?.PageId == Witches)
             ? Visibility.Collapsed : Visibility.Visible;
-        ReportToggle.Content = ShowingWitchesRunReport ? "返回只读查看" : showReport ? "返回设置"
+        ReportToggle.Content = ShowingWitchesRunReport ? "返回只读查看" : showReport ? (_selected == Recruit ? "返回统计" : "返回设置")
             : report?.State == "running" ? "查看进度" : "查看结果";
         DetailCommands.Visibility = report is not null || page.Modes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshFooter();

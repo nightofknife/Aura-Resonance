@@ -12,7 +12,7 @@ from packages.aura_core.observability.runtime_trace import current_activity_id, 
 
 def _read_only(op, args):
     return op in {"status", "deep_dive_board", "combat_snapshot", "island_inventory",
-                  "warehouse_inventory", "player_characters", "witches_snapshot"} or (
+                  "warehouse_inventory", "player_characters", "recruit_history", "witches_snapshot"} or (
         op == "island_placement" and args.get("command") == "status"
     ) or (
         op == "island_shop" and args.get("command") in {"status", "instances", "page"}
@@ -26,6 +26,8 @@ def _outcome(op, result):
     omit = {"session", "cache_root", "frame", "completed_frame", "last_tick"}
     if op not in {"hello", "prepare_host", "status"}:
         omit.add("capabilities")  # Advertised by the handshake.
+    if op == "recruit_history":
+        omit.add("recruit")
     # Some callers consume fields from the returned snapshot in place.
     fields = redact_protocol_fields({k: v for k, v in result.items() if k not in omit})
     for key in ("combat", "witches"):
