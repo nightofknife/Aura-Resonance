@@ -39,6 +39,47 @@ preview_trade_plan_pc:
         required: false
         default: free
         enum: [free, fixed]
+      - name: profit_objective
+        type: string
+        required: false
+        default: profit
+        enum: [profit, jiaozi]
+        description: 不定线路收益偏好。交子优先按预计交子净增规划，铁盟币收支另计。
+      - name: allow_empty_return
+        type: boolean
+        required: false
+        default: true
+        description: 交子优先时允许从武林源空货舱返程。关闭后须买到返程货，载客不算带货。
+      - name: target_jiaozi
+        type: number
+        required: false
+        nullable: true
+        strict_integer: true
+        default: null
+        min: 1
+        description: 本趟预计净增交子目标，扣除返程买货支出。留空时尽量多赚交子。
+      - name: iron_purchase_limit
+        type: number
+        required: false
+        nullable: true
+        strict_integer: true
+        default: null
+        min: 1
+        description: 本趟预计累计采购支出上限（铁盟币，含买税）。仅用于规划，实际支出可能超出。
+      - name: opening_jiaozi_allowance
+        type: number
+        required: false
+        strict_integer: true
+        default: 0
+        min: 0
+        description: 预计可用于采购的开局交子额度，仅用于规划。
+      - name: book_min_jiaozi_gain
+        type: number
+        required: false
+        strict_integer: true
+        default: 0
+        min: 0
+        description: 交子优先时每本采买书的最低预计交子增量。
       - name: book_policy
         type: string
         required: false
@@ -163,8 +204,9 @@ preview_trade_plan_pc:
       - name: available_city_ids
         type: list
         required: false
-        default: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"]
-        min: 2
+        default: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"]
+        min: 1
+        description: 常规不定线路至少两城。交子优先至少选一座普通城，武林源自动加入。
         item:
           name: available_city_id
           type: string
@@ -383,6 +425,12 @@ preview_trade_plan_pc:
         auto_passenger: "{{ inputs.auto_passenger | default(false) }}"
         passenger_options: "{{ inputs.passenger_options | default({}) }}"
         trade_mode: "{{ inputs.trade_mode }}"
+        profit_objective: "{{ inputs.profit_objective }}"
+        allow_empty_return: "{{ inputs.allow_empty_return }}"
+        target_jiaozi: "{{ inputs.target_jiaozi }}"
+        iron_purchase_limit: "{{ inputs.iron_purchase_limit }}"
+        opening_jiaozi_allowance: "{{ inputs.opening_jiaozi_allowance }}"
+        book_min_jiaozi_gain: "{{ inputs.book_min_jiaozi_gain }}"
         book_policy: "{{ inputs.book_policy }}"
         negotiation_policy: "{{ inputs.negotiation_policy }}"
         negotiation_max_attempts: "{{ inputs.negotiation_max_attempts | default(5) }}"
@@ -401,7 +449,7 @@ preview_trade_plan_pc:
         bargain_step_bps: "{{ inputs.bargain_step_bps | default(1000) }}"
         raise_success_rates_bps: "{{ inputs.raise_success_rates_bps | default([5000]) }}"
         raise_step_bps: "{{ inputs.raise_step_bps | default(1000) }}"
-        available_city_ids: "{{ inputs.available_city_ids | default(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21']) }}"
+        available_city_ids: "{{ inputs.available_city_ids | default(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20']) }}"
         required_end_city_ids: "{{ inputs.required_end_city_ids | default(none) }}"
         required_arrivals: "{{ inputs.required_arrivals | default({}) }}"
         ignore_unmet_arrivals: "{{ inputs.ignore_unmet_arrivals | default(false) }}"
@@ -421,6 +469,23 @@ preview_trade_plan_pc:
     loaded_destination: "{{ nodes.run.output.loaded_destination | default(none) }}"
     error: "{{ nodes.run.output.error | default(none) }}"
     trade_mode: "{{ nodes.run.output.trade_mode | default(none) }}"
+    profit_objective: "{{ inputs.profit_objective }}"
+    allow_empty_return: "{{ inputs.allow_empty_return }}"
+    target_jiaozi: "{{ inputs.target_jiaozi }}"
+    iron_purchase_limit: "{{ inputs.iron_purchase_limit }}"
+    opening_jiaozi_allowance: "{{ inputs.opening_jiaozi_allowance }}"
+    book_min_jiaozi_gain: "{{ inputs.book_min_jiaozi_gain }}"
+    expected_jiaozi_net: "{{ nodes.run.output.expected_jiaozi_net | default(none) }}"
+    expected_iron_net: "{{ nodes.run.output.expected_iron_net | default(none) }}"
+    expected_iron_spent: "{{ nodes.run.output.expected_iron_spent | default(none) }}"
+    expected_jiaozi_spent: "{{ nodes.run.output.expected_jiaozi_spent | default(none) }}"
+    jiaozi_target_reached: "{{ nodes.run.output.jiaozi_target_reached | default(none) }}"
+    jiaozi_target_gap: "{{ nodes.run.output.jiaozi_target_gap | default(none) }}"
+    expected_jiaozi_net_exact: "{{ nodes.run.output.expected_jiaozi_net_exact | default(none) }}"
+    expected_iron_net_exact: "{{ nodes.run.output.expected_iron_net_exact | default(none) }}"
+    expected_iron_spent_exact: "{{ nodes.run.output.expected_iron_spent_exact | default(none) }}"
+    expected_jiaozi_spent_exact: "{{ nodes.run.output.expected_jiaozi_spent_exact | default(none) }}"
+    jiaozi_target_gap_exact: "{{ nodes.run.output.jiaozi_target_gap_exact | default(none) }}"
     request_kind: "{{ nodes.run.output.request_kind | default(none) }}"
     input_snapshot: "{{ nodes.run.output.input_snapshot | default(none) }}"
     planning_status: "{{ nodes.run.output.planning_status | default(none) }}"

@@ -70,8 +70,17 @@ def resonance_pc_trade_plan_optimal_route(
     continuation_fill: bool = False,
     segmented: bool = True,
     fixed_end_city_id: Optional[str] = None,
+    profit_objective: str = "profit",
+    allow_empty_return: bool = True,
+    target_jiaozi: Optional[int] = None,
+    iron_purchase_limit: Optional[int] = None,
+    opening_jiaozi_allowance: int = 0,
+    book_min_jiaozi_gain: int = 0,
+    jiaozi_progress: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     request = normalize_planning_inputs(locals())
+    if jiaozi_progress is not None and request.get("profit_objective") == "jiaozi":
+        request["jiaozi_progress"] = jiaozi_progress
     if continuation_fill and book_budget == 0:
         request.update(book_policy="fill", book_waste_limit=book_waste_limit, book_profit_threshold=0)
     if passenger_options is not None:

@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from packages.resonance_shared.freight_parameters import (
-    DEFAULT_CAPE_ISLAND_ACTION, cape_island_phase, effective_freight_inputs,
+    DEFAULT_CAPE_ISLAND_ACTION, JIAOZI_DEFAULTS, WULIN_CITY_ID, cape_island_phase, effective_freight_inputs,
 )
 from packages.resonance_shared.freight_startup import (
     normalize_startup_refresh, recovery_snapshot_task_input, validate_recovery_refresh,
@@ -38,7 +38,7 @@ PC_GAME_NAME = "resonance_pc"
 PC_TRADE_TASK_REF = "tasks:auto_cycle_trade_pc.yaml:auto_cycle_trade_pc"
 PC_TRADE_PREVIEW_TASK_REF = "tasks:preview_trade_plan_pc.yaml:preview_trade_plan_pc"
 FREIGHT_NET_PROFIT_NOTE = "预计净收益已计入买入税与卖出利润税；游戏显示的税前利润不等于净收益。预计值不代表实际已确认收益。"
-UNSUPPORTED_TRADE_CURRENCY_MESSAGE = "武林源等异币城市尚不支持统一货运收益计算，请移出线路或参与城市。"
+UNSUPPORTED_TRADE_CURRENCY_MESSAGE = "武林源仅支持不定线路的交子优先方案，请切换收益偏好或移出武林源。"
 PC_BATTLE_TASK_REF = "tasks:auto_battle_dispatch_pc.yaml:auto_battle_dispatch_pc"
 PC_PLAYER_DATA_REFRESH_TASK_REF = "tasks:player_data_pc.yaml:player_data_refresh"
 PC_PLAYER_DATA_LATEST_TASK_REF = "tasks:player_data_pc.yaml:player_data_get_latest"
@@ -1008,6 +1008,16 @@ def extract_trade_route(payload: Mapping[str, Any] | None) -> list[dict[str, Any
 
 
 SEGMENT_PLAN_KEYS = ("committed_segment", "provisional_route", "visit_offset")
+JIAOZI_RESULT_KEYS = (
+    *JIAOZI_DEFAULTS, "expected_jiaozi_net", "expected_iron_net",
+    "expected_iron_spent", "expected_jiaozi_spent", "jiaozi_target_reached", "jiaozi_target_gap",
+    "expected_jiaozi_net_exact", "expected_iron_net_exact", "expected_iron_spent_exact",
+    "expected_jiaozi_spent_exact", "jiaozi_target_gap_exact",
+)
+
+
+def _jiaozi_result(summary: Mapping[str, Any]) -> bool:
+    return summary.get("profit_objective") == "jiaozi" or summary.get("expected_jiaozi_net") is not None
 
 
 def freight_leg_scope(index: int, summary: Mapping[str, Any]) -> str:
@@ -1113,6 +1123,7 @@ def trade_result_summary(payload: Mapping[str, Any] | None) -> dict[str, Any]:
             "execution", "final_sale", "blocked_leg", "sparkling_water_plan", "sparkling_water", "bento_consumption",
         )},
         **{key: copy.deepcopy(result[key]) for key in (
+            *(JIAOZI_RESULT_KEYS if _jiaozi_result(result) else ()),
             "city_path_ids", "city_path", "selected_end_city_id", "selected_end_city_name", "visit_offset",
             "negotiation_budget", "full_negotiation_used",
             "expected_profit_estimate_status", "expected_profit_estimate_assumption", "unpriced_freight_sale_count",
@@ -1245,9 +1256,11 @@ def validate_allow_stale_market(value: Any) -> bool:
 
 def freight_currency_error(values: Mapping[str, Any]) -> str:
     """Only inspect fields applicable to the selected mode; keep inactive drafts."""
+    if values.get("profit_objective") == "jiaozi" and values.get("trade_mode", "free") == "free":
+        return ""
     cities = ([*(values.get("fixed_route_city_ids") or [])] if values.get("trade_mode") == "fixed"
               else [*(values.get("available_city_ids") or []), *(values.get("required_end_city_ids") or [])])
-    if str(values.get("start_city_id") or "") == "21" or any(str(city) == "21" for city in cities):
+    if str(values.get("start_city_id") or "") == WULIN_CITY_ID or any(str(city) == WULIN_CITY_ID for city in cities):
         return UNSUPPORTED_TRADE_CURRENCY_MESSAGE
     return ""
 
@@ -1278,6 +1291,12 @@ def validate_trailer_options(values: Mapping[str, Any]) -> dict[str, Any]:
 def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, Any]:
     """Project UI state onto the two-mode freight task contract."""
     normalized = copy.deepcopy(dict(inputs or {}))
+    jiaozi = normalized.get("profit_objective") == "jiaozi"
+    if jiaozi:
+        # Keep the saved checkboxes intact. These costs are outside the trade estimate.
+        for key in ("auto_trade_goods_investment", "auto_black_moon_local_purchase", "auto_cape_island_investment"):
+            if key in normalized:
+                normalized[key] = False
     normalized.pop("prison_product_goods", None)
     normalized.pop("prison_products", None)
     # A legacy input must still go through the fresh-run preflight.
@@ -1294,7 +1313,12 @@ def normalize_trade_task_inputs(inputs: Mapping[str, Any] | None) -> dict[str, A
         if enabled and normalized.get("trade_mode", "free") != "free":
             raise ValueError("固定线路暂不支持附加客运。")
         normalized["auto_passenger"] = enabled
-        normalized["passenger_options"] = normalize_passenger_settings(normalized.get("passenger_options"))
+        passenger = normalize_passenger_settings(normalized.get("passenger_options"))
+        if not jiaozi and passenger["recruitment_city_ids"] is not None:
+            passenger["recruitment_city_ids"] = [
+                city for city in passenger["recruitment_city_ids"] if city != WULIN_CITY_ID
+            ]
+        normalized["passenger_options"] = passenger
     if "allow_stale_market" in normalized:
         normalized["allow_stale_market"] = validate_allow_stale_market(normalized["allow_stale_market"])
     if "market_source_mode" in normalized:
@@ -1353,8 +1377,11 @@ def average_book_profit_text(summary: Mapping[str, Any]) -> str | None:
 def expected_profit_per_fatigue(summary: Mapping[str, Any] | None) -> float | None:
     data = dict(summary or {})
     try:
-        profit = float(data["expected_combined_profit"] if data.get("expected_combined_profit") is not None
-                       else data.get("expected_profit"))
+        if _jiaozi_result(data):
+            profit = float(data.get("expected_jiaozi_net"))
+        else:
+            profit = float(data["expected_combined_profit"] if data.get("expected_combined_profit") is not None
+                           else data.get("expected_profit"))
         fatigue = float(data.get("expected_fatigue_used"))
     except (TypeError, ValueError):
         return None
@@ -1383,11 +1410,22 @@ def freight_settlement_lines(leg: Mapping[str, Any]) -> list[str]:
     settlement = leg.get("settlement")
     if not isinstance(settlement, Mapping) or not settlement:
         return []
+    from_wulin = str(leg.get("from_city_id")) == WULIN_CITY_ID
+    dual_currency = from_wulin or str(leg.get("to_city_id")) == WULIN_CITY_ID
 
     def amount(key: str) -> str:
         value = settlement.get(key)
+        if dual_currency and type(value) is float and math.isfinite(value):
+            return f"{value:,.2f}".rstrip("0").rstrip(".")
         return f"{value:,}" if type(value) is int else "未提供"
 
+    if dual_currency:
+        buy, sell = ("交子", "铁盟币") if from_wulin else ("铁盟币", "交子")
+        return [
+            "预计结算（未实测）",
+            f"买入支出 {amount('buy_total')} {buy}（含买入税 {amount('buy_tax')} {buy}）",
+            f"卖出到账 {amount('sell_total')} {sell}（扣卖出利润税 {amount('sell_tax')} {sell}）",
+        ]
     return [
         "预计结算（未实测）",
         f"买入支出 {amount('buy_total')}（含买入税 {amount('buy_tax')}）",
@@ -1443,7 +1481,9 @@ def freight_passenger_summary_text(passenger: Any, summary: Mapping[str, Any] | 
     inventory = passenger.get("inventory", passenger.get("inventory_remaining"))
     remaining = passenger.get("remaining_target")
     lines = ["附加客运"]
-    if summary is not None and summary.get("expected_combined_profit") is not None:
+    if summary is not None and _jiaozi_result(summary):
+        lines.append(f"预计客运收入 {number(summary.get('expected_passenger_revenue'))}（不计入交子目标）")
+    elif summary is not None and summary.get("expected_combined_profit") is not None:
         lines.append(f"预计货运净收益 {number(summary.get('expected_profit'))}  ·  "
                      f"预计客运收入 {number(summary.get('expected_passenger_revenue'))}  ·  "
                      f"预计合计 {number(summary['expected_combined_profit'])}")

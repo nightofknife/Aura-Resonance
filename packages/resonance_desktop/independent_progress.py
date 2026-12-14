@@ -91,8 +91,19 @@ def _trade(p: Mapping, inputs: Mapping, state: str) -> dict:
     city_name = PC_TRADE_CITY_NAMES.get(city_key, city_key)
     mode = p.get("trade_mode") or inputs.get("trade_mode")
     basis = [("试算起点", city_name), ("线路模式", {"fixed": "固定线路", "free": "不定线路"}.get(mode))]
+    jiaozi = (plan.get("profit_objective") or inputs.get("profit_objective")) == "jiaozi"
+    if jiaozi:
+        allow_empty = plan.get("allow_empty_return", inputs.get("allow_empty_return", True))
+        basis.extend([
+            ("收益偏好", "交子优先"),
+            ("返程方式", "允许空货舱返程" if allow_empty else "不允许空货舱返程"),
+            ("预计采购上限（铁盟币）", inputs.get("iron_purchase_limit")),
+            ("开局交子额度", inputs.get("opening_jiaozi_allowance")),
+            ("预算说明", "按行情估算，实际支出可能超出预计额度。"),
+        ])
     rows = []
-    focus = ("预计净收益", "等待试算" if state == "idle" else "等待方案")
+    focus_label = "预计净增交子" if jiaozi else "预计净收益"
+    focus = (focus_label, "等待试算" if state == "idle" else "等待方案")
     meter = None
     stage = p.get("stage")
     title = "等待货运试算" if state == "idle" else "正在获取商品价格"
@@ -108,13 +119,24 @@ def _trade(p: Mapping, inputs: Mapping, state: str) -> dict:
                 meter = ("求解进度", data.get("current"), data.get("total"), "")
     route = _items(plan.get("route") or data.get("route"))
     if plan.get("planning_status") == "ok" and route:
-        profit = plan.get("expected_profit")
-        focus = ("预计净收益", str(profit) if profit is not None else "未回报")
+        profit = plan.get("expected_jiaozi_net" if jiaozi else "expected_profit")
+        focus = (focus_label, str(profit) if profit is not None else "未回报")
+        if jiaozi:
+            reached = plan.get("jiaozi_target_reached")
+            rows.extend([
+                ("预计净增铁盟币", plan.get("expected_iron_net")),
+                ("预计采购支出（铁盟币）", plan.get("expected_iron_spent")),
+                ("预计返程支出（交子）", plan.get("expected_jiaozi_spent")),
+                ("目标交子", plan.get("target_jiaozi", inputs.get("target_jiaozi"))),
+                ("预计交子达标", ("是" if reached else "否") if isinstance(reached, bool) else None),
+                ("预计交子缺口", plan.get("jiaozi_target_gap")),
+                ("预计客运收入（另计）", plan.get("expected_passenger_revenue")),
+            ])
         rows.extend([("交易段数", len(route)), ("预计疲劳", plan.get("expected_fatigue_used"))])
         meter = None
-        ratio = expected_profit_per_fatigue(plan)
+        ratio = expected_profit_per_fatigue({**plan, "profit_objective": "jiaozi"} if jiaozi else plan)
         if ratio is not None:
-            rows.append(("每点疲劳净收益", f"{ratio:,.1f}"))
+            rows.append(("每点疲劳净增交子" if jiaozi else "每点疲劳净收益", f"{ratio:,.1f}"))
         path = _items(plan.get("city_path"))
         if not path:
             legs = [leg for leg in route if isinstance(leg, Mapping)]

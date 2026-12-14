@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 from packages.resonance_shared.freight_parameters import (
-    DEFAULT_NEGOTIATION_MAX_ATTEMPTS, MAX_NEGOTIATION_MAX_ATTEMPTS, cape_island_phase,
+    DEFAULT_NEGOTIATION_MAX_ATTEMPTS, JIAOZI_DEFAULTS, MAX_NEGOTIATION_MAX_ATTEMPTS, cape_island_phase,
     validate_fixed_end_city,
 )
 
@@ -57,7 +57,7 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
     if policy not in {"profit", "fill"} or negotiation not in {"auto", "required", "disabled"}:
         raise ValueError("Invalid book_policy or negotiation_policy")
     result["book_policy"] = policy
-    if policy == "fill":
+    if policy == "fill" or result.get("profit_objective") == "jiaozi":
         result["book_profit_threshold"] = 0
     result["negotiation_policy"] = negotiation
     if negotiation != "disabled":
@@ -164,7 +164,9 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
                    book_limit_per_stop=request.get("book_limit_per_stop"),
                   book_policy=request["book_policy"], book_waste_limit=request["book_waste_limit"],
                   negotiation_policy=request["negotiation_policy"])
-    if planning_status == "no_plan":
+    if request.get("profit_objective") == "jiaozi":
+        result.update({key: request.get(key, default) for key, default in JIAOZI_DEFAULTS.items()})
+    elif planning_status == "no_plan":
         result["reason"] = "no_profitable_route"
     if request["book_budget"] is None:
         result["remaining_books"] = None

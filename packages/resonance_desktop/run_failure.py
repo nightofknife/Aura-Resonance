@@ -75,6 +75,24 @@ _KNOWN = {
         "规划路线", "当前条件下没有可执行的路线。", "请检查线路和疲劳预算。"),
     "no_positive_profit_route": (
         "规划路线", "当前条件下没有预期收益为正的路线。", "请检查线路和疲劳预算。"),
+    "jiaozi_no_route": (
+        "交子优先", "当前条件下没有可完成的交子路线。", "请检查供货城市、疲劳、预计采购额度和终点。"),
+    "jiaozi_no_loaded_return": (
+        "武林源返程", "没有符合条件的带货返程方案。", "请检查可买商品、可用交子和返程目的地。"),
+    "jiaozi_opening_funds_required": (
+        "武林源出发", "从武林源带货出发需要动用开局交子。", "请设置可用开局交子额度，或允许空货舱返程。"),
+    "jiaozi_empty_return_forbidden": (
+        "武林源返程", "没有可用的返程货单，已按设置禁止空货舱出发。", "请检查返程目的地、交子额度与商品解锁。"),
+    "jiaozi_invalid_order": (
+        "交子采购", "货单不完整或超出预计可用额度。", "请检查采购额度并重新试算。"),
+    "jiaozi_order_incomplete": (
+        "交子采购", "未能选齐计划商品，尚未提交购买。", "请检查商品解锁与可购数量。"),
+    "jiaozi_purchase_unconfirmed": (
+        "交子采购", "未确认完整采购回执，已停止发车。", "请先核对货舱和交易记录。"),
+    "jiaozi_sale_unconfirmed": (
+        "到站卖货", "未确认交子方案的卖出回执，已停止后续交易。", "请先核对货舱和交易记录。"),
+    "invalid_jiaozi_segment": (
+        "规划路线", "交子方案必须逐程结算。", "请重新计算路线。"),
     "arrival_requirements_unmet": (
         "规划路线", "当前条件下无法满足最低到达次数。", "请检查城市的最低到达次数。"),
     RUBBISH_RECYCLING_UNREACHABLE: (
@@ -206,6 +224,9 @@ def present_run_failure(
             errors.append(source)
 
     for error in errors:
+        if error.get("code") == "jiaozi_market_unavailable":
+            return RunFailure(task, "武林源行情", _label(error.get("message")) or "武林源行情不可用。",
+                              "请检查站点开放时间并刷新行情。")
         if error.get("code") == "market_refresh_failed_no_cache":
             return RunFailure(
                 task,

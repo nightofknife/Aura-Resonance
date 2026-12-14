@@ -26,11 +26,12 @@ public partial class FreightEditor
 
     private Task EditEndCities()
     {
-        var allowed = Keys(draft["available_city_ids"]).ToHashSet();
+        var allowed = PlanningCities();
         var prior = Keys(draft["required_end_city_ids"]).ToHashSet();
-        var automatic = Check("由程序自动选择终点");
+        var automatic = Check(Jiaozi ? "默认留在武林源" : "由程序自动选择终点");
         automatic.IsChecked = draft["required_end_city_ids"] == null;
-        var selected = ChooseList("设置终点", "指定一个或多个允许结束货运的城市。", Cities, prior,
+        var selected = ChooseList("设置终点", Jiaozi ? "若要求最后一程也返程卖货，请指定普通城并选择不允许空货舱返程。" :
+            "指定一个或多个允许结束货运的城市。", Cities, prior,
             automatic: automatic, eligible: allowed);
         if (selected != null)
         {
@@ -95,7 +96,7 @@ public partial class FreightEditor
     private async Task EditArrivals()
     {
         var count = Object(draft["required_arrivals"]);
-        var selected = Keys(draft["available_city_ids"]).ToHashSet();
+        var selected = PlanningCities();
         var options = Cities.Concat(count.Select(x => x.Key).Where(key => Cities.All(city => city.Key != key))
             .Select(key => new Choice(key, $"城市 {key}（已移除）")));
         var panel = new StackPanel();
@@ -114,19 +115,26 @@ public partial class FreightEditor
             entry.Children.Add(number);
             var check = Check(city.Label);
             check.IsChecked = selected.Contains(city.Key);
-            check.IsEnabled = Cities.Any(x => x.Key == city.Key);
+            if (city.Key == "21")
+            {
+                check.IsChecked = Jiaozi;
+                check.IsEnabled = false;
+                check.ToolTip = Jiaozi ? "交子优先自动加入武林源" : "选择交子优先后自动加入武林源";
+            }
+            else check.IsEnabled = Cities.Any(x => x.Key == city.Key);
             entry.Children.Add(check);
             panel.Children.Add(entry);
             fields.Add((city, check, number));
         }
         var layout = new DockPanel();
         var summary = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-        summary.Children.Add(Label("勾选参与规划的城市。到达次数填 0 表示不限，起点不计。"));
+        summary.Children.Add(Label(Jiaozi ? "武林源已固定加入。请勾选供货城，最低到达次数填 0 表示不限，起点不计。" :
+            "勾选参与规划的城市。到达次数填 0 表示不限，起点不计。"));
         var actions = new WrapPanel();
         actions.Children.Add(Button("全选城市", () => fields.ForEach(x => { if (x.Include.IsEnabled) x.Include.IsChecked = true; })));
         actions.Children.Add(Button("清空城市", () => fields.ForEach(x => { if (x.Include.IsEnabled) x.Include.IsChecked = false; })));
         summary.Children.Add(actions);
-        var fallback = Check("无法满足到达次数时，按普通跑商规划");
+        var fallback = Check("无法满足时，忽略最低到达次数");
         fallback.IsChecked = Checked("ignore_unmet_arrivals");
         summary.Children.Add(fallback);
         DockPanel.SetDock(summary, Dock.Top);
@@ -150,7 +158,8 @@ public partial class FreightEditor
             await CommitPatch(new JsonObject
             {
                 ["required_arrivals"] = counts,
-                ["available_city_ids"] = Array(fields.Where(x => x.Include.IsChecked == true).Select(x => x.City.Key)),
+                ["available_city_ids"] = Array(fields.Where(x => x.Include.IsChecked == true &&
+                    (!Jiaozi || x.City.Key != "21")).Select(x => x.City.Key)),
                 ["ignore_unmet_arrivals"] = fallback.IsChecked == true
             });
             switches["ignore_unmet_arrivals"].IsChecked = fallback.IsChecked;
@@ -246,7 +255,8 @@ public partial class FreightEditor
         var all = groups.SelectMany(group => group.Items.Select(x => x.Key)).ToHashSet();
         var old = Object(draft["product_unlocks"]);
         var prior = Text(old["mode"]) == "only" ? Keys(old["product_ids"]) : all;
-        var result = ChooseGroups("设置商品解锁", "普通商品始终可用。可按城市选择声望商品。",
+        var result = ChooseGroups("设置商品解锁", Jiaozi ? "返程采购请按实际声望和任务进度选择已解锁商品。普通商品始终可用。" :
+            "普通商品始终可用。可按城市选择声望商品。",
             groups, prior, "全部解锁", "全部取消");
         if (result == null) return;
         await CommitPatch(new JsonObject
@@ -263,7 +273,7 @@ public partial class FreightEditor
     private async Task EditRecruitment()
     {
         var cities = Object(Catalog(session, "passenger_commerce_model.json")["cities"]);
-        var options = cities.Where(x => x.Value is JsonObject city && Flag(city["leaflet_enabled"]) &&
+        var options = cities.Where(x => x.Value is JsonObject city && (x.Key == "21" ? Jiaozi : Flag(city["leaflet_enabled"])) &&
             (city["spots"] as JsonArray)?.Count > 0).Select(x => new Choice(x.Key, Text(x.Value?["name"], x.Key))).ToArray();
         var old = passenger["recruitment_city_ids"];
         var prior = old == null ? options.Select(x => x.Key) : Keys(old);
@@ -345,7 +355,7 @@ public partial class FreightEditor
         void Refresh()
         {
             var count = items.Count(x => x.Check.IsChecked == true);
-            summary.Text = automatic?.IsChecked == true ? "终点由程序自动选择" :
+            summary.Text = automatic?.IsChecked == true ? (Jiaozi ? "终点为武林源" : "终点由程序自动选择") :
                 automatic != null ? $"已选 {count} 个终点，可多选" : $"已选 {count} / {items.Length}";
             foreach (var (choice, check) in items)
             {

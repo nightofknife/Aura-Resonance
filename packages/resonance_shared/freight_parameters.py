@@ -4,6 +4,15 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 FREIGHT_MODES = ("free", "fixed")
+WULIN_CITY_ID = "21"
+JIAOZI_DEFAULTS = {
+    "profit_objective": "profit",
+    "allow_empty_return": True,
+    "target_jiaozi": None,
+    "iron_purchase_limit": None,
+    "opening_jiaozi_allowance": 0,
+    "book_min_jiaozi_gain": 0,
+}
 DEFAULT_CAPE_ISLAND_ACTION = "invest"
 CAPE_ISLAND_ACTION_PHASES = {
     "collect_garbage": "cape_island_garbage",
@@ -102,7 +111,42 @@ def validate_fixed_end_city(city_id: Any, route: list[str] | tuple[str, ...]) ->
     return normalized
 
 
+def validate_freight_objective(source: Mapping[str, Any], *, draft: bool = False) -> None:
+    """A saved form may retain the free-route settings while editing a fixed route."""
+    objective = source.get("profit_objective", "profit")
+    if objective not in ("profit", "jiaozi"):
+        raise ValueError("货运收益偏好必须为常规收益或交子优先。")
+    if not draft:
+        if objective != "jiaozi":
+            return
+        if source.get("trade_mode", "free") != "free":
+            raise ValueError("交子优先仅支持不定线路。")
+    if type(source.get("allow_empty_return", True)) is not bool:
+        raise ValueError("允许空货舱返程必须为布尔值。")
+    for key, label in (("target_jiaozi", "本趟目标交子"), ("iron_purchase_limit", "预计铁盟币采购上限")):
+        value = source.get(key)
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ValueError(f"{label}必须为正整数或留空。")
+    for key, label in (("opening_jiaozi_allowance", "可用开局交子"), ("book_min_jiaozi_gain", "每本最低交子增量")):
+        value = source.get(key, 0)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{label}必须为非负整数。")
+
+
+def jiaozi_planning_cities(cities: Any) -> list[str]:
+    """Keep the chosen supplier order without mutating the saved selection."""
+    if not isinstance(cities, list) or any(not isinstance(city, str) or not city.strip() for city in cities):
+        raise ValueError("交子优先的供货城市必须为城市 ID 列表。")
+    selected = list(dict.fromkeys(city.strip() for city in cities))
+    if WULIN_CITY_ID not in selected:
+        selected.append(WULIN_CITY_ID)
+    if len(selected) < 2:
+        raise ValueError("交子优先至少需要选择一座武林源以外的供货城市。")
+    return selected
+
+
 FREIGHT_PLANNING_KEYS = (
+    *JIAOZI_DEFAULTS,
     "trade_mode", "fatigue_budget", "cargo_capacity", "book_budget", "book_limit_per_stop",
     "book_profit_threshold", "book_waste_limit", "book_policy", "negotiation_policy", "negotiation_max_attempts",
     "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route", "target_profit",
@@ -120,6 +164,17 @@ def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
     if mode not in FREIGHT_MODES:
         raise ValueError("trade_mode must be free or fixed")
     result["trade_mode"] = mode
+    validate_freight_objective(result)
+    if result.get("profit_objective") == "jiaozi":
+        for key, default in JIAOZI_DEFAULTS.items():
+            result.setdefault(key, default)
+        if result.get("available_city_ids") is not None:
+            result["available_city_ids"] = jiaozi_planning_cities(result["available_city_ids"])
+        result.pop("target_profit", None)
+        result.pop("book_profit_threshold", None)
+    else:
+        for key in JIAOZI_DEFAULTS:
+            result.pop(key, None)
     if {"auto_cape_island_investment", "cape_island_actions", "cape_island_action"} & result.keys():
         result["cape_island_actions"] = normalize_cape_island_actions(
             result.get("cape_island_actions"), result.pop("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
