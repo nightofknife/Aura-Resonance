@@ -173,7 +173,8 @@ def _log_freight_plan(plan: dict, request: dict, *, kind: str) -> None:
         "planning_status", "snapshot_id", "expected_profit_exact", "expected_passenger_revenue",
         "expected_combined_profit", "expected_fatigue_used_exact",
         "remaining_expected_fatigue_exact", "books_used", "remaining_books", "stop_reason",
-        "book_limit_per_stop",
+        "book_limit_per_stop", "profit_objective", "expected_jiaozi_net", "expected_iron_net",
+        "expected_jiaozi_spent", "expected_iron_spent", "jiaozi_target_gap",
     )}
     summary["leg_count"] = len(route)
     logger.info("[FreightPlan] phase=completed kind=%s summary=%s", kind,
@@ -1288,6 +1289,7 @@ def resonance_pc_buy_goods_on_buy_page(
     app: Any = None,
     ocr: Any = None,
     vision: Any = None,
+    required_product_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     # Keep the optional OCR argument for existing callers; purchases use templates.
     if app is None or vision is None:
@@ -1358,6 +1360,17 @@ def resonance_pc_buy_goods_on_buy_page(
     logger.info("[TradeBuy] phase=selection_completed selected=%s missing=%s stop_reason=%s context=%s",
                 selected, pending, selection["stop_reason"], dict(_WORKER_PROGRESS_CONTEXT.get()))
 
+    if required_product_ids is not None and (
+        not required_product_ids or buy_result != "complete"
+        or set(required_product_ids) != set(selection["selected_product_ids"])
+    ):
+        # A partial cart cannot establish either currency balance. Stop before negotiation or payment.
+        _raise_error("jiaozi_order_incomplete", "交子货单未完整选中，已停止，未提交购买。", {
+            "expected_product_ids": required_product_ids, "selected_product_ids": selection["selected_product_ids"],
+            "missing_products": pending, "quantity_unconfirmed_products": quantity_unconfirmed,
+            "book_result": book_result, "submitted": False,
+        })
+
     if not selected:
         try:
             _check_trade_cancelled()
@@ -1402,6 +1415,7 @@ def resonance_pc_buy_goods_on_buy_page(
         _raise_error(exc.code, exc.message, {**exc.detail, "book_result": book_result})
 
     bought = False
+    purchase_submitted = False
     settlement = settlement_after_confirm = None
     try:
         buy_budget = ObservationBudget(2.0, monotonic=time.monotonic,
@@ -1440,6 +1454,7 @@ def resonance_pc_buy_goods_on_buy_page(
         if not buy_button.get("clicked"):
             _raise_error("buy_button_not_found", "Purchase button could not be re-observed before input",
                          {"match": buy_button_hit, "selected_products": selected})
+        purchase_submitted = True
         buy_button.update(method="template", template=_BUY_BUTTON_TEMPLATE,
                           confidence=buy_button_hit.get("confidence"))
         logger.info(
@@ -1576,6 +1591,7 @@ def resonance_pc_buy_goods_on_buy_page(
         return result
     except CityTradeFlowError as exc:
         _raise_error(exc.code, str(exc), {**exc.detail, "book_result": book_result,
+                     **({"purchase_submitted": purchase_submitted} if required_product_ids is not None else {}),
                      "bought_confirmed": bought or bool(exc.detail.get("bought_confirmed"))
                                          or bool(exc.detail.get("settlement_confirmed")),
                      "settlement": settlement, "settlement_after_confirm": settlement_after_confirm})
@@ -1715,6 +1731,7 @@ def _execute_city_trade_inside_current_city(
     shop_entry: Optional[Dict[str, Any]] = None,
     perform_sale: bool = True,
     return_to_main: bool = True,
+    required_product_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     progress_token = _WORKER_PROGRESS_CONTEXT.set(dict(progress_context or {}))
     try:
@@ -1730,6 +1747,7 @@ def _execute_city_trade_inside_current_city(
             vision=vision,
             city_shop_data=city_shop_data,
             shop_entry=shop_entry, perform_sale=perform_sale, return_to_main=return_to_main,
+            **({"required_product_ids": required_product_ids} if required_product_ids is not None else {}),
         )
     finally:
         _WORKER_PROGRESS_CONTEXT.reset(progress_token)
@@ -1750,6 +1768,7 @@ def _execute_city_trade_inside_current_city_scoped(
     shop_entry: Optional[Dict[str, Any]] = None,
     perform_sale: bool = True,
     return_to_main: bool = True,
+    required_product_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     products = [str(item).strip() for item in (buy_products or []) if str(item).strip()]
     logger.info(
@@ -1808,6 +1827,7 @@ def _execute_city_trade_inside_current_city_scoped(
         buy_node = _open_trade_page(kind="buy", app=app, vision=vision)
         buy = resonance_pc_buy_goods_on_buy_page(
             product_list=products,
+            **({"required_product_ids": required_product_ids} if required_product_ids is not None else {}),
             books_used=int(books_used or 0),
             bargain_to_cap=bool(buy_bargain_to_cap),
             negotiation_max_attempts=negotiation_max_attempts,
@@ -3489,6 +3509,12 @@ async def _preview_trade_plan_from_start_city(
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
     fixed_end_city_id: Optional[str] = None,
+    profit_objective: str = "profit",
+    allow_empty_return: bool = True,
+    target_jiaozi: Optional[int] = None,
+    iron_purchase_limit: Optional[int] = None,
+    opening_jiaozi_allowance: int = 0,
+    book_min_jiaozi_gain: int = 0,
 ) -> Dict[str, Any]:
     carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
@@ -3687,6 +3713,12 @@ async def resonance_pc_preview_trade_plan_flow(
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
     fixed_end_city_id: Optional[str] = None,
+    profit_objective: str = "profit",
+    allow_empty_return: bool = True,
+    target_jiaozi: Optional[int] = None,
+    iron_purchase_limit: Optional[int] = None,
+    opening_jiaozi_allowance: int = 0,
+    book_min_jiaozi_gain: int = 0,
 ) -> Dict[str, Any]:
     del event_bus, context
     market_options = _market_request_options(
@@ -3707,6 +3739,9 @@ async def resonance_pc_preview_trade_plan_flow(
         fixed_end_city_id=fixed_end_city_id,
         reposition_to_route=reposition_to_route,
         target_profit=target_profit,
+        profit_objective=profit_objective, allow_empty_return=allow_empty_return,
+        target_jiaozi=target_jiaozi, iron_purchase_limit=iron_purchase_limit,
+        opening_jiaozi_allowance=opening_jiaozi_allowance, book_min_jiaozi_gain=book_min_jiaozi_gain,
         book_profit_threshold=book_profit_threshold,
         bargain_success_rates_bps=bargain_success_rates_bps,
         bargain_step_bps=bargain_step_bps,
@@ -3868,6 +3903,12 @@ async def resonance_pc_auto_cycle_trade_flow(
     cape_island_actions: list[str] | None = None,
     startup_refresh: list[str] | None = None,
     fixed_end_city_id: Optional[str] = None,
+    profit_objective: str = "profit",
+    allow_empty_return: bool = True,
+    target_jiaozi: Optional[int] = None,
+    iron_purchase_limit: Optional[int] = None,
+    opening_jiaozi_allowance: int = 0,
+    book_min_jiaozi_gain: int = 0,
 ) -> Dict[str, Any]:
     del event_bus
     cape_island_actions = normalize_cape_island_actions(cape_island_actions, cape_island_action)
@@ -3890,6 +3931,10 @@ async def resonance_pc_auto_cycle_trade_flow(
                         ("auto_black_moon_local_purchase", auto_black_moon_local_purchase)):
         if type(value) is not bool:
             raise ValueError(f"{name} must be a boolean")
+    if request.get("profit_objective") == "jiaozi":
+        # Neither wallet models investment or local-store debits. Leave the saved preset intact.
+        auto_trade_goods_investment = auto_black_moon_local_purchase = False
+        auto_cape_island_investment = False
     auto_rubbish_recycling = auto_rubbish_recycling or request.get("require_rubbish_recycling", False)
     medicine_limits = normalize_fatigue_medicine_limits(fatigue_medicine_limits)
     trade_goods_investment_mode = normalize_investment_mode(trade_goods_investment_mode)
@@ -4610,6 +4655,13 @@ async def resonance_pc_auto_cycle_trade_flow(
                 actual[destination] += 1
         result["arrival_requirements"] = {**arrivals, "actual": actual}
     result_warnings = list(result.get("warnings") or [])
+    if result.get("profit_objective") == "jiaozi":
+        if result.get("expected_profit_estimate_status") == "incomplete":
+            result_warnings.append("货物交易未完整确认，预计收支只计已确认部分，请核对货舱和两种货币余额。")
+        if not success and result.get("target_jiaozi") is not None:
+            result["jiaozi_target_reached"] = False
+        elif success and result.get("jiaozi_target_reached") is False and result.get("jiaozi_target_gap") is not None:
+            result_warnings.append(f"行程已结束，预计交子净增距目标还差 {result['jiaozi_target_gap']:,}。")
     result_warnings.extend(negotiation_execution["warnings"])
     for leg_result in execution.get("leg_results") or []:
         buy = ((leg_result.get("city_trade") or {}).get("buy") or {})

@@ -13,6 +13,13 @@
     "graph": "ConfigFactory[99900014].lineList; all intermediate stations retained",
     "scope": "Static inputs only; does not reproduce server settlement or sample distribution"
   },
+  "station_overrides": {
+    "21": {
+      "client": "1.7.938",
+      "field": "HomeStationFactory[83000046].isLeaflet",
+      "sha256": "46c2bdf3873ce4b23632556e639d045590271c5093534ce2443944b8d426694d"
+    }
+  },
   "distance_ratio": 0.02,
   "raw_distances": {
     "1": {
@@ -28412,7 +28419,7 @@
           ]
         }
       ],
-      "leaflet_enabled": false,
+      "leaflet_enabled": true,
       "leaflet_unlock": 0
     }
   },

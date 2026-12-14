@@ -604,7 +604,9 @@ public partial class HistoryView : UserControl
                     var cities = (trade["city_path"] as JsonArray)?.Select(ShellJson.Text) ?? [];
                     routeLabel = string.Join(" → ", cities.Where(city => city.Length > 0));
                     var profit = ShellJson.First(ShellJson.Text(trade, "actual_profit"), ShellJson.Text(trade, "actual_profit_exact"));
-                    if (profit.Length > 0)
+                    if (FreightProgress.IsJiaozi(trade))
+                        resultText = FreightProgress.JiaoziBalance(trade);
+                    else if (profit.Length > 0)
                         resultText = $"实际收益 {profit}";
                     else if (ShellJson.Text(trade, "expected_combined_profit") is { Length: > 0 } combined)
                         resultText = $"预计客货合计 {combined}";

@@ -15,7 +15,9 @@ from packages.resonance_desktop.config_repository import (
     normalize_target_executable_path,
 )
 from packages.resonance_desktop.run_failure import present_run_failure
-from packages.resonance_shared.freight_parameters import validate_fixed_end_city, validate_freight_recovery_thresholds
+from packages.resonance_shared.freight_parameters import (
+    jiaozi_planning_cities, validate_fixed_end_city, validate_freight_recovery_thresholds,
+)
 from packages.resonance_shared.freight_startup import startup_profile_sections
 from packages.resonance_shared.scuffle_priorities import PRIORITY_LABELS, normalize_priority_ids
 from packages.resonance_shared.witches_strategy import normalize_witches_strategy, validate_witches_run_count
@@ -136,6 +138,9 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
     values.update({key: supplied.get(key, default) for key, default in market.items()})
     mode = values["trade_mode"]
     if mode == "fixed":
+        # The saved free-route preference may still be present in a partial form.
+        if "profit_objective" not in supplied:
+            values.pop("profit_objective", None)
         cities = values["fixed_route_city_ids"]
         if not isinstance(cities, list) or len(cities) < 2:
             raise ValueError("固定线路至少需要两个城市。")
@@ -145,6 +150,10 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
         values["auto_passenger"] = False
     else:
         cities = values["available_city_ids"]
+        jiaozi = values.get("profit_objective") == "jiaozi"
+        if jiaozi:
+            cities = jiaozi_planning_cities(cities)
+            values["available_city_ids"] = cities
         if not isinstance(cities, list) or len(cities) < 2:
             raise ValueError("参与规划城市至少需要两个。")
         required = values.get("required_arrivals", {})
@@ -160,7 +169,7 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
         if "target_profit" in supplied and "target_profit_enabled" not in supplied:
             values["target_profit_enabled"] = supplied["target_profit"] is not None
         target = values.get("target_profit")
-        if values.get("target_profit_enabled") and (type(target) is not int or target <= 0):
+        if not jiaozi and values.get("target_profit_enabled") and (type(target) is not int or target <= 0):
             raise ValueError("请填写正的预计收益目标。")
     if "book_budget" not in supplied and "books_enabled" in supplied:
         values["book_budget"] = (None if values["books_unlimited"] else values["finite_book_budget"]) if values["books_enabled"] else 0

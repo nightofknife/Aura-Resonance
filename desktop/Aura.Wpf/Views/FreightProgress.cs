@@ -724,6 +724,15 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
             "disabled" => "未启用",
             "not_applicable" => "本站不适用",
             "no_plan" or "no_profitable_route" or "no_positive_profit_route" => "没有可执行的盈利路线",
+            "jiaozi_no_route" => "没有可完成的交子路线，请检查行情、疲劳、采购预算和终点。",
+            "jiaozi_no_loaded_return" => "未找到可带货返程的方案，请检查商品解锁、可用交子和返程目的地。",
+            "jiaozi_opening_funds_required" => "从武林源带货出发需要设置可用开局交子。",
+            "jiaozi_market_unavailable" => "武林源行情不可用，请检查开放时间并刷新行情。",
+            "jiaozi_empty_return_forbidden" => "禁止空货舱返程，已停止出发。",
+            "jiaozi_invalid_order" or "jiaozi_order_incomplete" => "交子货单不完整或超出预计额度，未提交购买。",
+            "jiaozi_purchase_unconfirmed" or "jiaozi_sale_unconfirmed" => "交易结果未确认，已停止。请核对货舱和交易记录。",
+            "jiaozi_return_sale" => "带货返程赚取铁盟币",
+            "jiaozi_delivery" => "运往武林源赚取交子",
             "fixed_start_mismatch" => "当前城市与固定线路起点不符",
             "fixed_route_infeasible" => "固定线路在本次条件下无法执行",
             "target_unreachable" => "现有路线无法达到收益目标",
@@ -837,6 +846,22 @@ internal sealed partial class FreightProgress(JsonObject inputs, bool desktopPre
         if (summary["committed_segment"]?["mounted"] is not JsonObject mounted) return "";
         return string.Join("、", mounted.Where(pair => Int(pair.Value) > 0).Select(pair => $"{pair.Key} × {Int(pair.Value)}"));
     }
+
+    internal static bool IsJiaozi(JsonObject data) =>
+        Text(data["profit_objective"]) == "jiaozi" ||
+        (data["profit_objective"] == null && data["expected_jiaozi_net"] != null);
+
+    internal static string JiaoziBalance(JsonObject data)
+    {
+        static string Delta(JsonNode? value) =>
+            decimal.TryParse(Text(value), NumberStyles.Float, CultureInfo.InvariantCulture, out var amount)
+                ? amount.ToString("+#,0.##;-#,0.##;0", CultureInfo.CurrentCulture) : "—";
+        return $"预计交子 {Delta(data["expected_jiaozi_net"])} · 铁盟币 {Delta(data["expected_iron_net"])}";
+    }
+
+    internal static string JiaoziLegLabel(JsonObject leg, bool loaded) =>
+        Text(leg["from_city_id"]) == "21" ? (loaded ? "带货返程" : "空货舱返程") :
+            loaded ? "运往武林源" : "调位";
 
     internal static string EstimateNote(JsonObject summary)
     {

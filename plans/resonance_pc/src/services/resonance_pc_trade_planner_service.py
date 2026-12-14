@@ -13,7 +13,9 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from packages.aura_core.api import service_info
 from packages.resonance_shared.passenger_parameters import normalize_passenger_options, resolve_flyer_target
-from packages.resonance_shared.freight_parameters import DEFAULT_NEGOTIATION_MAX_ATTEMPTS, validate_book_limit_per_stop
+from packages.resonance_shared.freight_parameters import (
+    DEFAULT_NEGOTIATION_MAX_ATTEMPTS, WULIN_CITY_ID, validate_book_limit_per_stop,
+)
 
 from ._buy_lot_normalization import (
     DEFAULT_BUY_LOT_SCHEMA_VERSION,
@@ -164,6 +166,13 @@ class ResonancePcTradePlannerService:
         book_budget: Optional[int] = 0,
         book_limit_per_stop: Optional[int] = None,
         trade_mode: str = "free",
+        profit_objective: str = "profit",
+        allow_empty_return: bool = True,
+        target_jiaozi: Optional[int] = None,
+        iron_purchase_limit: Optional[int] = None,
+        opening_jiaozi_allowance: int = 0,
+        book_min_jiaozi_gain: int = 0,
+        jiaozi_progress: Optional[Dict[str, Any]] = None,
         book_policy: str = "profit",
         book_waste_limit: int = 0,
         negotiation_policy: str = "auto",
@@ -202,12 +211,22 @@ class ResonancePcTradePlannerService:
         segmented: bool = True,
         fixed_end_city_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Return the exact best complete route for one frozen market snapshot."""
+        """Plan a complete route for one frozen market snapshot."""
 
         mode = str(trade_mode).strip().lower()
         if mode not in {"free", "fixed"}:
             raise ResonancePcTradePlannerError(code="invalid_optimal_route_input",
                                               message="trade_mode must be free or fixed")
+        if profit_objective not in ("profit", "jiaozi") or (profit_objective == "jiaozi" and mode != "free"):
+            raise ResonancePcTradePlannerError(code="invalid_optimal_route_input",
+                                              message="交子优先仅支持不定线路货运。")
+        jiaozi = profit_objective == "jiaozi"
+        if jiaozi:
+            target_profit = None
+            if isinstance(available_city_ids, list):
+                available_city_ids = [*available_city_ids, WULIN_CITY_ID]
+            if required_end_city_ids is None:
+                required_end_city_ids = [WULIN_CITY_ID]
         city_tax_rates_bps = {} if city_tax_rates_bps is None else city_tax_rates_bps
         if (not isinstance(city_tax_rates_bps, dict)
                 or any(not isinstance(key, str) or not key.strip() or type(value) is not int
@@ -273,11 +292,18 @@ class ResonancePcTradePlannerService:
         unsupported_currency_ids = {
             str(city) for city, rule in city_rules.items() if rule.get("supported_currency") is False
         }
+        if jiaozi:
+            from .resonance_pc_jiaozi_planner import check_window
+            try:
+                check_window(trade_rules_payload.get("jiaozi", {}), snapshot)
+            except ValueError as exc:
+                raise ResonancePcTradePlannerError(code="jiaozi_market_unavailable", message=str(exc)) from exc
+            unsupported_currency_ids.discard(WULIN_CITY_ID)
         explicit_cities = set(str(city) for city in (available_city_ids or []))
         unsupported_requested = sorted((explicit_cities | {resolved_city_id}) & unsupported_currency_ids)
         if unsupported_requested:
             raise ResonancePcTradePlannerError(code="unsupported_trade_currency",
-                message="武林源等异币城市尚不支持统一货运收益计算，请移出线路或参与城市。",
+                message="武林源仅支持不定线路的交子优先模式，请切换收益偏好或移出线路。",
                 detail={"unsupported_city_ids": unsupported_requested})
         unknown_tax_cities = sorted(set(city_tax_rates_bps) - set(fatigue_payload.get("costs") or {}))
         if unknown_tax_cities:
@@ -415,6 +441,13 @@ class ResonancePcTradePlannerService:
                     code="rubbish_city_config_invalid", message=str(exc), detail={"path": str(path)},
                 ) from exc
             planning_inputs["rubbish_recycling_city_ids"] = sorted(recycling_cities.keys() & set(allowed_city_ids))
+        if jiaozi:
+            planning_inputs.update(
+                profit_objective=profit_objective, allow_empty_return=allow_empty_return,
+                target_jiaozi=target_jiaozi, iron_purchase_limit=iron_purchase_limit,
+                opening_jiaozi_allowance=opening_jiaozi_allowance, book_min_jiaozi_gain=book_min_jiaozi_gain,
+                jiaozi_progress=jiaozi_progress or {}, continuation_fill=continuation_fill,
+            )
         # Account, market and trade-policy changes invalidate cached load curves.
         # A new current city, flyer balance or remaining fatigue does not.
         pricing_keys = ("trade_mode", "book_limit_per_stop", "book_policy", "book_waste_limit",
@@ -422,6 +455,9 @@ class ResonancePcTradePlannerService:
                         "bargain_success_rates_bps", "bargain_step_bps", "raise_success_rates_bps",
                         "raise_step_bps", "fixed_route_city_ids", "city_prestige", "city_tax_rates_bps",
                         "product_unlocks")
+        if jiaozi:
+            pricing_keys += ("profit_objective", "book_min_jiaozi_gain", "allow_empty_return", "book_budget",
+                             "target_jiaozi", "iron_purchase_limit", "negotiation_budget", "continuation_fill")
         economics_key = self._optimal_route_cache_key(
             snapshot=snapshot, fatigue_payload=fatigue_payload, buy_lot_payload=buy_lot_payload,
             product_unlocks_payload=product_unlocks_payload, trade_rules_payload=trade_rules_payload,
@@ -464,15 +500,19 @@ class ResonancePcTradePlannerService:
             unlockable_product_ids=product_unlocks_payload["product_ids"],
             curve_cache=cached_curves,
         )
+        solve = solver.solve
+        if jiaozi:
+            from .resonance_pc_jiaozi_planner import JiaoziPlanner
+            solve = JiaoziPlanner(solver, cached_curves).solve
         try:
-            result = solver.solve(**planning_inputs)
+            result = solve(**planning_inputs)
             arrivals = result.get("arrival_requirements")
             if arrivals and arrivals["status"] == "unmet":
                 message = self._arrival_failure_message(arrivals, fatigue_budget)
                 if ignore_unmet_arrivals:
                     relaxed_inputs = dict(planning_inputs)
                     relaxed_inputs.pop("required_arrivals")
-                    result = solver.solve(**relaxed_inputs)
+                    result = solve(**relaxed_inputs)
                     path = result["city_path_ids"][1:]
                     arrivals.update(
                         status="ignored",

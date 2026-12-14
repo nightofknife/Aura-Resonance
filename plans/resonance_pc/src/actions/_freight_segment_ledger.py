@@ -6,6 +6,8 @@ from collections import Counter
 from copy import deepcopy
 from fractions import Fraction
 
+from packages.resonance_shared.freight_parameters import WULIN_CITY_ID
+
 from .trade_planner_pc_actions import _merge_usage_lists
 
 
@@ -27,6 +29,79 @@ def _trade_fatigue(operation):
     return int((operation.get("negotiation") or {}).get("actual_fatigue_used") or 0)
 
 
+def _estimate(source, field):
+    value = source.get(field + "_exact")
+    return _exact(value if value is not None else source[field])
+
+
+class JiaoziAccount:
+    """Model two wallets separately. A purchase is a debit even if travel subsequently fails."""
+
+    def __init__(self, request):
+        self.request = request
+        self.jiaozi_net = self.iron_net = Fraction(0)
+        self.jiaozi_spent = self.iron_spent = Fraction(0)
+        self.delivered = False
+        self.pending_sale = False
+        self.uncertain = False
+
+    @staticmethod
+    def purchase_confirmed(leg, buy):
+        expected = leg.get("buy_product_ids") or []
+        return (bool(expected) and buy.get("success") is True and buy.get("bought_confirmed") is True
+                and buy.get("buy_result") == "complete"
+                and not buy.get("missing_products") and not buy.get("quantity_unconfirmed_products")
+                and set(expected) == set(buy.get("selected_product_ids") or []))
+
+    def affordable(self, leg):
+        cost = _estimate(leg, "expected_jiaozi_spent")
+        iron = _estimate(leg, "expected_iron_spent")
+        limit = self.request.get("iron_purchase_limit")
+        return (0 <= cost <= self.request.get("opening_jiaozi_allowance", 0) + self.jiaozi_net
+                and iron >= 0 and (limit is None or self.iron_spent + iron <= limit))
+
+    def purchase(self, leg, buy, detail):
+        if not self.purchase_confirmed(leg, buy):
+            if (buy.get("bought_confirmed") or detail.get("bought_confirmed") or buy.get("buy_result") == "partial"
+                    or detail.get("settlement") is not None or detail.get("purchase_submitted")):
+                self.uncertain = True
+            return
+        self.pending_sale = True
+        jiaozi = _estimate(leg, "expected_jiaozi_spent")
+        iron = _estimate(leg, "expected_iron_spent")
+        self.jiaozi_spent += jiaozi
+        self.iron_spent += iron
+        self.jiaozi_net -= jiaozi
+        self.iron_net -= iron
+
+    def sale(self, leg):
+        if not self.pending_sale:
+            self.uncertain = True
+            return
+        self.jiaozi_net += _estimate(leg, "expected_jiaozi_net") + _estimate(leg, "expected_jiaozi_spent")
+        self.iron_net += _estimate(leg, "expected_iron_net") + _estimate(leg, "expected_iron_spent")
+        self.delivered |= leg["to_city_id"] == WULIN_CITY_ID
+        self.pending_sale = False
+
+    def progress(self, route):
+        ends = self.request.get("required_end_city_ids") or [WULIN_CITY_ID]
+        returned = bool(route and route[-1]["from_city_id"] == WULIN_CITY_ID and route[-1]["to_city_id"] in ends)
+        return {"net_exact": str(self.jiaozi_net), "iron_spent_exact": str(self.iron_spent),
+                "delivered": self.delivered, "return_completed": returned, "started": bool(route)}
+
+    def project(self, result, *, suffix=None, settled=True):
+        result["profit_objective"] = "jiaozi"
+        for key in ("jiaozi_net", "jiaozi_spent", "iron_net", "iron_spent"):
+            field = "expected_" + key
+            projected = _estimate(suffix, field) if suffix is not None else 0
+            _amount(result, field, getattr(self, key) + projected)
+        target = self.request.get("target_jiaozi")
+        if target is not None:
+            gap = max(Fraction(0), target - _estimate(result, "expected_jiaozi_net"))
+            _amount(result, "jiaozi_target_gap", gap)
+            result["jiaozi_target_reached"] = bool(settled and not gap and not self.uncertain and not self.pending_sale)
+
+
 class SegmentLedger:
     def __init__(self, request, plan):
         self.request = deepcopy(request)
@@ -39,6 +114,7 @@ class SegmentLedger:
         self.reposition_fatigue = 0
         self.negotiation_fatigue = 0
         self.freight_profit = Fraction(0)
+        self.jiaozi = JiaoziAccount(self.request) if request.get("profit_objective") == "jiaozi" else None
         self._unpriced_freight_sales = 0
         self.passenger_revenue = Fraction(0)
         self.recycled = False
@@ -79,6 +155,10 @@ class SegmentLedger:
             return
 
         leg, buy = delivered
+        if self.jiaozi is not None:
+            self.jiaozi.sale(leg)
+            self.freight_profit = self.jiaozi.iron_net
+            return
         planned_ids = leg.get("buy_product_ids")
         if planned_ids is None:
             planned_ids = [row.get("product_id") if isinstance(row, dict) else row[0]
@@ -121,6 +201,9 @@ class SegmentLedger:
                 self._record_sale(city_trade, incoming)
             self._record_trade("bargain", buy)
             detail = (entry.get("error") or {}).get("detail") or {}
+            if self.jiaozi is not None:
+                self.jiaozi.purchase(leg, buy, detail)
+                self.freight_profit = self.jiaozi.iron_net
             book_receipt = buy.get("book_result") or detail.get("book_result") or {}
             self.books_used += int(book_receipt.get("used", detail.get("used_before_failure", 0)) or 0)
             self._results.append({**entry, "index": start + position, "leg": leg, "city_trade": city_trade})
@@ -135,6 +218,8 @@ class SegmentLedger:
             if (entry.get("rubbish_recycling") or {}).get("triggered"):
                 self.recycled = True
         self._record_sale(boundary_sale or {}, incoming)
+        if self.jiaozi is not None and (self.jiaozi.pending_sale or self.jiaozi.uncertain):
+            self._unpriced_freight_sales += 1
         self._boundary_sale = boundary_sale
         self.passenger_revenue += _exact(passenger_revenue or 0)
 
@@ -155,6 +240,10 @@ class SegmentLedger:
             return False
         if self.request.get("require_rubbish_recycling") and not self.recycled:
             return False
+        if self.jiaozi is not None:
+            # Physical completion is possible with a shortfall when the goal is unreachable.
+            return (self.jiaozi.delivered and not self.jiaozi.pending_sale and not self.jiaozi.uncertain
+                    and (current_city_id == WULIN_CITY_ID or self.jiaozi.progress(self.route)["return_completed"]))
         target = self.request.get("target_profit")
         if target is not None and self._unpriced_freight_sales:
             # Zero credit leaves possible losses outside the priced subtotal.
@@ -190,6 +279,11 @@ class SegmentLedger:
         else:
             inputs["required_arrivals"] = self._remaining_arrivals()
             inputs["require_rubbish_recycling"] = bool(inputs.get("require_rubbish_recycling") and not self.recycled)
+            if self.jiaozi is not None:
+                target = inputs.get("target_jiaozi")
+                if can_stop and target is not None and self.jiaozi.jiaozi_net >= target:
+                    return None
+                inputs["jiaozi_progress"] = self.jiaozi.progress(self.route)
             if inputs.get("target_profit") is not None:
                 if can_stop:
                     return None
@@ -270,6 +364,9 @@ class SegmentLedger:
         }
         fatigue_budget = self.request["fatigue_budget"]
         amounts["expected_combined_profit"] = amounts["expected_profit"] + amounts["expected_passenger_revenue"]
+        if self.jiaozi is not None:
+            self.jiaozi.project(projection, suffix=suffix)
+            amounts["expected_combined_profit"] = amounts["expected_profit"]
         amounts["remaining_expected_fatigue"] = fatigue_budget - amounts["expected_fatigue_used"]
         if books_used:
             amounts["average_book_profit"] = amounts["book_incremental_profit"] / books_used
@@ -313,7 +410,7 @@ class SegmentLedger:
 
     def plan_totals(self):
         """Report the estimates for executed work separately from observed budget use."""
-        combined = self.freight_profit + self.passenger_revenue
+        combined = self.freight_profit if self.jiaozi is not None else self.freight_profit + self.passenger_revenue
         model_fatigue = sum((_exact(leg["expected_fatigue_cost_exact"]) for leg in self.route), Fraction(0))
         book_gain = sum((_exact(leg.get("book_incremental_profit_exact", 0)) for leg in self.route), Fraction(0))
         names = ([self.route[0]["from_city"]] + [leg["to_city"] for leg in self.route]) if self.route else []
@@ -338,6 +435,11 @@ class SegmentLedger:
         )
         _amount(result, "expected_passenger_revenue", self.passenger_revenue)
         _amount(result, "expected_combined_profit", combined)
+        if self.jiaozi is not None:
+            self.jiaozi.project(result, settled=bool(ids and self.may_finish(ids[-1])))
+            result["expected_profit_estimate_assumption"] = (
+                "交子与铁盟币金额均按计划数量和预估税后价格计算，实际收支未读取。客运单列。"
+            )
         _amount(result, "expected_fatigue_used", model_fatigue + self.reposition_fatigue)
         _amount(result, "remaining_expected_fatigue", self.request["fatigue_budget"] - model_fatigue - self.reposition_fatigue)
         _amount(result, "book_incremental_profit", book_gain)

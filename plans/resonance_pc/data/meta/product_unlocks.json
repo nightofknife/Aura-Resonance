@@ -3,7 +3,8 @@
   "source": {
     "site": "https://www.resonance-columba.com/route",
     "route_chunk": "https://www.resonance-columba.com/_next/static/chunks/177ff284-783db856da218bb5.js",
-    "extracted_at": "2026-08-08T18:48:47.826723+00:00"
+    "extracted_at": "2026-08-08T18:48:47.826723+00:00",
+    "wulin_source": "CN 1.7.938 HomeGoodsQuotationFactory needRepNum / unlockedQuest"
   },
   "city_product_unlocks": {
     "1": [
@@ -73,6 +74,13 @@
       "209",
       "155",
       "208"
+    ],
+    "21": [
+      "219",
+      "220",
+      "221",
+      "222",
+      "224"
     ]
   }
 }

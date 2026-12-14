@@ -30,6 +30,7 @@ from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS, nor
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     DEFAULT_CAPE_ISLAND_ACTION, normalize_cape_island_actions, validate_book_limit_per_stop,
+    JIAOZI_DEFAULTS, WULIN_CITY_ID, validate_freight_objective,
 )
 from packages.resonance_shared.market_proxy import (
     DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
@@ -42,7 +43,7 @@ from packages.resonance_shared.scuffle_priorities import PRIORITY_LABELS, normal
 
 ALL_PC_TRADE_CITY_IDS = [city_id for city_id, _name in PC_TRADE_CITY_OPTIONS]
 DEFAULT_PC_TRADE_CITY_IDS = [
-    city_id for city_id in ALL_PC_TRADE_CITY_IDS if city_id != "21"
+    city_id for city_id in ALL_PC_TRADE_CITY_IDS if city_id != WULIN_CITY_ID
 ]
 _LEGACY_DEFAULT_PC_TRADE_CITY_ID_SETS = (
     frozenset(("3", "4", "1", "5", "7", "8", "9", "2")),
@@ -94,6 +95,7 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "book_budget": 0,
     "book_limit_per_stop": 0,
     "trade_mode": "free",
+    **JIAOZI_DEFAULTS,
     "book_policy": "profit",
     "negotiation_policy": "auto",
     "books_enabled": False,
@@ -157,6 +159,7 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "book_budget",
     "book_limit_per_stop",
     "trade_mode",
+    *JIAOZI_DEFAULTS,
     "book_policy",
     "negotiation_policy",
     "negotiation_max_attempts",
@@ -366,6 +369,7 @@ class ResonanceConfigRepository:
                 # Invalid purchase settings must not silently reset all freight fields.
                 normalize_black_moon_settings(parsed)
                 validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
+                validate_freight_objective(parsed, draft=True)
                 validate_allow_stale_market(parsed.get("allow_stale_market", False))
                 normalize_cape_island_actions(
                     parsed.get("cape_island_actions"), parsed.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
@@ -475,6 +479,7 @@ class ResonanceConfigRepository:
             parsed = None
         if isinstance(parsed, dict):
             validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
+            validate_freight_objective(parsed, draft=True)
             try:
                 return _merge_trade_preview_inputs(parsed)
             except (TypeError, ValueError):
@@ -650,6 +655,7 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     merged["allow_stale_market"] = validate_allow_stale_market(merged["allow_stale_market"])
     if merged["trade_mode"] not in ("free", "fixed"):
         raise ValueError("货运模式必须为 free 或 fixed。")
+    validate_freight_objective(merged, draft=True)
     merged["target_profit_enabled"] = bool(values.get("target_profit_enabled", False))
     for key, minimum, maximum in (("fatigue_budget", 0, None), ("cargo_capacity", 1, None),
                                   ("book_waste_limit", 0, None),

@@ -8,6 +8,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from packages.resonance_shared.freight_parameters import WULIN_CITY_ID
+
 from .paths import resolve_pc_meta_path
 
 
@@ -54,10 +56,11 @@ def trade_meta_path(filename: str) -> Path:
     return resolve_pc_meta_path(filename, description="跑商元数据")
 
 
-def load_passenger_recruitment_city_options() -> tuple[tuple[str, str], ...]:
+def load_passenger_recruitment_city_options(*, profit_objective: str = "profit") -> tuple[tuple[str, str], ...]:
     catalog = _load_json_object(trade_meta_path("passenger_commerce_model.json"))["cities"]
     return tuple((city_id, city["name"]) for city_id, city in catalog.items()
-                 if city.get("leaflet_enabled") and city.get("spots"))
+                 if city.get("leaflet_enabled") and city.get("spots")
+                 and (city_id != WULIN_CITY_ID or profit_objective == "jiaozi"))
 
 
 def load_trade_product_groups() -> tuple[TradeProductGroup, ...]:

@@ -61,7 +61,7 @@ public partial class ToolsView
         _tradeRouteContent = Stack();
         _tradeRouteContent.Visibility = Visibility.Collapsed;
         _tradeRouteContent.Children.Add(Heading("方案路线"));
-        _tradeRouteContent.Children.Add(Caption("预计净收益已计入买入税与卖出利润税。展开路段查看计划采购与结算。"));
+        _tradeRouteContent.Children.Add(Caption("预计收支已计入买入税与卖出利润税。展开路段查看计划采购与结算。"));
         _tradeRoute = new TreeView
         {
             MinHeight = 75, MaxHeight = 500,
@@ -304,17 +304,33 @@ public partial class ToolsView
         if (source.Length > 0)
             result.Add(("商品价格", MarketText(source)));
         result.AddRange(Fields(payload, ("snapshot_id", "行情快照"), ("market_fetched_at", "行情时间")));
+        var jiaozi = FreightProgress.IsJiaozi(inputs) || FreightProgress.IsJiaozi(payload);
         var combined = payload["expected_combined_profit"];
-        AddTradeNumbers(result, payload, ("expected_profit", combined != null ? "预计货运净收益" : "预计净收益"),
-            ("expected_passenger_revenue", "预计客运收入"), ("expected_combined_profit", "预计客货合计"),
-            ("expected_fatigue_used", "预计疲劳"),
+        if (jiaozi)
+        {
+            result.Add(("收益偏好", "交子优先"));
+            result.Add(("返程方式", Bool(inputs["allow_empty_return"]) == false ? "不允许空货舱返程" : "允许空货舱返程"));
+            AddTradeNumbers(result, payload, ("expected_jiaozi_net", "预计交子净增"), ("expected_iron_net", "预计铁盟币净增"),
+                ("expected_jiaozi_spent", "预计返程花费交子"), ("expected_iron_spent", "预计采购花费铁盟币"),
+                ("expected_passenger_revenue", "预计客运收入（另计）"));
+            if (Number(payload["expected_jiaozi_net"]) is { } net && net > 0 &&
+                Number(payload["expected_iron_net"]) is { } iron && iron < 0)
+                result.Add(("每交子净耗铁盟币", (-iron / net).ToString("#,0.00", CultureInfo.CurrentCulture)));
+        }
+        else
+        {
+            AddTradeNumbers(result, payload, ("expected_profit", combined != null ? "预计货运净收益" : "预计净收益"),
+                ("expected_passenger_revenue", "预计客运收入"), ("expected_combined_profit", "预计客货合计"),
+                ("average_book_profit", "每本进货书增量净收益"), ("book_incremental_profit", "进货书增量净收益"));
+        }
+        AddTradeNumbers(result, payload, ("expected_fatigue_used", "预计疲劳"),
             ("remaining_expected_fatigue", "预计剩余疲劳"), ("fatigue_budget", "疲劳预算"), ("books_used", "计划用书"),
-            ("remaining_books", "剩余进货书"), ("average_book_profit", "每本进货书增量净收益"),
-            ("book_incremental_profit", "进货书增量净收益"));
-        if (Number(combined ?? payload["expected_profit"]) is { } profit && Number(payload["expected_fatigue_used"]) is > 0 and var fatigue)
-            result.Add(("每点疲劳净收益", (profit / fatigue).ToString("#,0.00", CultureInfo.CurrentCulture)));
-        if (Field(payload, "market_source").Length > 0 && payload["expected_profit"] is null)
-            result.Add(("预计净收益", "等待方案"));
+            ("remaining_books", "剩余进货书"));
+        var revenue = jiaozi ? payload["expected_jiaozi_net"] : combined ?? payload["expected_profit"];
+        if (Number(revenue) is { } profit && Number(payload["expected_fatigue_used"]) is > 0 and var fatigue)
+            result.Add((jiaozi ? "每点疲劳净增交子" : "每点疲劳净收益", (profit / fatigue).ToString("#,0.00", CultureInfo.CurrentCulture)));
+        if (source.Length > 0 && revenue is null)
+            result.Add((jiaozi ? "预计交子净增" : "预计净收益", "等待方案"));
         if (Bool(payload["book_budget_unlimited"]) == true)
             result.Add(("整趟用书额度", "不限"));
         else
@@ -352,6 +368,8 @@ public partial class ToolsView
         if (market.Length > 0)
             notes.Add(market);
         if (FreightProgress.EstimateNote(payload) is { Length: > 0 } estimate) notes.Add(estimate);
+        if (FreightProgress.IsJiaozi(payload))
+            notes.Add("交子净增已扣除返程采购，客运另计。金额按行情估算，实际收支可能超出预算。");
         var planning = Field(payload, "planning_status");
         if (planning == "target_unreachable")
             notes.Add("指定收益不可达。诊断数值仅用于定位收益缺口。");
@@ -359,7 +377,8 @@ public partial class ToolsView
             notes.Add("疲劳预算内无法安排垃圾回收站。");
         var reason = First(Field(payload, "reason"), Field(payload, "stop_reason"));
         if (reason.Length > 0)
-            notes.Add(Translate(reason, TradeStopLabels));
+            notes.Add(FreightProgress.IsJiaozi(payload) && FreightProgress.RuntimeText(reason) is { Length: > 0 } message
+                ? message : Translate(reason, TradeStopLabels));
         if (payload["error"] is JsonObject error)
             notes.Add(string.Join("：", new[] { Field(error, "code"), Field(error, "message") }.Where(value => value.Length > 0)));
         var arrivalMessage = Field(payload["arrival_requirements"], "message");
@@ -374,11 +393,22 @@ public partial class ToolsView
     {
         var groups = new List<DetailGroup>();
         var goals = new List<(string, string)>();
-        AddTradeNumbers(goals, payload, ("target_profit", "目标收益"), ("target_gap", "收益缺口"),
-            ("maximum_reachable_profit", "最高可达收益"), ("completed_circuits", "完整圈数"),
-            ("partial_circuit_legs", "尾圈路段数"), ("route_expected_fatigue", "线路预计疲劳"));
-        if (Bool(payload["target_reached"]) is { } reached)
-            goals.Add(("能否达到收益目标", reached ? "可达" : "不可达"));
+        if (FreightProgress.IsJiaozi(payload))
+        {
+            AddTradeNumbers(goals, payload, ("target_jiaozi", "目标净增交子"), ("jiaozi_target_gap", "预计交子缺口"),
+                ("iron_purchase_limit", "铁盟币采购预算"), ("opening_jiaozi_allowance", "可用开局交子"));
+            if (payload["target_jiaozi"] != null && Bool(payload["jiaozi_target_reached"]) is { } reached)
+                goals.Add(("交子目标", reached ? "预计达标" : "预计未达标"));
+        }
+        else
+        {
+            AddTradeNumbers(goals, payload, ("target_profit", "目标收益"), ("target_gap", "收益缺口"),
+                ("maximum_reachable_profit", "最高可达收益"), ("completed_circuits", "完整圈数"),
+                ("partial_circuit_legs", "尾圈路段数"));
+            if (Bool(payload["target_reached"]) is { } reached)
+                goals.Add(("能否达到收益目标", reached ? "可达" : "不可达"));
+        }
+        AddTradeNumbers(goals, payload, ("route_expected_fatigue", "线路预计疲劳"));
         var terminal = First(Field(payload, "selected_end_city_name"), TradeCity(Field(payload, "termination_city_id")));
         if (terminal.Length > 0)
             goals.Add(("预计结束城市", terminal));
@@ -458,12 +488,16 @@ public partial class ToolsView
             productNames = Entries(leg["buy_products"]).Select(Str).Where(name => name.Length > 0).ToArray();
         var products = productNames.Length > 0 ? string.Join("、", productNames)
             : Field(leg, "selection_reason") == "no_profitable_products_transition" ? "无盈利商品导航" : "仅迁移";
-        var summary = new List<string> { products };
+        var jiaozi = FreightProgress.IsJiaozi(leg);
+        var summary = new List<string>();
+        if (jiaozi) summary.Add(FreightProgress.JiaoziLegLabel(leg, productNames.Length > 0));
+        if (!jiaozi || productNames.Length > 0) summary.Add(products);
         if (leg["expected_fatigue_cost"] is { } fatigue)
             summary.Add("疲劳 " + NumericText(fatigue));
         if (leg["books_used"] is { } books)
             summary.Add("用书 " + NumericText(books));
-        if (leg["expected_profit"] is { } profit)
+        if (jiaozi) summary.Add(FreightProgress.JiaoziBalance(leg));
+        else if (leg["expected_profit"] is { } profit)
             summary.Add("净收益 " + NumericText(profit));
         var header = Stack();
         header.Children.Add(Text($"{index} {from} → {to}", true));
@@ -484,7 +518,14 @@ public partial class ToolsView
     private static FrameworkElement LegDetails(JsonObject leg, JsonObject[] buys, string[] productNames, int? perStop)
     {
         var panel = Stack();
-        if (buys.Length > 0)
+        var jiaozi = FreightProgress.IsJiaozi(leg);
+        if (jiaozi && buys.Length > 0)
+            panel.Children.Add(Table(["计划买入商品", "数量"], buys.Select(buy => new[]
+            {
+                First(Field(buy, "product_name"), Field(buy, "name"), Field(buy, "product_id"), "—"),
+                NumericText(buy["quantity"])
+            }), 240));
+        else if (buys.Length > 0)
         {
             panel.Children.Add(Table(["计划买入商品", "数量", "预计单位收益"], buys.Select(buy => new[]
             {
@@ -501,7 +542,7 @@ public partial class ToolsView
             "base_stock_without_books" => "购买基础库存中的盈利商品",
             "planned_book_allocation" => "按整趟用书分配购买盈利商品", _ => ""
         };
-        if (buyReason.Length > 0)
+        if (!jiaozi && buyReason.Length > 0)
             info.Add(("买入安排", buyReason));
         if (leg["cargo_capacity"] is not null && leg["loaded_quantity"] is not null)
             info.Add(("计划装载", $"{NumericText(leg["loaded_quantity"])} / {NumericText(leg["cargo_capacity"])}"));
@@ -516,6 +557,8 @@ public partial class ToolsView
                 "total_book_budget" => "整趟用书额度不足",
                 "book_waste_limit" => "再用一本会超过浪费上限",
                 "global_book_allocation" => "用书按整趟总额度分配",
+                "return_without_books" => "武林源返程按可用交子选货，不用进货书",
+                "whole_row_load" => "按整行商品选货，优先满足交子目标和采购预算",
                 _ => ""
             };
             if (stopReason.Length > 0)
@@ -534,13 +577,16 @@ public partial class ToolsView
         if (leg["settlement"] is JsonObject { Count: > 0 } settlement)
         {
             var totals = Stack();
-            Facts(totals, new (string, string)[]
+            var buyCurrency = jiaozi ? (Field(leg, "from_city_id") == "21" ? "交子" : "铁盟币") : "";
+            var sellCurrency = jiaozi ? (Field(leg, "to_city_id") == "21" ? "交子" : "铁盟币") : "";
+            var lines = new List<(string, string)>
             {
-                ("买入支出", $"{NumericText(settlement["buy_total"])}（含买入税 {NumericText(settlement["buy_tax"])}）"),
-                ("卖出到账", $"{NumericText(settlement["sell_total"])}（扣卖出利润税 {NumericText(settlement["sell_tax"])}）"),
-                ("计税利润", NumericText(settlement["taxable_profit"])),
-                ("预计净收益", NumericText(settlement["net_profit"]))
-            });
+                ("买入支出", $"{NumericText(settlement["buy_total"])}{buyCurrency}（含买入税 {NumericText(settlement["buy_tax"])}）"),
+                ("卖出到账", $"{NumericText(settlement["sell_total"])}{sellCurrency}（扣卖出利润税 {NumericText(settlement["sell_tax"])}）"),
+                ("计税利润", NumericText(settlement["taxable_profit"]) + sellCurrency)
+            };
+            if (!jiaozi) lines.Add(("预计净收益", NumericText(settlement["net_profit"])));
+            Facts(totals, lines);
             panel.Children.Add(Group("预计结算", totals));
         }
         return panel;

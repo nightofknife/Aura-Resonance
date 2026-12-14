@@ -1256,6 +1256,10 @@ exports:
       type: Any
       required: false
       default: 6
+    - name: required_product_ids
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.sell_goods_on_sell_page
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_sell_goods_on_sell_page
@@ -1424,6 +1428,30 @@ exports:
       type: Any
       required: false
       default: null
+    - name: profit_objective
+      type: Any
+      required: false
+      default: profit
+    - name: allow_empty_return
+      type: Any
+      required: false
+      default: true
+    - name: target_jiaozi
+      type: Any
+      required: false
+      default: null
+    - name: iron_purchase_limit
+      type: Any
+      required: false
+      default: null
+    - name: opening_jiaozi_allowance
+      type: Any
+      required: false
+      default: 0
+    - name: book_min_jiaozi_gain
+      type: Any
+      required: false
+      default: 0
   - name: resonance_pc.auto_cycle_trade_flow
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_auto_cycle_trade_flow
@@ -1694,6 +1722,30 @@ exports:
       type: Any
       required: false
       default: null
+    - name: profit_objective
+      type: Any
+      required: false
+      default: profit
+    - name: allow_empty_return
+      type: Any
+      required: false
+      default: true
+    - name: target_jiaozi
+      type: Any
+      required: false
+      default: null
+    - name: iron_purchase_limit
+      type: Any
+      required: false
+      default: null
+    - name: opening_jiaozi_allowance
+      type: Any
+      required: false
+      default: 0
+    - name: book_min_jiaozi_gain
+      type: Any
+      required: false
+      default: 0
   - name: resonance_pc.finish_auto_cycle_trade
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_finish_auto_cycle_trade
@@ -3934,6 +3986,34 @@ exports:
       type: Any
       required: false
       default: null
+    - name: profit_objective
+      type: Any
+      required: false
+      default: profit
+    - name: allow_empty_return
+      type: Any
+      required: false
+      default: true
+    - name: target_jiaozi
+      type: Any
+      required: false
+      default: null
+    - name: iron_purchase_limit
+      type: Any
+      required: false
+      default: null
+    - name: opening_jiaozi_allowance
+      type: Any
+      required: false
+      default: 0
+    - name: book_min_jiaozi_gain
+      type: Any
+      required: false
+      default: 0
+    - name: jiaozi_progress
+      type: Any
+      required: false
+      default: null
   - name: resonance_pc.trade_route_execution_init
     module: plans.resonance_pc.src.actions.trade_planner_pc_actions
     function: resonance_pc_trade_route_execution_init
@@ -4637,4 +4717,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-12T14:36:53Z'
+  generated_at: '2026-12-14T06:00:40Z'
