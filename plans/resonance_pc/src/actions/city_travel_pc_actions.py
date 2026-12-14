@@ -22,7 +22,7 @@ from packages.aura_core.utils.task_errors import recognition_failure
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._city_panel_vision import CityPanelVisionError, VISIT_REGION, VISIT_THRESHOLD, probe_visit_entry
 from ._depart_button_vision import DepartButtonError, wait_depart_button
-from .station_main_navigation_pc_actions import StationMainNavigationError, open_station_page
+from .station_main_navigation_pc_actions import StationMainNavigationError, intercity_map_visible, open_station_page
 from ._departure_fatigue_observation import read_departure_fatigue
 from ._operation_progress import has_operation_observer, observe_operation
 from ._cancellable_wait import sleep_slices
@@ -891,6 +891,7 @@ def _native_navigation_context(app: Any, to_city_name: str, from_city_name: Opti
 @requires_services(
     app="plans/aura_base/app",
     ocr="plans/aura_base/ocr",
+    vision="plans/aura_base/vision",
 )
 def resonance_pc_select_intercity_destination(
     to_city_name: str,
@@ -907,6 +908,7 @@ def resonance_pc_select_intercity_destination(
     app: Any = None,
     ocr: Any = None,
     from_city_name: Optional[str] = None,
+    vision: Any = None,
 ) -> Dict[str, Any]:
     """Requires a freshly opened, default-zoom map centered on the known start.
 
@@ -937,6 +939,11 @@ def resonance_pc_select_intercity_destination(
     stop_reason = "target_not_confirmed"
     previous_prediction = None
 
+    def confirm_retry(delay: float) -> bool:
+        _sleep_with_cancel(delay)
+        require_reference_client(app)
+        return intercity_map_visible(app, vision)
+
     def move_batch(delta, phase: str, correction_round: int) -> None:
         nonlocal total_drag_count
         try:
@@ -951,15 +958,20 @@ def resonance_pc_select_intercity_destination(
                 "[IntercityNativeBatch] phase=%s from=%s target=%s native_scale=%s delta=%s drags=%s",
                 phase, source, target, SCREEN_SCALE, list(delta), len(batch),
             )
-            # There are deliberately no capture or OCR calls inside this batch.
+            # Only a rejected first press can trigger a fresh map observation.
             for requested_delta in batch:
                 _check_intercity_cancelled()
                 require_reference_client(app)
+                first = phase == "coarse" and total_drag_count == 0
                 gesture = perform_map_drag(
                     app=app, effective_delta=requested_delta, safe_rect=SAFE_DRAG_RECT,
                     check_cancelled=_check_intercity_cancelled,
                     duration=float(drag_duration_sec), hold_sec=float(drag_hold_sec),
+                    confirm_retry=confirm_retry if first and vision is not None else None,
                 )
+                if first:
+                    logger.info("[IntercityFirstDrag] target=%s completed start=%s end=%s retries=%s",
+                                target, gesture.get("press"), gesture.get("end"), gesture.get("retries", 0))
                 total_drag_count += 1
                 record = {"step": total_drag_count, "phase": phase,
                           "correction_round": correction_round, "gesture": gesture}
@@ -1122,7 +1134,10 @@ def resonance_pc_intercity_depart_and_wait(
 
     _check_intercity_cancelled()
     observe_operation("travel.destination", "进入地图并选择目的地", "started", to_city_name=to_city_name)
+    map_started = time.monotonic()
     _open_intercity_map(app, vision)
+    logger.info("[IntercityMap] from=%s target=%s open_ms=%.1f",
+                from_city_name, to_city_name, (time.monotonic() - map_started) * 1000)
     departure_fatigue = None
     if capture_departure_fatigue:
         departure_fatigue = read_departure_fatigue(app, ocr, check_cancelled=_check_intercity_cancelled)
@@ -1144,6 +1159,7 @@ def resonance_pc_intercity_depart_and_wait(
         drag_hold_sec=drag_hold_sec,
         app=app,
         ocr=ocr,
+        vision=vision,
     )
 
     observe_operation("travel.destination", "进入地图并选择目的地", "completed",

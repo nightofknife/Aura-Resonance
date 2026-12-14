@@ -114,6 +114,23 @@ def resonance_pc_open_from_station_main(target: str, app=None, interaction=None)
     return open_station_page(target, app=app, interaction=interaction)
 
 
+def intercity_map_visible(app, vision):
+    """Recheck the map without clicking the departure button or reopening it."""
+    observer = ObservationService(app=app, vision=vision)
+    scope = OperationScope(parent=current_operation_scope(), target=getattr(app, "target_runtime", None))
+    try:
+        frame = observer.capture(scope=scope, roi=CLIENT)
+    except CaptureError:
+        return False
+    return not frame.stale and any(
+        all(observer.match_template(
+            frame, PLAN_ROOT / marker.path, scope=scope, roi=marker.roi,
+            mask=PLAN_ROOT / marker.mask if marker.mask else None, **marker.match_kwargs(),
+        ).state == "present" for marker in group)
+        for group in _destinations()["城际地图"].ready
+    )
+
+
 def open_station_page(target, *, app, interaction=None, vision=None, check_start=False,
                       already_ready=(), cancel_check=None, entry_timeout=ENTRY_TIMEOUT,
                       destination_override: _Destination | None = None):

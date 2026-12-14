@@ -16,6 +16,23 @@ uint64_t now() { return GetTickCount64(); }
 Obj game_object(Obj o) { return il.call(o, "get_gameObject"); }
 Obj transform(Obj o) { return il.call(o, "get_transform"); }
 Obj parent(Obj t) { return il.call(t, "get_parent"); }
+struct MissingDragHandler : Error {
+  Json hit_name = nullptr;
+  explicit MissingDragHandler(Obj go)
+      : Error("drag_target_missing", "Top hit has no compatible drag handler") {
+    try {
+      // Only record short GameObject identifiers, never UI text or hierarchy paths.
+      auto name = il.utf8(il.call(go, "get_name"));
+      constexpr auto letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
+      if (name.size() <= 64 && name.find_first_of(letters) == 0 &&
+          name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789-()") ==
+              std::string::npos)
+        hit_name = std::move(name);
+    } catch (const std::exception &) {
+      // An unavailable diagnostic must not change the input rejection.
+    }
+  }
+};
 Obj component(Obj go, Class type) {
   return il.invoke(il.typed_method(il.object_class(go), "GetComponent", {"System.Type"}), go,
                    {il.type(type)});
@@ -379,6 +396,9 @@ void Runtime::publish() {
     }
     if (active_)
       tick();
+  } catch (const MissingDragHandler &e) {
+    cleanup(true);
+    finish("rejected", e.code, e.what(), e.hit_name);
   } catch (const Error &e) {
     cleanup(true);
     finish("rejected", e.code, e.what());
@@ -762,7 +782,8 @@ void Runtime::finish(const std::string &status, const std::string &code,
                        (failed_hello && !background_saved_ && !owner_process_);
   Json r = result();
   if (!board.is_null()) {
-    const auto key = op_ == "warehouse_inventory" ? "warehouse" :
+    const auto key = op_ == "drag" ? "drag_hit_name" :
+                     op_ == "warehouse_inventory" ? "warehouse" :
                      op_ == "player_characters" ? "characters" :
                      op_ == "witches_snapshot" || op_ == "witches_action" ? "witches" :
                      op_ == "combat_snapshot" ? "combat" : op_ == "combat_action" ? "combat_action" :
@@ -911,7 +932,7 @@ void Runtime::resolve_drag() {
     }
   }
   if (!candidate)
-    throw Error("drag_target_missing", "Top hit has no compatible drag handler");
+    throw MissingDragHandler(go);
   target_.reset(candidate);
   scroll_target_ = il.derives(candidate, scroll);
   Obj target_go = game_object(candidate);

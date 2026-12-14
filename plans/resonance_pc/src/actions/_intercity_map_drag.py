@@ -7,6 +7,9 @@ import time
 from contextlib import nullcontext
 from typing import Any, Callable, Sequence
 
+from packages.aura_core.observability.logging.core_logger import logger
+from ....aura_base.src.platform.contracts import TargetRuntimeError
+
 
 _SYSTEM_PRIME_PIXELS = 32
 _SYSTEM_FRAME_WAIT_SEC = 0.12
@@ -57,6 +60,16 @@ def _points(
     return press, drag_start, end, (dx, dy)
 
 
+def _alternate_path(start, end, rect):
+    """Translate both endpoints along the axis with the most clearance."""
+    x, y, w, h = rect
+    moves = [(0, y - min(start[1], end[1])), (0, y + h - 1 - max(start[1], end[1])),
+             (x - min(start[0], end[0]), 0), (x + w - 1 - max(start[0], end[0]), 0)]
+    dx, dy = max(moves, key=lambda move: abs(move[0]) + abs(move[1]))
+    dx, dy = (max(-80, min(80, offset)) for offset in (dx, dy))
+    return (start[0] + dx, start[1] + dy), (end[0] + dx, end[1] + dy)
+
+
 def perform_map_drag(
     *,
     app: Any,
@@ -65,8 +78,9 @@ def perform_map_drag(
     check_cancelled: Callable[[], None],
     duration: float = 0.65,
     hold_sec: float = 0.55,
+    confirm_retry: Callable[[float], bool] | None = None,
 ) -> dict[str, Any]:
-    """Request an effective screen displacement without OCR or image matching.
+    """Request an effective screen displacement, optionally rechecking a rejected first drag.
 
     System input first crosses Unity's drag threshold in a separate jump. The
     requested displacement begins at that jump's endpoint, after a frame wait.
@@ -96,10 +110,40 @@ def perform_map_drag(
         evidence["skipped"] = True
         return evidence
     if bridge_enabled:
-        app.drag(
-            press[0], press[1], end[0], end[1],
-            duration=duration, hold_before_release_sec=final_hold, stop_inertia=True,
-        )
+        delays = (0.3, 0.5)
+        retry = 0
+        while True:
+            try:
+                app.drag(*press, *end, duration=duration, hold_before_release_sec=final_hold, stop_inertia=True)
+                break
+            except TargetRuntimeError as exc:
+                # Other drag_target_missing errors can occur after BeginDrag.
+                if (confirm_retry is None or exc.code != "drag_target_missing"
+                        or exc.detail.get("status") != "rejected"
+                        or exc.message != "Top hit has no compatible drag handler"):
+                    raise
+                result = exc.detail.get("result") or {}
+                hit = result.get("drag_hit_name")
+                exc.detail.update(map_drag_start=list(press), map_drag_end=list(end), map_drag_retries=retry)
+                logger.warning("[IntercityFirstDrag] retry=%s start=%s end=%s code=%s reason=%s hit=%s",
+                               retry, press, end, exc.code, exc.message, hit)
+                if retry >= len(delays) or not bridge.enabled:
+                    raise
+                identity = bridge.interaction_target_identity()
+                viewport = result.get("viewport") or {}
+                if (viewport.get("generation") != identity["viewport_generation"]
+                        or exc.detail.get("pid") != identity["pid"]
+                        or not confirm_retry(delays[retry]) or not bridge.enabled
+                        or bridge.interaction_target_identity() != identity):
+                    logger.warning("[IntercityFirstDrag] retry stopped: map or target not confirmed")
+                    raise
+                retry += 1
+                if retry == 2:
+                    press, end = _alternate_path(press, end, safe_rect)
+                    if list(press) == evidence["press"]:
+                        raise
+                evidence.update(press=list(press), drag_start=list(press), end=list(end), retries=retry)
+                check_cancelled()
         check_cancelled()
         return evidence
 

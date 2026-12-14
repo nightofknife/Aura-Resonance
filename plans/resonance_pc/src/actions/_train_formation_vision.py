@@ -159,7 +159,9 @@ class TrainFormationVision:
         # horizontal padding that recognition can interpret as extra glyphs.
         right, bottom = min(w, left + width + 4), min(h, top + height + 3)
         left, top = max(0, left - 4), max(0, top - 3)
-        return self._read(rgb, (x + left, y + top, right - left, bottom - top))
+        text = self._read(rgb, (x + left, y + top, right - left, bottom - top))
+        # Browse OCR can drop 队. Keep edit-mode template checks unchanged.
+        return "护卫队车厢" if text == "护卫车厢" else text
 
     def _cars(self, rgb, editing, *, view_only=False):
         badge = "car_edit_badge" if editing else "car_view_badge"
