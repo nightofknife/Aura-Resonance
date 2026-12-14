@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from plans.resonance_pc.src.actions import city_trade_flow_pc_actions as trade
-from tests.unit.test_resonance_pc_sparkling_water_trade import harness, routes, run_full, scripted_planner
+from tests.unit.test_resonance_pc_sparkling_water_trade import (
+    harness, routes, run_full, scripted_planner, segmented_plan,
+)
 
 
 _REAL_EXECUTE_TRADE_LEG = trade._execute_trade_leg
@@ -332,6 +334,56 @@ def test_city_trade_rejects_unsafe_purchase_result_before_returning(city_rig, ch
 def test_city_trade_accepts_confirmed_second_settlement(city_rig):
     city_rig.buy.update(settlement={"closed": False}, settlement_after_confirm={"closed": True})
     assert city_rig.run()["success"] is True
+
+
+@pytest.mark.parametrize("case", ["missing", "quantity", "local_cargo", "empty", "unconfirmed", "complete"])
+def test_jiaozi_trade_uses_actual_cart_and_settlement(harness, buy_rig, monkeypatch, case):
+    operations, state = harness
+    leg = dict(routes()[0], to_city_id="21", to_city="武林源", to_city_key="wulin_source",
+               buy_products=buy_rig.requested, buy_product_ids=["101", "102"],
+               expected_iron_spent=100, expected_iron_net=-100,
+               expected_jiaozi_spent=0, expected_jiaozi_net=15)
+    plan = segmented_plan([leg], profit_objective="jiaozi")
+    plan["committed_segment"].update(from_city_id="15", to_city_id="21")
+    if case in {"empty", "local_cargo", "missing", "unconfirmed"}:
+        partial_selection(buy_rig, empty=case in {"empty", "local_cargo"})
+    if case == "quantity":
+        buy_rig.selection["quantity_unconfirmed_products"] = ["product-b"]
+    if case == "unconfirmed":
+        buy_rig.settlement.update(closed=False, settlement_confirmed=False)
+
+    def sell(**kwargs):
+        arrived = bool(state["completed"])
+        before = "no_sellable_goods" if case == "local_cargo" else "empty_cargo"
+        return {"success": True, "page_state": "shop_page", "sold_confirmed": arrived,
+                "sell_result": "sold" if arrived else before}
+
+    monkeypatch.setattr(trade, "resonance_pc_trade_plan_optimal_route",
+                        lambda **kw: segmented_plan([]) if state["completed"] else deepcopy(plan))
+    monkeypatch.setattr(trade, "_execute_city_trade_inside_current_city", _REAL_CITY_TRADE)
+    monkeypatch.setattr(trade, "_enter_exchange", lambda **kw: {"menu_ready": {"success": True}})
+    monkeypatch.setattr(trade, "_open_trade_page", lambda **kw: {})
+    monkeypatch.setattr(trade, "resonance_pc_sell_goods_on_sell_page", sell)
+    result = run_full(profit_objective="jiaozi", auto_sparkling_water=False)
+    if case in {"empty", "unconfirmed"}:
+        assert not result["success"] and "travel:0" not in operations
+        assert ("click" in buy_rig.names()) == (case == "unconfirmed")
+        if case == "empty":
+            assert result["reason"] == "jiaozi_purchase_unconfirmed"
+        return
+    assert result["success"], result.get("reason")
+    assert operations.count("travel:0") == 1
+    assert result["final_sale"]["sell"]["sold_confirmed"]
+    buy = result["execution"]["leg_results"][0]["city_trade"]["buy"]
+    if case == "local_cargo":
+        assert buy["buy_result"] == "skipped" and "click" not in buy_rig.names()
+        assert result["expected_iron_spent"] == result["expected_jiaozi_net"] == 0
+        assert result["unpriced_freight_sale_count"] == 1
+    else:
+        assert buy["buy_result"] == ("complete" if case == "complete" else "partial")
+        assert buy_rig.names().count("settlement") == 1
+        assert result["expected_iron_spent"] == 100 and result["expected_jiaozi_net"] == 15
+        assert any("按计划估算" in str(w) for w in result["warnings"]) == (case != "complete")
 
 
 @pytest.mark.parametrize("mode", ["free", "fixed"])
