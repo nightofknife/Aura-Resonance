@@ -34,6 +34,13 @@ _PROFILES = {
 }
 
 
+def jiaozi_rate(rules):
+    rate = Fraction(str(rules.get("jiaozi_per_iron", "1/20")))
+    if rate <= 0:
+        raise ValueError("武林源计价倍率必须为正数")
+    return rate
+
+
 @lru_cache(maxsize=1)
 def _unsupported_products():
     catalog = Path(__file__).resolve().parents[2] / "data/meta/trade_product_templates.json"
@@ -167,6 +174,18 @@ class _Quotes:
                 result.append(_Offer(paid, received, copies - 1, order.quantity * copies, mask))
         return sorted(result, key=lambda r: (r.books, r.paid, -r.received, r.mask))
 
+    def return_profit_frontier(self):
+        # Offers are sorted by cost, then decreasing proceeds at the same
+        # cost. Keep every budget at which the best after-tax profit changes.
+        # The balance is path-dependent and not part of the pricing cache.
+        num, den = self.conversion.numerator, self.conversion.denominator
+        best = 0
+        for row in self.offers:
+            profit = row.received * den - row.paid * num
+            if profit > best:
+                best = profit
+                yield row
+
     def frontier(self, fill, count, target):
         # For each book count keep increasing proceeds at increasing cost.
         # Spread a bounded route search over those price tiers, preserving
@@ -241,9 +260,8 @@ class JiaoziPricing:
         self.solver = solver
         self.warnings = []
         self.rules = solver.rules.get("jiaozi", {})
-        self.rate = Fraction(str(self.rules.get("jiaozi_per_iron", "1/20")))
-        if self.rate <= 0:
-            raise ValueError("武林源计价倍率必须为正数")
+        self.rate = jiaozi_rate(self.rules)
+        self.require_loaded_return = not inputs.get("allow_empty_return", True)
         self.opened = _timestamp(self.rules.get("opens_at"))
         self.closed = _timestamp(self.rules.get("closes_at"))
         self.fetched = _timestamp(solver.snapshot.get("fetched_at"))
@@ -374,7 +392,10 @@ class JiaoziPricing:
                 self.rate, returning, capacity, book_limit, self.threshold, self.iron_limit)
             # The fill policy applies to outbound books only. A loaded return
             # still needs smaller affordable orders when its wallet is limited.
-            rows = table.frontier(self.fill and not returning, 56 // len(self.profiles), self.target)
+            if returning and self.require_loaded_return:
+                rows = table.return_profit_frontier()
+            else:
+                rows = table.frontier(self.fill and not returning, 56 // len(self.profiles), self.target)
             if table.limited:
                 self._warn("交子货单已按采购成本分档保留候选，试算不保证全局最优。")
             for row in rows:
