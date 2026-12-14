@@ -1256,10 +1256,6 @@ exports:
       type: Any
       required: false
       default: 6
-    - name: required_product_ids
-      type: Any
-      required: false
-      default: null
   - name: resonance_pc.sell_goods_on_sell_page
     module: plans.resonance_pc.src.actions.city_trade_flow_pc_actions
     function: resonance_pc_sell_goods_on_sell_page
@@ -4731,4 +4727,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-14T10:16:23Z'
+  generated_at: '2026-12-14T13:44:40Z'

@@ -87,7 +87,6 @@ class _VisitTrade:
         books = int(leg.get("books_used") or 0)
         bargain = bool(leg.get("bargain_to_cap"))
         intent = {"city": city, "products": products, "books": books, "bargain": bargain}
-        strict_order = {}
         if self.jiaozi is not None:
             returning = leg["from_city_id"] == WULIN_CITY_ID
             delivering = leg["to_city_id"] == WULIN_CITY_ID
@@ -99,7 +98,6 @@ class _VisitTrade:
                 if (returning == delivering or len(ids) != len(products)
                         or len(set(ids)) != len(ids) or not self.jiaozi.affordable(leg)):
                     flow._raise_error("jiaozi_invalid_order", "交子货单不完整或超出预计可用额度。", {"leg": leg})
-                strict_order = {"required_product_ids": ids}
             elif delivering or ids or books or leg.get("buys") or (not returning and self.offset):
                 flow._raise_error("jiaozi_invalid_order", "仅允许开局调位或按设置从武林源空返。", {"leg": leg})
 
@@ -115,12 +113,18 @@ class _VisitTrade:
             return await flow._execute_freight_city_trade(
                 current_city=city, buy_products=products, books_used=books,
                 sell_raise_to_cap=False, buy_bargain_to_cap=bargain,
-                perform_sale=False, shop_entry=entry, progress_context=fields, **strict_order, **self.common)
+                perform_sale=False, shop_entry=entry, progress_context=fields, **self.common)
         try:
             trade = await self.journal.run(self.segment, index, "buy", purchase, intent=intent)
-            if self.jiaozi is not None and products and not self.jiaozi.purchase_confirmed(leg, trade.get("buy") or {}):
-                flow._raise_error("jiaozi_purchase_unconfirmed", "未确认完整货单，已停止揽客和出发。",
-                                  {"city_trade": trade, "leg": leg})
+            if self.jiaozi is not None and products:
+                buy = trade.get("buy") or {}
+                # The sell page distinguishes local goods already on board from an empty train.
+                if (buy.get("success") is True and buy.get("buy_result") == "skipped"
+                        and (sale.get("sell") or {}).get("sell_result") == "no_sellable_goods"):
+                    trade["carrying_local_goods"] = True
+                elif not self.jiaozi.purchase_confirmed(buy):
+                    flow._raise_error("jiaozi_purchase_unconfirmed", "未确认买入或已有本地货物，已停止发车。",
+                                      {"city_trade": trade, "leg": leg})
         except BaseException as exc:
             detail = getattr(exc, "detail", None) or {}
             detail["city_trade"] = {**(detail.get("city_trade") or {}),

@@ -1289,7 +1289,6 @@ def resonance_pc_buy_goods_on_buy_page(
     app: Any = None,
     ocr: Any = None,
     vision: Any = None,
-    required_product_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     # Keep the optional OCR argument for existing callers; purchases use templates.
     if app is None or vision is None:
@@ -1352,24 +1351,13 @@ def resonance_pc_buy_goods_on_buy_page(
     warnings = list(selection["warnings"])
     scan_trace = list(selection["scan_trace"])
     quantity_unconfirmed = list(selection.get("quantity_unconfirmed_products") or [])
-    # Keep partially filled orders out of the ledger's full-order profit estimate.
+    # A partial selection still goes through the normal purchase and settlement flow.
     buy_result = "partial" if pending or quantity_unconfirmed else "complete"
     observe_operation("buy.selection", "选择并核实商品", "completed",
                       selected_products=selected, missing_products=pending,
                       stop_reason=selection["stop_reason"])
     logger.info("[TradeBuy] phase=selection_completed selected=%s missing=%s stop_reason=%s context=%s",
                 selected, pending, selection["stop_reason"], dict(_WORKER_PROGRESS_CONTEXT.get()))
-
-    if required_product_ids is not None and (
-        not required_product_ids or buy_result != "complete"
-        or set(required_product_ids) != set(selection["selected_product_ids"])
-    ):
-        # A partial cart cannot establish either currency balance. Stop before negotiation or payment.
-        _raise_error("jiaozi_order_incomplete", "交子货单未完整选中，已停止，未提交购买。", {
-            "expected_product_ids": required_product_ids, "selected_product_ids": selection["selected_product_ids"],
-            "missing_products": pending, "quantity_unconfirmed_products": quantity_unconfirmed,
-            "book_result": book_result, "submitted": False,
-        })
 
     if not selected:
         try:
@@ -1591,7 +1579,7 @@ def resonance_pc_buy_goods_on_buy_page(
         return result
     except CityTradeFlowError as exc:
         _raise_error(exc.code, str(exc), {**exc.detail, "book_result": book_result,
-                     **({"purchase_submitted": purchase_submitted} if required_product_ids is not None else {}),
+                     "purchase_submitted": purchase_submitted,
                      "bought_confirmed": bought or bool(exc.detail.get("bought_confirmed"))
                                          or bool(exc.detail.get("settlement_confirmed")),
                      "settlement": settlement, "settlement_after_confirm": settlement_after_confirm})
@@ -1731,7 +1719,6 @@ def _execute_city_trade_inside_current_city(
     shop_entry: Optional[Dict[str, Any]] = None,
     perform_sale: bool = True,
     return_to_main: bool = True,
-    required_product_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     progress_token = _WORKER_PROGRESS_CONTEXT.set(dict(progress_context or {}))
     try:
@@ -1747,7 +1734,6 @@ def _execute_city_trade_inside_current_city(
             vision=vision,
             city_shop_data=city_shop_data,
             shop_entry=shop_entry, perform_sale=perform_sale, return_to_main=return_to_main,
-            **({"required_product_ids": required_product_ids} if required_product_ids is not None else {}),
         )
     finally:
         _WORKER_PROGRESS_CONTEXT.reset(progress_token)
@@ -1768,7 +1754,6 @@ def _execute_city_trade_inside_current_city_scoped(
     shop_entry: Optional[Dict[str, Any]] = None,
     perform_sale: bool = True,
     return_to_main: bool = True,
-    required_product_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     products = [str(item).strip() for item in (buy_products or []) if str(item).strip()]
     logger.info(
@@ -1827,7 +1812,6 @@ def _execute_city_trade_inside_current_city_scoped(
         buy_node = _open_trade_page(kind="buy", app=app, vision=vision)
         buy = resonance_pc_buy_goods_on_buy_page(
             product_list=products,
-            **({"required_product_ids": required_product_ids} if required_product_ids is not None else {}),
             books_used=int(books_used or 0),
             bargain_to_cap=bool(buy_bargain_to_cap),
             negotiation_max_attempts=negotiation_max_attempts,
@@ -4656,6 +4640,9 @@ async def resonance_pc_auto_cycle_trade_flow(
         result["arrival_requirements"] = {**arrivals, "actual": actual}
     result_warnings = list(result.get("warnings") or [])
     if result.get("profit_objective") == "jiaozi":
+        if any(((entry.get("city_trade") or {}).get("buy") or {}).get("buy_result") == "partial"
+               for entry in execution.get("leg_results") or []):
+            result_warnings.append("部分商品未选齐或数量未确认，交子和铁盟币收支仍按计划估算，请以游戏结算为准。")
         if result.get("expected_profit_estimate_status") == "incomplete":
             result_warnings.append("货物交易未完整确认，预计收支只计已确认部分，请核对货舱和两种货币余额。")
         if not success and result.get("target_jiaozi") is not None:

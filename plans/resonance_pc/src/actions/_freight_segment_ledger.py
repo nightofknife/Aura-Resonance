@@ -46,12 +46,9 @@ class JiaoziAccount:
         self.uncertain = False
 
     @staticmethod
-    def purchase_confirmed(leg, buy):
-        expected = leg.get("buy_product_ids") or []
-        return (bool(expected) and buy.get("success") is True and buy.get("bought_confirmed") is True
-                and buy.get("buy_result") == "complete"
-                and not buy.get("missing_products") and not buy.get("quantity_unconfirmed_products")
-                and set(expected) == set(buy.get("selected_product_ids") or []))
+    def purchase_confirmed(buy):
+        return (buy.get("success") is True and buy.get("bought_confirmed") is True
+                and buy.get("buy_result") in {"complete", "partial"})
 
     def affordable(self, leg):
         cost = _estimate(leg, "expected_jiaozi_spent")
@@ -61,7 +58,7 @@ class JiaoziAccount:
                 and iron >= 0 and (limit is None or self.iron_spent + iron <= limit))
 
     def purchase(self, leg, buy, detail):
-        if not self.purchase_confirmed(leg, buy):
+        if not self.purchase_confirmed(buy):
             if (buy.get("bought_confirmed") or detail.get("bought_confirmed") or buy.get("buy_result") == "partial"
                     or detail.get("settlement") is not None or detail.get("purchase_submitted")):
                 self.uncertain = True
@@ -156,6 +153,11 @@ class SegmentLedger:
 
         leg, buy = delivered
         if self.jiaozi is not None:
+            if buy.get("buy_result") == "skipped":
+                # Existing local cargo has no purchase or price in this run.
+                self.jiaozi.delivered |= leg["to_city_id"] == WULIN_CITY_ID
+                self._unpriced_freight_sales += 1
+                return
             self.jiaozi.sale(leg)
             self.freight_profit = self.jiaozi.iron_net
             return
@@ -212,7 +214,8 @@ class SegmentLedger:
                 self.route.append(leg)
                 self.arrivals[leg["to_city_id"]] += 1
                 self.travel_fatigue += leg["travel_fatigue"]
-                if (buy.get("buy_result") != "skipped"
+                if city_trade.get("carrying_local_goods") or (
+                        buy.get("buy_result") != "skipped"
                         and (buy.get("success") is True or buy.get("bought_confirmed") is True)):
                     incoming = leg, buy
             if (entry.get("rubbish_recycling") or {}).get("triggered"):
