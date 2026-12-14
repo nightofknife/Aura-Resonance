@@ -2806,14 +2806,6 @@ exports:
       type: Any
       required: false
       default: 30.0
-  - name: resonance_pc.recruit_history
-    module: plans.resonance_pc.src.actions.recruit_history_pc_actions
-    function: recruit_history
-    public: true
-    read_only: false
-    timeout: 300
-    description: Read recruit history and the active avatar from the game main page.
-    parameters: []
   - name: resonance_pc.player_data_refresh
     module: plans.resonance_pc.src.actions.player_data_pc_actions
     function: resonance_pc_player_data_refresh
@@ -3562,6 +3554,14 @@ exports:
       type: Any
       required: false
       default: null
+  - name: resonance_pc.recruit_history
+    module: plans.resonance_pc.src.actions.recruit_history_pc_actions
+    function: recruit_history
+    public: true
+    read_only: false
+    timeout: 300
+    description: Read recruit history and the active avatar from the game main page.
+    parameters: []
   - name: resonance_pc.open_reforming_center_room
     module: plans.resonance_pc.src.actions.reforming_center_navigation_pc_actions
     function: resonance_pc_open_reforming_center_room
@@ -4590,12 +4590,6 @@ exports:
     description: 从普通整顿中心总览通过图像模板定位并点击指定房间，按房间类型进入功能页面；不使用 OCR，仅有建设按钮的房间只选中，不进行建设。调用方负责保证普通总览起点，本任务不识别初始页面、不返回总览。
     role: internal
     domain: 整顿中心
-  - id: recruit_history_pc/recruit_history
-    title: 抽卡数据统计
-    source: tasks/recruit_history_pc.yaml
-    description: 通过桥接在游戏主界面同步当前账号的招募记录和头像，不执行招募。
-    role: user_tool
-    domain: 用户数据
   - id: player_data_pc/player_data_refresh
     title: Resonance Player Data Refresh (PC)
     source: tasks/player_data_pc.yaml
@@ -4651,6 +4645,12 @@ exports:
     source: tasks/read_visible_prison_products_pc.yaml
     description: 从头像菜单进入整顿中心仓库，仅识别当前可见成品并返回头像菜单；不滚动、不取货。
     role: internal
+    domain: 用户数据
+  - id: recruit_history_pc/recruit_history
+    title: 抽卡数据统计
+    source: tasks/recruit_history_pc.yaml
+    description: 通过桥接在游戏主界面同步当前账号的招募记录和头像，不执行招募。
+    role: user_tool
     domain: 用户数据
   - id: replace_train_carriage_pc/replace_train_carriage_pc
     title: 更换车厢
@@ -4731,4 +4731,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-14T06:00:40Z'
+  generated_at: '2026-12-14T10:16:23Z'
