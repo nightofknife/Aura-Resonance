@@ -676,7 +676,7 @@ public partial class FreightEditor : UserControl
         Number(jiaoziPanel, "target_jiaozi", "目标净增交子", 1, long.MaxValue, null);
         Number(jiaoziPanel, "iron_purchase_limit", "铁盟币采购预算", 1, long.MaxValue, null);
         Number(jiaoziPanel, "opening_jiaozi_allowance", "可用开局交子", 0, long.MaxValue, 0);
-        entries["target_jiaozi"].ToolTip = "填本趟想增加的交子数，扣除返程采购。留空时尽量多赚交子。";
+        entries["target_jiaozi"].ToolTip = "填本趟想增加的交子数，扣除返程采购。留空时按所选返程方式规划。";
         entries["iron_purchase_limit"].ToolTip = "本趟累计含税采购预算，返程卖货不返还额度。留空不限。";
         entries["opening_jiaozi_allowance"].ToolTip = "可用于返程采购的已有交子。若从武林源出发且必须带货，请填写可用额度。";
         var help = Label("目标和预算留空不限。开局交子填 0 时，按本趟赚取的交子规划返程采购。金额均为估算，实际支出可能超出预算。");
@@ -984,7 +984,7 @@ public partial class FreightEditor : UserControl
         Visible(jiaoziPanel, jiaozi);
         returnHint.Text = allowEmptyReturn.IsChecked == true
             ? "可空返或带货返程，优先保留交子。"
-            : "每次离开武林源都须带货。载客不算装货，无可行货单时停在武林源。";
+            : "每次离开武林源都须带货，优先选折算后净利润最高的货单。无盈利货单时不发车。";
         Visible(freePanel, !fixedMode);
         Visible(fixedPanel, fixedMode);
         modeHint.Text = fixedMode ? "按指定站序逐段规划。" : jiaozi
