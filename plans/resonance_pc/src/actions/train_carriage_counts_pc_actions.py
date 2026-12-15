@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from packages.aura_core.api import action_info, requires_services
+from packages.aura_core.observability.failure_evidence import attach_evidence, evidence_from
 from packages.aura_core.scheduler.operation_scope import OperationScope, current_operation_scope
 from packages.aura_core.utils.exceptions import StopTaskException
 
@@ -45,7 +46,7 @@ def read_train_carriage_counts(app=None, vision=None, ocr=None) -> dict:
             garage_names, garage_used, garage_capacity = browser.read_garage()
             garage_counts = _count_carriages(garage_names, garage_used)
         except Exception as exc:
-            scope.checkpoint()
+            browser.record_failure(exc)
             # Leave another starting screen or an unrecognized page alone.
             if not browser.left_station or browser.frame.get("page") not in ("station", "maintenance", VIEW):
                 raise
@@ -62,6 +63,7 @@ def read_train_carriage_counts(app=None, vision=None, ocr=None) -> dict:
             details = {"code": "formation_return_unconfirmed", "page_state": "unknown",
                        "navigation_error": str(exc)}
             if read_error is not None:
+                attach_evidence(exc, evidence_from(read_error))
                 details["read_error"] = str(read_error)
                 message = f"编组读取失败。{read_error} {message}"
             raise StopTaskException(message, success=False, details=details, cause=exc) from exc
