@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import json
 import time
 
 from packages.aura_core.scheduler.run_control import business_monotonic
@@ -75,6 +76,20 @@ class TrainFormationBrowser:
         self.frame = {}
         self.left_station = False
         self.reading_garage = False
+        self.wait_stats = {}
+
+    def record_failure(self, error):
+        """Record at the action boundary while the failing observation is still available."""
+        self.scope.checkpoint()
+        try:
+            logger.warning("[TrainFormation] phase=failed %s", json.dumps({
+                "error": str(error), "wait": self.wait_stats, "observation": self.frame,
+                "vision": self.reader.diagnostics,
+            }, ensure_ascii=False, default=str))
+            self.reader.save_failure(error, "train_formation")
+        except Exception as exc:
+            self.scope.checkpoint()
+            logger.warning("[TrainFormation] evidence_failed error=%s", exc)
 
     def fail(self, message):
         raise StopTaskException(message, success=False, details={
@@ -87,7 +102,10 @@ class TrainFormationBrowser:
 
     def wait(self, message, key, *, contents=False):
         """Accept the same positive observation on two successive captures."""
-        deadline = business_monotonic(time.monotonic) + (18 if contents else 8)
+        started = business_monotonic(time.monotonic)
+        deadline = started + (18 if contents else 8)
+        pages, checks, issues = Counter(), Counter(), Counter()
+        self.wait_stats = dict(condition=message, pages=pages, checks=checks, issues=issues)
         previous = None
         previous_frame = None
         while True:
@@ -95,10 +113,36 @@ class TrainFormationBrowser:
             self.observe(contents)
             value = key(self.frame)
             frame_id = self.frame.get("frame_id")
-            if value is not None and value == previous and frame_id != previous_frame:
+            pages[self.frame["page"]] += 1
+            if value is None:
+                check = "not_ready"
+                probes = getattr(self.reader, "diagnostics", {})
+                if "capture_error" in probes:
+                    issues["capture_error"] += 1
+                else:
+                    for field in ("reason", "train_length_error", "cars_error"):
+                        if field in probes:
+                            issues[probes[field]] += 1
+            elif previous is None:
+                check = "first_hit"
+            elif value != previous:
+                check = "value_changed"
+            elif frame_id == previous_frame:
+                check = "same_frame"
+            else:
+                check = "confirmed"
+            checks[check] += 1
+            now = business_monotonic(time.monotonic)
+            if check == "confirmed" or now >= deadline:
+                self.wait_stats.update(elapsed_ms=round((now - started) * 1000), last_check=check,
+                                       previous_frame_id=previous_frame, previous=previous, current=value)
+            if check == "confirmed":
+                logger.info("[TrainFormation] phase=confirmed elapsed_ms=%s pages=%s checks=%s issues=%s "
+                            "frame_id=%s value=%s", self.wait_stats["elapsed_ms"], dict(pages),
+                            dict(checks), dict(issues), frame_id, value)
                 return value
             previous, previous_frame = value, frame_id
-            if business_monotonic(time.monotonic) >= deadline:
+            if now >= deadline:
                 self.fail(message)
             self.scope.sleep(self.observation_interval)
 
@@ -119,6 +163,8 @@ class TrainFormationBrowser:
         message = failure_message or f"未能确认从 {source} 打开 {dest}。"
         left_source = False
         for attempt in range(retries + 1):
+            logger.info("[TrainFormation] phase=open source=%s target=%s button=%s point=%s attempt=%s/%s",
+                        source, dest, button, self.frame["buttons"][button], attempt + 1, retries + 1)
             self.click(self.frame["buttons"][button])
             retry_after = business_monotonic(time.monotonic) + .65
 
@@ -571,8 +617,13 @@ def replace_train_carriage(unload_type: str, unload_count: int, install_type: st
     scope = OperationScope(parent=current_operation_scope(), target=getattr(app, "target_runtime", None))
     with scope.activate():
         resonance_pc_require_client_resolution(app=app)
-        saved = _CarriageChange(app, TrainFormationVision(app, vision, ocr), scope,
-                                unload_type, unload_count, install_type, install_count).run()
+        change = _CarriageChange(app, TrainFormationVision(app, vision, ocr), scope,
+                                 unload_type, unload_count, install_type, install_count)
+        try:
+            saved = change.run()
+        except Exception as exc:
+            change.record_failure(exc)
+            raise
         receipt = (f"换厢已保存并核对，卸下「{unload_type}」{saved['unloaded_count']} 节，"
                    f"装上「{install_type}」{saved['installed_count']} 节。")
         logger.info("[TrainFormation] %s", receipt)
