@@ -22,10 +22,21 @@ The main navigation contains Workflow, Independent Features, Run History and Set
   route without changing freight planning or its fatigue budget. Battle provides
   separate weekday plans.
 - Independent Features: refresh player data, preview freight, recommend teams,
-  refresh an equipment affix, run Deep Dive and Eternal Scuffle, or collect data. These
+  refresh an equipment affix, run Deep Dive, Winter Tower and Eternal Scuffle, or collect data. These
   entries use a flat task list and a wide detail panel.
 - Settings: configure runtime and workflow preferences.
 - Run History: double-click a record to inspect its read-only result.
+
+For Winter Tower (冬之塔), enable the input bridge and open the event page or a
+saved game. Choose **独立功能 → 冬之塔**, enter the number of runs and click
+**开始爬塔**. An unfinished run counts toward the target when it settles. Use
+**0** for continuous play. Open **高级设置** to choose the difficulty for new
+runs, exploration strategy, clarity reserve and a target for souls transferred
+during this task. Defaults are 蒙昧, 均衡探索, no reserve and no soul target.
+The task stops before a new run would take clarity below the reserve and never
+buys refills. **完成本轮后停止** finishes the current run and waits for settlement.
+**立即停止** leaves the current game in place. You can switch the game between
+the foreground and background. Avoid playing manually while the task is running.
 
 The Affix Refresh small task starts at the open equipment affix replacement
 window, in a 1280x720 game client. In Independent Features, select Affix Refresh,

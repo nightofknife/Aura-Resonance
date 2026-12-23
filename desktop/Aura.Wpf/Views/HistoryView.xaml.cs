@@ -521,6 +521,7 @@ public partial class HistoryView : UserControl
         "affix_refresh_read_pc" => "读取装备词缀",
         "calculation_recording_pc" => "虚演刻录",
         "witches_pc" => "书林迷津",
+        "bstower_pc" => "冬之塔",
         "eternal_scuffle_pc" => "无垠乱斗",
         "consciousness_deep_dive_plan_pc" => "识海深潜移动规划",
         "consciousness_deep_dive_scan_pc" or "consciousness_deep_dive_read_board_pc" => "读取识海深潜布局",
@@ -536,8 +537,9 @@ public partial class HistoryView : UserControl
     private sealed record HistoryRow(string Cid, string Status, string RawStatus, string Kind, string KindLabel, string Summary, string Subtitle,
         string StartedAt, DateTimeOffset? StartTime, string Duration, string TaskName, string TaskReference, string TaskId, JsonObject Payload)
     {
-        public string StatusLabel => HistoryView.StatusLabel(Status);
-        public string Tone => StatusTone(Status);
+        private bool TowerBlocked { get; init; }
+        public string StatusLabel => TowerBlocked ? "无法继续" : HistoryView.StatusLabel(Status);
+        public string Tone => TowerBlocked ? "Warning" : StatusTone(Status);
         public string StatusIcon => Tone switch
         {
             "Success" => "\uE73E",
@@ -586,8 +588,9 @@ public partial class HistoryView : UserControl
                 "combined_commerce" => "客货运组合", _ => "任务"
             };
             var result = FinalResult(row);
+            var tower = result["bstower"] as JsonObject;
             var routeLabel = "";
-            var resultText = ShellJson.Text(result, "reason");
+            var resultText = ShellJson.First(ShellJson.Text(tower, "message"), ShellJson.Text(result, "reason"));
             switch (kind)
             {
                 case "passenger":
@@ -627,7 +630,9 @@ public partial class HistoryView : UserControl
             var startTime = ParseStartTime(started);
             var rawStatus = RunStatus(row);
             var status = rawStatus;
-            if (failure.Length > 0 && (rawStatus is "" or "success"))
+            if (ShellJson.Text(tower, "status") == "blocked" && (rawStatus is "" or "success"))
+                status = "blocked";
+            else if (failure.Length > 0 && (rawStatus is "" or "success"))
             {
                 var resultStatus = ShellJson.Text(result, "status").ToLowerInvariant();
                 status = StatusTone(resultStatus) is "Error" or "Warning" ? resultStatus : "failed";
@@ -641,7 +646,7 @@ public partial class HistoryView : UserControl
                 task.Any(character => character is >= '\u3400' and <= '\u9fff') ? task : "", type);
             return new(RunId(row), status, rawStatus, kind, type, title, subtitle, started, startTime,
                 FormatDuration(ShellJson.First(ShellJson.Text(row, "duration_ms"), ShellJson.Text(run, "duration_ms"))),
-                task, reference, id, row);
+                task, reference, id, row) { TowerBlocked = tower is not null && status == "blocked" };
         }
     }
 }

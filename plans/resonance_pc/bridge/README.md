@@ -65,6 +65,43 @@ the game once when migrating from the original single-DLL bridge.
 桌面端关闭桥接时角色与三类仓库都走原来的逐页识别。
 详见[用户数据刷新](../../../docs/developer-guide/resonance-pc-player-refresh.md)。
 
+### 冬之塔 · 读取与自动爬塔
+
+任务引用为 `tasks:bstower_pc.yaml:bstower_pc`，需要宿主同时提供 `bstower` 和 `bstower_action`。
+**运行任务会实际操作游戏**。`run_count` 默认 1，填 0 持续运行。高级设置包括新局难度 `difficulty`、探索策略 `strategy`、保留澄明度 `clarity_reserve` 和观测者之魂目标 `soul_target`。从冬之塔活动页进入，已有对局优先接续。
+一局以游戏完成结算为准，进入新局会消耗界面标明的澄明度。任务不会购入澄明度、覆盖未完成的对局或操作局外兑换。
+
+仅需查看时单独调用只读动作 `resonance_pc.inspect_bstower`，其返回值的 `snapshot` 为本次观察。
+Python 服务 `read_bstower_snapshot(run_id, include_map=True, include_preview=True)` 可分别关闭地图和预测。
+传入的任务标识是 32 位小写十六进制，返回的 `run_id` 来自游戏存档，二者相互独立。
+
+- `status` 为 `ready` 时快照可用。等待加载、同步或演出时返回 `waiting`。
+  无法取得活跃实例时返回 `unavailable`。详见 `wait_reason`，不要沿用上一局的地图。
+- `ui.controls` 来自塔内界面命中列表。新局菜单提供 `record_status`、`can_start`、
+  `start_clarity_cost` 和当前 `clarity`。在存档状态为 `empty` 时没有地图。
+- `floor` 为游戏原始零基索引。当前层 `map.tiles` 按位置 0～63 排列，格子坐标为
+  `x = p % 8`、`y = p // 8`。`kind` 来自显示格，`interaction` 是交互类型，
+  `anchor` 是多格目标的锚点，`can_transit` 不保证移动不会触发事件。缺失字段表示未知。
+- `player` 包含基础属性、钥匙、补给和装备等。界面已加载时，`player.stats` 提供包含装备的面板攻防及暴击率。背包条目保留原始键，单组最多 64 项，
+  超出返回预算时标记 `inventory_truncated`。地图仅覆盖当前层。
+- 地图或剧情状态下，同时请求地图与预测可读取普通敌人的战前估算。每个目标的
+  `tile.preview.modes` 包含 `slash`、`break`、`defend`、`evade`，使用当前属性、空选球和目标原始状态。
+  `preview.estimated_enemies` 是至少获得一项有效预测的敌人数。特殊敌人可能缺少战前预测。
+  如果快照超过传输限制，优先保留地图，省略战前估算并返回 `preview.reason=prediction_budget`。
+- 战斗输入稳定时调用游戏界面使用的 `Session:preview`，保留当前法球选择。
+  `preview.modes` 包含 `slash` 或 `enchanted` 以及 `break`、`defend`、`evade`。
+  `total` 是输出，`loss` 是扣血量，`remainingHp` 和 `lethal` 描述玩家本回合的生存风险。
+  `error` 或 `unavailable` 表示该项没有有效预测。预测不保证按钮可用、实际暴击或闪避结果，也不代表整场战损。
+- `battle.orb_previews` 另外列出单球、同色和混色组合、已学法术的预测。相同颜色的单球只取一个代表，
+  组合保留实际的零基槽位数组 `slots`。最多保留 64 组。若超出传输上限，优先保留当前回合和道具预测。
+
+`execute_bstower_action(run_id, snapshot, button, request_id)` 只向同一桥接会话提交单次操作。
+宿主在游戏主线程重新核对界面、对局与观察令牌，响应 `submitted`、`changed` 或 `waiting`。
+收到 `submitted` 后必须重读状态，不能据此增加已结算轮数。新局提交后需确认存档标识变化，结果不明时不重发。
+地图选择和按钮调用塔内原有交互，选球走宝珠面板的点按逻辑。无需前台窗口、桌面鼠标或键盘输入。
+开局前读取 `difficulty_limit`，把实际选择的难度 `start_difficulty` 和 `clarity_reserve` 随 `start` 交给宿主。提交时再次核对难度、费用与剩余澄明度。
+自动爬塔只为当前塔内实例维持后台更新。前台沿用游戏原有逻辑，切回后台时保留原有存档与输入清理。正常停止时恢复原更新逻辑，异常断开超过三秒后在下一次界面更新时自动恢复。
+
 ### 书林迷津 · 奇妙巡游
 
 在桌面端「独立功能 → 活动与养成 → 书林迷津」打开任务。游戏需停在活动首页或未完成的对局中，

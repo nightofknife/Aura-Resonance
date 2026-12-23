@@ -67,7 +67,7 @@ internal partial class RuntimeStatusView
                 "stopping" => "M 11,4 H 21 L 28,11 V 21 L 21,28 H 11 L 4,21 V 11 Z M 12,12 H 20 V 20 H 12 Z",
                 "stopped" => "M 7,7 H 25 V 25 H 7 Z",
                 "completed" => StatusCircle + "M 10,16 L 14,20 L 22,12",
-                "failed" => "M 16,4 L 29,27 H 3 Z M 16,12 V 18 M 16,22 V 23",
+                "blocked" or "failed" => "M 16,4 L 29,27 H 3 Z M 16,12 V 18 M 16,22 V 23",
                 "disconnected" => "M 14,9 L 17,6 C 20,3 24,3 27,6 C 30,9 30,13 27,16 L 24,19 " +
                                   "M 18,23 L 15,26 C 12,29 8,29 5,26 C 2,23 2,19 5,16 L 8,13 M 6,6 L 26,26",
                 _ => StatusCircle + "M 12,16 H 20"

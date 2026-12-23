@@ -23,7 +23,7 @@ from packages.resonance_shared.scuffle_priorities import PRIORITY_LABELS, normal
 from packages.resonance_shared.witches_strategy import normalize_witches_strategy, validate_witches_run_count
 
 from .settings import (
-    GAME_EXECUTABLE, GAME_INTEGER_RANGES, WORKFLOW_LABELS, Settings, csv_ids, integer, object_value,
+    GAME_EXECUTABLE, GAME_INTEGER_RANGES, WORKFLOW_LABELS, Settings, bstower_options, csv_ids, integer, object_value,
 )
 
 
@@ -54,6 +54,9 @@ RECORDING_PROGRESS = ProgressStream(
 )
 WITCHES_PROGRESS = ProgressStream(
     logic.WITCHES_PROGRESS_EVENT, logic.WITCHES_PROGRESS_SCHEMA, "witchesProgress", initial_sequence=0,
+)
+BSTOWER_PROGRESS = ProgressStream(
+    logic.BSTOWER_PROGRESS_EVENT, logic.BSTOWER_PROGRESS_SCHEMA, "bstowerProgress", initial_sequence=0,
 )
 SCUFFLE_PROGRESS = ProgressStream(
     logic.ETERNAL_SCUFFLE_PROGRESS_EVENT, logic.ETERNAL_SCUFFLE_PROGRESS_SCHEMA, "eternalScuffleProgress",
@@ -100,6 +103,8 @@ TOOLS = (
          result_key="witches", progress=WITCHES_PROGRESS, requires_completed=True),
     Tool("witches", "run", logic.PC_WITCHES_TASK_REF, "书林迷津 · 奇妙巡游",
          result_key="witches", progress=WITCHES_PROGRESS, requires_completed=True),
+    Tool("bstower", "run", logic.PC_BSTOWER_TASK_REF, "冬之塔",
+         result_key="bstower", progress=BSTOWER_PROGRESS, requires_completed=True),
     Tool("eternal_scuffle", "run", logic.PC_ETERNAL_SCUFFLE_TASK_REF, "无垠乱斗", True,
          result_key="eternal_scuffle", progress=SCUFFLE_PROGRESS, requires_completed=True),
     Tool("affix_refresh", "run", logic.PC_AFFIX_REFRESH_TASK_REF, "刷新词缀",
@@ -330,6 +335,12 @@ def prepare_tool(settings: Settings, task_ref: str, mode: str, supplied: dict[st
                 inputs = object_value(inputs["strategy"], "书林迷津策略")
             strategy = normalize_witches_strategy(inputs, saved=saved)
             inputs = {"mode": "run", "run_count": run_count, "strategy": strategy}
+    elif tool.task_id == "bstower":
+        if mode and mode != tool.mode:
+            raise ValueError("冬之塔只支持自动爬塔。")
+        if not settings.input_bridge_enabled():
+            raise ValueError("冬之塔需要在「设置 → 游戏与启动」中开启「使用桥接输入器」。")
+        inputs = bstower_options(_with_saved(settings, "tools", inputs, tool.task_id))
     elif tool.task_id == "trade_preview":
         inputs = freight_inputs(settings, supplied, preview=True)
         kind = "trade_preview"

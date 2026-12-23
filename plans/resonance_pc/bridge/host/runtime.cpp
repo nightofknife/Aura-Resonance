@@ -156,6 +156,8 @@ void Runtime::observe() {
     capabilities_["warehouse_inventory"] = capabilities_["deep_dive_board"];
     capabilities_["recruit_history"] = capabilities_["deep_dive_board"];
     capabilities_["player_characters"] = capabilities_["deep_dive_board"];
+    capabilities_["bstower"] = capabilities_["deep_dive_board"];
+    capabilities_["bstower_action"] = capabilities_["deep_dive_board"];
     capabilities_["witches"] = capabilities_["deep_dive_board"];
     capabilities_["combat_snapshot"] = capabilities_["deep_dive_board"];
     capabilities_["combat_strategy"] = capabilities_["combat_snapshot"];
@@ -498,6 +500,18 @@ void Runtime::begin(const std::shared_ptr<Command> &c) {
     }
     return;
   }
+  if (op_ == "bstower_snapshot" || op_ == "bstower_action") {
+    try {
+      if (!capabilities_.value("bstower", false))
+        throw Error("bstower_unsupported", "The client lacks the Winter Tower reader");
+      finish("completed", "", "", execute_bstower(a, op_ == "bstower_action"));
+    } catch (const Error &e) {
+      finish("rejected", e.code, e.what());
+    } catch (const std::exception &e) {
+      finish("rejected", "bstower_failed", e.what());
+    }
+    return;
+  }
   if (op_ == "witches_snapshot" || op_ == "witches_action") {
     const bool submit = op_ == "witches_action";
     try {
@@ -789,6 +803,7 @@ void Runtime::finish(const std::string &status, const std::string &code,
                      op_ == "warehouse_inventory" ? "warehouse" :
                      op_ == "recruit_history" ? "recruit" :
                      op_ == "player_characters" ? "characters" :
+                     op_ == "bstower_snapshot" || op_ == "bstower_action" ? "bstower" :
                      op_ == "witches_snapshot" || op_ == "witches_action" ? "witches" :
                      op_ == "combat_snapshot" ? "combat" : op_ == "combat_action" ? "combat_action" :
                      op_ == "deep_dive_choice" ? "choice" :

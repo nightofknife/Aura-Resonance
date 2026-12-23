@@ -1061,6 +1061,44 @@ exports:
       type: Any
       required: true
       default: null
+  - name: resonance_pc.inspect_bstower
+    module: plans.resonance_pc.src.actions.bstower_pc_actions
+    function: inspect_bstower
+    public: true
+    read_only: true
+    timeout: null
+    description: Read the Winter Tower session, map, enemy estimates and current turn
+      preview.
+    parameters: []
+  - name: resonance_pc.run_bstower
+    module: plans.resonance_pc.src.actions.bstower_pc_actions
+    function: run_bstower
+    public: true
+    read_only: false
+    timeout: null
+    description: Resume Winter Tower and settle the requested number of runs. Zero
+      continues until stopped.
+    parameters:
+    - name: run_count
+      type: Any
+      required: false
+      default: 1
+    - name: difficulty
+      type: Any
+      required: false
+      default: 1
+    - name: strategy
+      type: Any
+      required: false
+      default: balanced
+    - name: clarity_reserve
+      type: Any
+      required: false
+      default: 0
+    - name: soul_target
+      type: Any
+      required: false
+      default: 0
   - name: resonance_pc.run_calculation_recording
     module: plans.resonance_pc.src.actions.calculation_recording_pc_actions
     function: run_calculation_recording
@@ -4337,6 +4375,12 @@ exports:
       and exits to rest menu or main.
     role: internal
     domain: 商贸运输
+  - id: bstower_pc/bstower_pc
+    title: 冬之塔
+    source: tasks/bstower_pc.yaml
+    description: 从冬之塔活动首页或塔内接续对局，自动探索、战斗和结算。填 0 持续运行，澄明度不足时停止。
+    role: user_task
+    domain: 活动玩法
   - id: calculation_recording_pc/calculation_recording_pc
     title: 虚演刻录
     source: tasks/calculation_recording_pc.yaml
@@ -4727,4 +4771,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-14T13:44:40Z'
+  generated_at: '2026-12-23T11:24:38Z'

@@ -262,6 +262,39 @@ def _witches(p: Mapping, inputs: Mapping, state: str) -> dict:
     return _view(title, rows, note=_error(p) if state == "failed" else "", meter=meter)
 
 
+def _bstower(p: Mapping, inputs: Mapping, state: str) -> dict:
+    title = {"idle": "等待开始爬塔", "cancelled": "冬之塔已停止", "failed": "冬之塔未完成", "blocked": "冬之塔无法继续",
+             "success": "冬之塔已结束"}.get(state, "正在读取冬之塔对局")
+    if state == "success" and p.get("reason") == "insufficient_clarity":
+        title = "澄明度不足，已停止开新局"
+    elif state in {"running", "success"}:
+        title = p.get("message") or title
+    target = inputs.get("run_count", p.get("run_count", 1))
+    done = p.get("completed_runs")
+    scenes = {"home": "活动首页", "menu": "塔内菜单", "map": "地图", "battle": "战斗",
+              "story": "剧情", "reward": "奖励", "death": "死亡", "ending": "结局"}
+    scene = scenes.get(p.get("scene"))
+    if state == "running" and not scene and done == 0:
+        done = None
+    rows = []
+    if target == 0:
+        rows.append(("持续运行", f"已完成 {done} 轮") if done is not None else ("运行方式", "持续运行"))
+    if state == "running" and p.get("stop_after_round") is True:
+        rows.append(("停止方式", "完成本轮后停止"))
+    rows.append(("当前页面", scene))
+    if type(p.get("depth")) is int and p["depth"] > 0:
+        rows.append(("当前深度", p["depth"]))
+    if type(p.get("hp")) in (int, float) and p["hp"] >= 0:
+        maximum = p.get("max_hp")
+        rows.append(("生命值", f"{p['hp']} / {maximum}" if maximum else p["hp"]))
+    for label, key in (("本局步数", "steps"), ("本局击杀", "kills"), ("观测者之魂（待转出）", "observer_balance"),
+                       ("观测者之魂（累计转出）", "total_observer_gain"), ("剩余澄明度", "clarity"),
+                       ("开局所需澄明度", "start_clarity_cost")):
+        if type(p.get(key)) is int and p[key] >= 0:
+            rows.append((label, p[key]))
+    return _view(title, rows, note=_error(p) if state in {"blocked", "failed"} else "", meter=("已完成", done, target, "轮"))
+
+
 def _affix(p: Mapping, inputs: Mapping, state: str) -> dict:
     snapshot = _map(p.get("snapshot"))
     read = (p.get("mode") or inputs.get("mode")) == "read"
@@ -337,14 +370,14 @@ def _recruit(p: Mapping, inputs: Mapping, state: str) -> dict:
 
 
 _VIEWS = {"recruit_history": _recruit, "player_data_refresh": _player, "trade_preview": _trade, "team_recommendation": _team, "witches": _witches,
-          "calculation_recording": _record, "affix_refresh": _affix, "daily_rewards": _rewards}
+          "bstower": _bstower, "calculation_recording": _record, "affix_refresh": _affix, "daily_rewards": _rewards}
 
 
 def independent_view(task_id: str, payload: Mapping, *, inputs: Mapping, state: str) -> dict:
     """Project a progress event body or the unwrapped business result.
 
     Results are player_data, the trade plan, team_recommendation, calculation_recording,
-    witches, affix_refresh, or the rewards result itself. Use inputs.mode='inspect' for
+    witches, bstower, affix_refresh, or the rewards result itself. Use inputs.mode='inspect' for
     Witches, inputs.mode='read' for an affix observation, and inputs.component for rewards.
     """
     render = _VIEWS.get(task_id)
