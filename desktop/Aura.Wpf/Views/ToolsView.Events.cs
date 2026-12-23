@@ -29,6 +29,9 @@ public partial class ToolsView
                 _recordingResults.Children.Clear();
                 _pages[Calculation].SetReport(run.Action, RecordingReport(run.Inputs, "running"));
                 break;
+            case BsTower:
+                _pages[BsTower].SetReport(run.Action, BsTowerReport(run, run.Progress, "running"));
+                break;
             case Scuffle:
                 _pages[Scuffle].SetReport(run.Action, ScuffleReport(run, run.Progress, "running"));
                 break;
@@ -88,6 +91,14 @@ public partial class ToolsView
             case Calculation when MatchesProgress(kind, "task.resonance_pc_calculation_recording_progress"):
                 run.Observe(sample, replace: false);
                 current = RecordingReport(Combined(run.Inputs, run.Progress), "running");
+                break;
+            case BsTower when kind == "task.resonance_pc_bstower_progress":
+                if (Int(sample["sequence"]) is not int towerSequence || towerSequence <= (Int(run.Progress["sequence"]) ?? 0))
+                    break;
+                if (Bool(sample["stop_after_round"]) == true)
+                    run.AcceptRoundStop();
+                run.Observe(sample, replace: true);
+                current = BsTowerReport(run, run.Progress, "running");
                 break;
             case Witches when kind == "task.resonance_pc_witches_progress":
                 if (Int(sample["sequence"]) is { } step && Int(run.Progress["sequence"]) is { } last && step < last)
@@ -238,6 +249,23 @@ public partial class ToolsView
                 var merged = Combined(Combined(run.Inputs, run.Progress), recording);
                 return RecordingReport(merged, state,
                     state == "success" ? "" : Incomplete(recording, "任务未确认完成虚演刻录。"));
+            }
+            case BsTower:
+            {
+                var tower = ResultObject(BsTower);
+                var target = Int(run.Inputs["run_count"]);
+                var completed = Int(tower["completed_runs"]);
+                var outcome = Field(tower, "status");
+                var reachedLimit = Field(tower, "reason") is "stop_after_round" or "soul_target_reached" or "clarity_reserve";
+                var state = framework == "cancelled" || outcome == "cancelled" ? "cancelled"
+                    : framework == "success" && outcome == "blocked" ? "blocked"
+                    : framework == "success" && failure.Length == 0 && outcome == "completed"
+                      && Bool(tower["success"]) != false && completed is >= 0
+                      && (target == 0 || completed == target || reachedLimit && completed < target)
+                      ? "success" : "failed";
+                var sample = tower.ContainsKey("scene") ? tower : Combined(run.Progress, tower);
+                return BsTowerReport(run, sample, state,
+                    state is "blocked" or "failed" ? Incomplete(tower, "冬之塔未确认完成指定轮数。") : "");
             }
             case Witches:
             {

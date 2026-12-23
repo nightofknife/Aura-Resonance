@@ -292,6 +292,23 @@ class EmbeddedGameRunner:
             raise RuntimeError("Battle stop request could not be registered")
         return {"status": "success", "cid": str(cid), "soft_stop_requested": True}
 
+    def stop_after_round(self, cid: str) -> Dict[str, Any]:
+        """Ask only this running Winter Tower root to stop at its next round boundary."""
+        from packages.resonance_shared.battle_control import request_stop
+
+        row = self.get_run(cid)
+        task = row.get("task_name") or row.get("task_ref")
+        if (not cid or row.get("cid") != cid or row.get("parent_cid")
+                or (row.get("game_name") or row.get("plan_name")) != "resonance_pc"
+                or task != "tasks:bstower_pc.yaml:bstower_pc"
+                or row.get("status") != "running"
+                or (row.get("pause") or {}).get("state", "running") != "running"):
+            return {"cid": cid, "stop_after_round": False, "message": "该冬之塔任务未在运行。"}
+        # task.started can arrive just before the action registers its CID.
+        if not request_stop(cid, allow_pending=True):
+            return {"cid": cid, "stop_after_round": False, "message": "未能登记本轮结束后停止的请求。"}
+        return {"cid": cid, "stop_after_round": True, "message": "已请求完成本轮后停止。"}
+
     def target_status(self, *, game_name: str) -> Dict[str, Any]:
         runtime = self._ensure_running_runtime()
         del runtime
@@ -780,6 +797,9 @@ class SubprocessGameRunner:
 
     def request_battle_stop(self, cid: str) -> Dict[str, Any]:
         return self._request("request_battle_stop", cid=cid)
+
+    def stop_after_round(self, cid: str) -> Dict[str, Any]:
+        return self._request("stop_after_round", cid=cid)
 
     def target_status(self, *, game_name: str) -> Dict[str, Any]:
         return self._request("target_status", game_name=game_name)

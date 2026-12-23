@@ -10,7 +10,8 @@ internal sealed record RuntimeStep(string Id, string Label, string State);
 internal sealed record RuntimeSnapshot(string Kind, string State, string Title, string Detail,
     IReadOnlyList<RuntimeStep> Steps, string ActiveStep, int CompletedSteps, int TotalSteps,
     double? Done, double? Total, string Unit, FreightProgress? Freight, bool CanStop, string? DetailsDestination,
-    ProgressTreeSnapshot? Battle = null, DiveScene? Dive = null);
+    ProgressTreeSnapshot? Battle = null, DiveScene? Dive = null,
+    string? RoundStopLabel = null, bool CanStopAfterRound = false);
 
 internal sealed class RunStatusModel
 {
@@ -100,6 +101,16 @@ internal sealed class RunStatusModel
             await _tools.StopFromRuntimeStatusAsync();
     }
 
+    internal Task StopAfterRoundAsync()
+    {
+        _dispatcher.VerifyAccess();
+        var selected = SelectOperation();
+        if (_connectionLost || selected is null || !selected.Snapshot.CanStopAfterRound ||
+            !ReferenceEquals(selected.Identity, _presented?.Identity) ||
+            !ReferenceEquals(selected.Identity, _tools.RuntimeOperationIdentity)) return Task.CompletedTask;
+        return _tools.StopAfterRoundAsync();
+    }
+
     internal void ConnectionFailed()
     {
         _dispatcher.VerifyAccess();
@@ -156,7 +167,7 @@ internal sealed class RunStatusModel
         Current = _connectionLost
             ? (selected?.Snapshot ?? Status("disconnected", "执行端未连接", "")) with
             {
-                State = "disconnected", CanStop = false,
+                State = "disconnected", CanStop = false, RoundStopLabel = null, CanStopAfterRound = false,
                 Detail = First(_connectionIssue, "无法连接执行端。")
             }
             : selected?.Snapshot ?? ConnectionStatus();
@@ -338,6 +349,7 @@ internal sealed class RunStatusModel
         var detail = state switch
         {
             "stopping" => "等待执行端确认停止。",
+            "blocked" => First(Text(view, "note"), reason, Text(view, "headline"), "任务无法继续。"),
             "failed" => First(reason, Text(view, "headline"), "任务执行失败。"),
             "stopped" => First(Text(view, "headline"), reason, "任务已停止。"),
             "completed" => First(Text(view, "headline"), "任务已完成。"),
@@ -411,6 +423,7 @@ internal sealed class RunStatusModel
         var view = Text(data, "view_state");
         if (failure || Flag(data, "gui_timeout_cancelled")) return "failed";
         if (raw == "cancelled" || view == "cancelled" || Flag(data, "gui_soft_stop_requested")) return "stopped";
+        if (view == "blocked" && Text(data, "task_id") == "bstower") return "blocked";
         if (view == "success" && Text(data, "task_id") == "affix_refresh" && Text(data, "mode") == "run" &&
             data["task_result"] is JsonObject result && Flag(result, "matched") && Text(result, "status") == "completed" &&
             Text(result, "reason") == "target_found") return "waiting_confirmation";

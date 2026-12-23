@@ -64,6 +64,10 @@
         "domain": {
           "type": "string"
         },
+        "disable_task_timeout": {
+          "type": "boolean",
+          "description": "Disable the scheduler's default 12-hour deadline for this task. Node timeouts and manual cancellation still apply."
+        },
         "inputs": {
           "type": "array",
           "items": {

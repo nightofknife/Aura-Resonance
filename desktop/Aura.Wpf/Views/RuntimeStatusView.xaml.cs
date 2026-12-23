@@ -72,6 +72,12 @@ internal partial class RuntimeStatusView : UserControl
         RuntimeLayout.Visibility = VisibleIf(!idle);
         WorkflowCard.Visibility = VisibleIf(workflow);
         StatusBadge.Visibility = VisibleIf(!idle);
+        StopAfterRoundButton.Visibility = VisibleIf(snapshot.RoundStopLabel is not null);
+        StopAfterRoundButton.Content = snapshot.RoundStopLabel;
+        StopAfterRoundButton.IsEnabled = snapshot.CanStopAfterRound && !_stopPending;
+        var stopLabel = snapshot.RoundStopLabel is null ? "停止运行" : "立即停止";
+        StopButton.Content = stopLabel;
+        AutomationProperties.SetName(StopButton, stopLabel);
         StopButton.Visibility = VisibleIf(snapshot.CanStop);
         StopButton.IsEnabled = snapshot.CanStop && !_stopPending;
         DetailsButton.Visibility = VisibleIf(HasDetails(snapshot.DetailsDestination));
@@ -385,6 +391,15 @@ internal partial class RuntimeStatusView : UserControl
             TreeArea.Height = height;
     }
 
+    private async void StopAfterRoundClicked(object sender, RoutedEventArgs e)
+    {
+        if (!IsVisible || _stopPending || !_model.Current.CanStopAfterRound)
+            return;
+        StopAfterRoundButton.IsEnabled = false;
+        await _model.StopAfterRoundAsync();
+        Refresh();
+    }
+
     private async void StopClicked(object sender, RoutedEventArgs e)
     {
         if (!IsVisible || _stopPending || !_model.Current.CanStop)
@@ -427,7 +442,7 @@ internal partial class RuntimeStatusView : UserControl
 
     private static Visibility VisibleIf(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
     private static bool HasDetails(string? destination) => destination is "workflow_details" or "tool_details";
-    private static bool IsTerminal(string state) => state is "stopped" or "completed" or "partial" or "failed" or "disconnected";
+    private static bool IsTerminal(string state) => state is "stopped" or "completed" or "partial" or "blocked" or "failed" or "disconnected";
     private static double? ValidAmount(double? value) => value is { } amount && double.IsFinite(amount) && amount >= 0 ? amount : null;
 
     private static bool SetText(TextBlock target, string text, string? accessibleName = null)
@@ -459,6 +474,7 @@ internal partial class RuntimeStatusView : UserControl
         "stopped" => "已停止",
         "completed" => "已完成",
         "partial" => "部分完成",
+        "blocked" => "无法继续",
         "failed" => "运行失败",
         "disconnected" => "执行端已断开",
         "waiting" => "未开始",
@@ -471,7 +487,7 @@ internal partial class RuntimeStatusView : UserControl
     {
         "starting" or "running" => "ShellCueBrush",
         "completed" => "SuccessBrush",
-        "reconnecting" or "waiting_manual_reconnect" or "waiting_confirmation" or "stopping" or "partial" => "WarningBrush",
+        "reconnecting" or "waiting_manual_reconnect" or "waiting_confirmation" or "stopping" or "partial" or "blocked" => "WarningBrush",
         "failed" or "disconnected" => "ErrorBrush",
         _ => "CaptionBrush"
     };

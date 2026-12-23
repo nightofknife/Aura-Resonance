@@ -49,8 +49,8 @@ public partial class ToolsView
         {
             "starting" => "正在准备任务。",
             "stopping" => "等待执行端确认停止。",
-            "failed" or "disconnected" => First(reason, headline),
-            "running" => First(run.CancelError, reason, headline),
+            "blocked" or "failed" or "disconnected" => First(reason, headline),
+            "running" => First(run.CancelError, run.RoundStopNotice, reason, headline),
             _ => First(headline, reason)
         };
         var meter = report?.Meter;
@@ -60,7 +60,8 @@ public partial class ToolsView
 
         return new RuntimeSnapshot("tool", state, page.Title, detail, [], meter?.Label ?? "", 0, 0,
             meter?.Done, meter?.Total, meter?.Unit ?? "", null, CanStopCurrentTool(),
-            CanOpenTool(run.PageId) ? "tool_details" : null, Dive: report?.Dive);
+            CanOpenTool(run.PageId) ? "tool_details" : null, Dive: report?.Dive,
+            RoundStopLabel: _run?.RoundStopLabel, CanStopAfterRound: CanStopAfterRound());
     }
 
     internal Task StopFromRuntimeStatusAsync() => StopAsync();
@@ -79,6 +80,7 @@ public partial class ToolsView
         {
             "success" or "no_plan" => "completed",
             "cancelled" or "stopped" => "stopped",
+            "blocked" when run.PageId == BsTower => "blocked",
             _ => "failed"
         };
     }

@@ -199,7 +199,14 @@ class ExecutionManager:
                 if not planning_success:
                     raise StatePlanningError(f"任务 '{task_name_for_log}' 的初始状态规划失败。")
 
-            completion["deadline"] = asyncio.timeout(tasklet.timeout)
+            # Only task metadata can opt out of the scheduler default. Keep
+            # caller-supplied deadlines and per-node timeouts independent.
+            timeout = tasklet.timeout
+            if timeout == Tasklet.timeout:
+                definition = self.scheduler.all_tasks_definitions.get(tasklet.task_name) or {}
+                if (definition.get("meta") or {}).get("disable_task_timeout") is True:
+                    timeout = None
+            completion["deadline"] = asyncio.timeout(timeout)
             async with completion["deadline"]:
                 logger.debug("开始执行主任务: '%s' (模式: %s)", task_name_for_log, tasklet.execution_mode)
                 await hook_manager.trigger('before_task_run', task_context=task_context)

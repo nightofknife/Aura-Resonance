@@ -62,6 +62,30 @@ def _witches_preferences(strategy: dict | None) -> dict:
     return {"strategy": panel}
 
 
+def _valid_bstower_snapshot(data, include_map: bool) -> bool:
+    if not isinstance(data, dict) or data.get("schema") != "resonance_pc.bstower.v1":
+        return False
+    if data.get("status") in ("waiting", "unavailable"):
+        return bool(data.get("wait_reason"))
+    if data.get("status") != "ready" or not data.get("scene"):
+        return False
+    floor, pos = data.get("floor"), data.get("pos")
+    if type(floor) is not int or floor < 0 or type(pos) is not int or not 0 <= pos < 64:
+        return False
+    if not include_map:
+        return True
+    board = data.get("map")
+    if not isinstance(board, dict) or board.get("width") != 8 or board.get("height") != 8:
+        return False
+    tiles = board.get("tiles")
+    if not isinstance(tiles, list) or len(tiles) != 64 or board.get("unknown") != 0:
+        return False
+    # A partial board must never be interpreted as a navigable floor.
+    return all(isinstance(t, dict) and t.get("p") == i and t.get("x") == i % 8
+               and t.get("y") == i // 8 and isinstance(t.get("kind"), str)
+               and t["kind"] not in ("", "unknown") for i, t in enumerate(tiles))
+
+
 def finite(value):
     number = float(value)
     if not math.isfinite(number):
@@ -686,6 +710,54 @@ class ResonancePcInputBridgeService:
 
     def read_player_characters(self) -> dict:
         return self._read_player_snapshot("player_characters", {}, "characters", "角色")
+
+    def read_bstower_snapshot(self, run_id: str, *, include_map: bool = True,
+                              include_preview: bool = True) -> dict:
+        """Read Winter Tower in place. The task run ID is independent of the game's saved run."""
+        if not self.enabled:
+            raise TargetRuntimeError("input_bridge_required", "冬之塔直读需要启用桥接输入器。")
+        args = {"run_id": run_id, "include_map": include_map, "include_preview": include_preview}
+        with self._business_read(), target_operation_guard(self.target_runtime), activity(
+                "data", "bridge.bstower_snapshot", log_lifecycle=False), self._lock:
+            self._ready()
+            if not self._capabilities.get("bstower"):
+                raise TargetRuntimeError("bstower_unsupported", "当前桥接宿主未提供冬之塔接口，请更新桥接器。")
+            reply = self._client.request("bstower_snapshot", args, viewport=self._viewport, timeout=5.0)
+            data = reply["result"].get("bstower")
+            if not _valid_bstower_snapshot(data, include_map):
+                raise TargetRuntimeError("bstower_invalid", "桥接器返回了无效的冬之塔快照。")
+            data["session_generation"] = self._session_generation
+            return data
+
+    def execute_bstower_action(self, run_id: str, snapshot: dict, button: str, request_id: str) -> dict:
+        """Submit one tower control against an observation from this exact bridge session."""
+        if (not self.enabled or snapshot.get("task_run_id") != run_id
+                or snapshot.get("schema") != "resonance_pc.bstower.v1"
+                or not button or (button not in {"@enter", "@release", "@renew"} and not snapshot.get("token"))):
+            raise TargetRuntimeError("bstower_invalid", "冬之塔操作需要本轮的有效快照。")
+        args = {"run_id": run_id, "request_id": request_id, "button": button,
+                "token": snapshot.get("token", 0)}
+        if button == "start":
+            args.update(start_difficulty=snapshot.get("start_difficulty"),
+                        clarity_reserve=snapshot.get("clarity_reserve"))
+        with target_operation_guard(self.target_runtime, cleanup=button == "@release"), self._lock:
+            if button == "@release":
+                # A cancelled run must never reconnect to another window just to release a lease.
+                if self._client is None or snapshot.get("session_generation") != self._session_generation:
+                    return {"status": "changed"}
+                reply = self._client.request("bstower_action", args, viewport=self._viewport, timeout=1.0)
+            else:
+                self._ready()
+                if self._session_generation != snapshot.get("session_generation"):
+                    raise TargetRuntimeError("session_invalid", "桥接会话已变化，冬之塔操作已取消。")
+                reply = self._execute("bstower_action", args, capability="bstower_action",
+                                      timeout=5.0, complete=True)
+        result = reply["result"].get("bstower")
+        if (not isinstance(result, dict) or result.get("schema") != "resonance_pc.bstower.v1"
+                or result.get("request_id") != request_id
+                or result.get("status") not in {"submitted", "changed", "waiting"}):
+            raise TargetRuntimeError("input_result_unknown", "冬之塔操作未获得有效回执，已停止。")
+        return result
 
     def read_witches_snapshot(self, run_id: str, *, include_map: bool = False,
                               strategy: dict | None = None) -> dict:

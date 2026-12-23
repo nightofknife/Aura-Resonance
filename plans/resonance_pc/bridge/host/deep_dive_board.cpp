@@ -1,4 +1,6 @@
 #include "deep_dive_board.hpp"
+#include "bstower.hpp"
+#include "bstower_input.hpp"
 #include "combat_action.hpp"
 #include "combat_snapshot.hpp"
 #include "deep_dive_cleanup.hpp"
@@ -21,6 +23,7 @@
 #include "witches_map.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -1357,6 +1360,49 @@ Json witches_preferences(const Json &args) {
   return result;
 }
 } // namespace
+
+Json execute_bstower(const Json &args, bool submit) {
+  if (!args.is_object() || !args.contains("run_id") || !args.at("run_id").is_string())
+    throw Error("bstower_invalid", "Missing run identity");
+  const auto id = args.at("run_id").get<std::string>();
+  if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos)
+    throw Error("bstower_invalid", "Invalid run identity");
+  Json request = {{"run_id", id}, {"commit", submit}};
+  if (submit) {
+    request["issued_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto request_id = args.value("request_id", std::string{});
+    const auto button = args.value("button", std::string{});
+    if (request_id.size() != 32 || request_id.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        button.empty() || button.size() > 64 || !args.contains("token") || !args["token"].is_number_integer())
+      throw Error("bstower_invalid", "Invalid tower action");
+    request["request_id"] = request_id;
+    request["button"] = button;
+    request["token"] = args["token"];
+    if (button == "start") {
+      if (!args.contains("start_difficulty") || !args["start_difficulty"].is_number_integer() ||
+          args["start_difficulty"] < 1 || args["start_difficulty"] > 4 ||
+          !args.contains("clarity_reserve") || !args["clarity_reserve"].is_number_integer() ||
+          args["clarity_reserve"] < 0 || args["clarity_reserve"] > 2147483647)
+        throw Error("bstower_invalid", "Missing or invalid Winter Tower start options");
+      request["start_difficulty"] = args["start_difficulty"];
+      request["clarity_reserve"] = args["clarity_reserve"];
+    }
+  }
+  for (auto key : {"include_map", "include_preview"}) {
+    if (args.contains(key) && !args.at(key).is_boolean())
+      throw Error("bstower_invalid", "Invalid snapshot option");
+    request[key] = args.value(key, true);
+  }
+  static const auto script = std::string(bstower_prelude) + bstower_input + bstower_fields + bstower_snapshot;
+  auto result = execute_panel_script(request, script.c_str(), "AuraResonance.BSTower.v1",
+                                     "bstower_unavailable", "bstower_failed");
+  if (result.contains("map") && result.at("map").contains("tiles")) {
+    auto &tiles = result.at("map").at("tiles");
+    if (tiles.is_object() && tiles.empty()) tiles = Json::array();
+  }
+  return result;
+}
 
 Json execute_witches(const Json &args, bool submit) {
   const auto id = args.value("run_id", std::string{});

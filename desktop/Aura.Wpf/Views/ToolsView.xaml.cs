@@ -22,6 +22,7 @@ public partial class ToolsView : UserControl
     private const string Team = "team_recommendation";
     private const string Dive = "consciousness_deep_dive";
     private const string Witches = "witches";
+    private const string BsTower = "bstower";
     private const string Calculation = "calculation_recording";
     private const string Scuffle = "eternal_scuffle";
     private const string Affix = "affix_refresh";
@@ -42,6 +43,7 @@ public partial class ToolsView : UserControl
     private const string DivePlanRef = "tasks:consciousness_deep_dive_plan_pc.yaml:consciousness_deep_dive_plan_pc";
     private const string CalculationRef = "tasks:calculation_recording_pc.yaml:calculation_recording_pc";
     private const string WitchesRef = "tasks:witches_pc.yaml:witches_pc";
+    private const string BsTowerRef = "tasks:bstower_pc.yaml:bstower_pc";
     private const string ScuffleRef = "tasks:eternal_scuffle_pc.yaml:eternal_scuffle_pc";
     private const string AffixRunRef = "tasks:affix_refresh_pc.yaml:affix_refresh_pc";
     private const string AffixReadRef = "tasks:affix_refresh_pc.yaml:affix_refresh_read_pc";
@@ -72,6 +74,8 @@ public partial class ToolsView : UserControl
             "从活动首页完成整局循环，或接手当前关卡。", "深潜 魔方"),
         new(Witches, "书林迷津", ActivityGroup, "\uE82D", "查看许可与进度，或按设定局数完成奇妙巡游。",
             "请开启桥接输入器，将游戏停在书林迷津活动页或未完成的对局中。", "奇妙巡游 禁书篇 撰文迷宫 书籍 火焰"),
+        new(BsTower, "冬之塔", ActivityGroup, "\uE809", "按设定轮数自动爬塔，填 0 持续运行。",
+            "请先开启桥接输入器，在游戏中打开冬之塔活动首页或进入塔内对局，再开始爬塔。游戏可保持后台运行。", "黑之塔 魔塔 爬塔 观测者之魂"),
         new(Calculation, "虚演刻录", ActivityGroup, "\uE958", "按目标进度挑战所选关卡。",
             "打开游戏内的关卡选择页后，可按目标进度挑战。战斗沿用当前编队和出牌设置。", "战斗 关卡"),
         new(Scuffle, "无垠乱斗", ActivityGroup, "\uE7FC", "按投币数和局数执行乱斗。",
@@ -132,6 +136,22 @@ public partial class ToolsView : UserControl
         internal bool CancelPending { get; set; }
         internal bool IsDisconnected { get; set; }
         internal string CancelError { get; set; } = "";
+        internal bool RoundStopPending { get; set; }
+        internal bool RoundStopAccepted { get; private set; }
+        internal string RoundStopError { get; set; } = "";
+        internal string? RoundStopLabel => PageId != BsTower || IsStopping ? null
+            : RoundStopAccepted ? "已申请本轮后停止" : RoundStopPending ? "正在申请…"
+            : RoundStopError.Length > 0 ? "重试本轮后停止" : "完成本轮后停止";
+        internal string RoundStopNotice => IsStopping ? ""
+            : RoundStopAccepted ? "已申请完成本轮后停止，本轮结算后不再开新局。"
+            : RoundStopPending ? "正在申请完成本轮后停止，等待执行端确认。" : RoundStopError;
+
+        internal void AcceptRoundStop()
+        {
+            RoundStopAccepted = true;
+            RoundStopError = "";
+        }
+
         internal string LastStage { get; set; } = "";
         internal int TradeSequence { get; set; } = -1;
         internal DiveSceneReader? DiveReader { get; set; }
@@ -195,6 +215,7 @@ public partial class ToolsView : UserControl
                 await StartAsync(_selected, page.Action, PointerNavigation);
         };
         IslandRecycleButton.Click += async (_, _) => await StartIslandActionAsync(1);
+        StopAfterRoundButton.Click += async (_, _) => await StopAfterRoundAsync();
         StopButton.Click += async (_, _) => await StopAsync();
         RetryButton.Click += async (_, _) => await LoadAsync();
         Loaded += async (_, _) => await LoadAsync();
@@ -307,6 +328,7 @@ public partial class ToolsView : UserControl
                 Team => BuildTeam(),
                 Dive => BuildDive(_toolConfig["deep_dive"] ?? config),
                 Witches => BuildWitches(config),
+                BsTower => BuildBsTower(config),
                 Calculation => BuildCalculation(config),
                 Scuffle => BuildScuffle(config),
                 Affix => BuildAffix(config),
@@ -354,12 +376,16 @@ public partial class ToolsView : UserControl
         RetryButton.Visibility = _loadFailed ? Visibility.Visible : Visibility.Collapsed;
         RetryButton.IsEnabled = !_loading && !_hostShuttingDown;
         var stopHadFocus = StopButton.IsKeyboardFocused;
+        var roundStopHadFocus = StopAfterRoundButton.IsKeyboardFocused;
+        StopAfterRoundButton.Visibility = _run?.RoundStopLabel is null ? Visibility.Collapsed : Visibility.Visible;
+        StopAfterRoundButton.Content = _run?.RoundStopLabel;
+        StopAfterRoundButton.IsEnabled = CanStopAfterRound();
         StopButton.Visibility = _run is not null ? Visibility.Visible : Visibility.Collapsed;
         StopButton.IsEnabled = CanStopCurrentTool();
-        StopButton.Content = _run?.CancelError.Length > 0 ? "重试停止" : "停止任务";
+        StopButton.Content = _run?.CancelError.Length > 0 ? "重试停止" : _run?.PageId == BsTower ? "立即停止" : "停止任务";
         RefreshFooter();
         RefreshCatalogCards();
-        if (stopHadFocus && !StopButton.IsEnabled)
+        if (stopHadFocus && !StopButton.IsEnabled || roundStopHadFocus && !StopAfterRoundButton.IsEnabled)
         {
             if (OperationLink.IsVisible)
                 OperationLink.Focus();
@@ -385,7 +411,7 @@ public partial class ToolsView : UserControl
             var status = run.CancelError.Length > 0 ? "停止请求失败" : run.IsStopping ? "正在停止" : run.CanCancel ? "运行中" : "正在启动";
             state = (lastPage?.Title ?? "独立任务") + " · " + status;
             if (!showingLast && lastPage is not null && run.CanCancel && !run.IsStopping)
-                detail = First(run.CancelError, lastReport?.Headline ?? "");
+                detail = First(run.CancelError, run.RoundStopNotice, lastReport?.Headline ?? "");
             brush = run.CancelError.Length > 0 ? "ErrorBrush" : run.IsStopping ? "WarningBrush" : "AccentBrush";
         }
         else if (_hostShuttingDown)
@@ -520,6 +546,44 @@ public partial class ToolsView : UserControl
         }
     }
 
+    private bool CanStopAfterRound() =>
+        _run is { PageId: BsTower, Cid.Length: > 0, RoundStopPending: false, RoundStopAccepted: false }
+        && CanStopCurrentTool();
+
+    internal async Task StopAfterRoundAsync()
+    {
+        if (_run is not { } run || !CanStopAfterRound())
+            return;
+        run.RoundStopPending = true;
+        run.RoundStopError = "";
+        RefreshReport();
+        UpdateControls();
+        try
+        {
+            var reply = await _session.CallAsync("stop_after_round", new { cid = run.Cid });
+            if (!ReferenceEquals(_run, run) || run.RoundStopAccepted)
+                return;
+            if (Field(reply, "cid") == run.Cid && Bool(reply["accepted"]) == true && Bool(reply["stop_after_round"]) == true)
+                run.AcceptRoundStop();
+            else
+                run.RoundStopError = First(Field(reply, "message"), "执行端未确认完成本轮后停止，请重试。");
+        }
+        catch (Exception error)
+        {
+            if (ReferenceEquals(_run, run) && !run.RoundStopAccepted)
+                run.RoundStopError = "未能确认完成本轮后停止，请重试。" + error.Message;
+        }
+        finally
+        {
+            run.RoundStopPending = false;
+            if (ReferenceEquals(_run, run))
+            {
+                RefreshReport();
+                UpdateControls();
+            }
+        }
+    }
+
     private async Task StopAsync()
     {
         if (_run is not { } run || !CanStopCurrentTool())
@@ -641,6 +705,8 @@ public partial class ToolsView : UserControl
                 run.CanCancel = true;
             if (Bool(state["stopping"]) == true)
                 run.IsStopping = true;
+            if (run.PageId == BsTower && run.Cid.Length > 0 && Bool(state["stop_after_round"]) == true)
+                run.AcceptRoundStop();
             RefreshReport();
         }
         UpdateControls();
@@ -809,7 +875,7 @@ public partial class ToolsView : UserControl
         var headline = run?.IsStopping == true ? "等待执行端确认停止。"
             : run?.CanCancel == false ? "正在准备任务。" : report.Headline;
         LiveText(ReportHeadline, headline);
-        var reason = string.Join(Environment.NewLine, new[] { run?.CancelError, report.Reason }
+        var reason = string.Join(Environment.NewLine, new[] { run?.CancelError, run?.RoundStopNotice, report.Reason }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
         ReportReason.Visibility = reason.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var reasonBrush = run?.CancelError.Length > 0 || report.State == "failed" ? "ErrorBrush"
@@ -874,6 +940,7 @@ public partial class ToolsView : UserControl
             Scuffle => "确认游戏处于无垠乱斗活动首页后重试。",
             Witches when action.Mode == "run" => "保留游戏当前页面，切换到「只读查看」核对许可和对局进度后再决定是否继续。",
             Witches => "请检查桥接输入器是否开启，并确认游戏处于书林迷津活动页或局内。",
+            BsTower => "再次启动时会接续未完成的对局。请确认桥接输入器已开启，游戏停在冬之塔活动首页或塔内对局中。",
             Calculation => "确认游戏处于虚演刻录关卡选择页后重试。",
             Trade when report.State is "no_plan" or "stale" => "返回设置检查城市和预算，再试算。",
             _ => ""

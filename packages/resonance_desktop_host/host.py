@@ -31,7 +31,7 @@ from .tasks import (
 )
 
 _RUN_COMMANDS = frozenset({"run_workflow", "run_tool", "run_trade", "run_battle", "preview_trade"})
-_WORKER_WRITES = _RUN_COMMANDS | {"bridge_reinstall"}
+_WORKER_WRITES = _RUN_COMMANDS | {"bridge_reinstall", "stop_after_round"}
 _WORKER_READS = frozenset({"history", "target", "bridge_status"})
 
 
@@ -101,6 +101,7 @@ class DesktopHost:
         self._commands = {
             "get_state": self._get_state, "get_config": self._get_config, "save_config": self._save_config,
             "run_workflow": self._run_workflow, "run_tool": self._run_tool, "cancel": self._cancel,
+            "stop_after_round": self._stop_after_round,
             "run_trade": self._run_trade, "run_battle": self._run_battle, "preview_trade": self._preview_trade,
             "history": self._get_history, "target": self._get_target, "bridge_status": self._get_bridge_status,
             "bridge_reinstall": self._reinstall_bridge, "shutdown": self._request_shutdown,
@@ -561,6 +562,22 @@ class DesktopHost:
         self._latest_progress = data
         self._emit("progress", data)
 
+    def _stop_after_round(self, args: dict[str, Any]) -> dict[str, Any]:
+        cid = args.get("cid")
+        if not isinstance(cid, str) or not cid or args.keys() != {"cid"}:
+            raise ValueError("完成本轮后停止需要当前任务的 CID。")
+        response = {"cid": cid, "accepted": False, "stop_after_round": False}
+        if (not self._active or self._active.task_id != "bstower" or self._cid != cid
+                or self._stopping or not self._bridge.busy):
+            return {**response, "message": "该冬之塔任务未在运行或正在停止。"}
+        try:
+            result = self._bridge.stop_after_round(cid)
+        except (ValueError, RuntimeError, OSError) as exc:
+            return {**response, "message": str(exc)}
+        accepted = result.get("stop_after_round") is True
+        return {"cid": cid, "accepted": accepted, "stop_after_round": accepted,
+                "message": result.get("message", "")}
+
     def _cancel(self, _args: dict[str, Any]) -> dict[str, Any]:
         if not self._busy():
             return {"accepted": False, "cancel_requested": False, "stopping": False}
@@ -676,12 +693,17 @@ class DesktopHost:
             business = dict(data.get("trade_summary") if active.kind == "trade_preview" else result)
         if active.task_id == "prison_management":
             business = logic.prison_business_result(data, business)
-        if reason and (active.task_id != "prison_management" or not business.get("reason")):
+        if reason and (active.task_id not in {"prison_management", "bstower"} or not business.get("reason")):
             business["reason"] = reason
         status = logic.extract_status(data)
         state = "success"
-        if status == "cancelled" or data.get("gui_soft_stop_requested"):
+        if status == "cancelled" or data.get("gui_soft_stop_requested") or (
+            active.task_id == "bstower" and business.get("status") == "cancelled"
+        ):
             state = "cancelled"
+        elif (active.task_id == "bstower" and status == "success" and not data.get("gui_timeout_cancelled")
+              and business.get("status") == "blocked"):
+            state = "blocked"
         elif reason or not successful_result(data, business) or not business:
             state = "failed"
         elif active.task_id == "daily_rewards" and (
@@ -692,6 +714,17 @@ class DesktopHost:
             state = "failed"
         elif tool.requires_completed and business.get("status") != "completed":
             state = "failed"
+        elif active.task_id == "bstower" and (
+            type(business.get("completed_runs")) is not int or business["completed_runs"] < 0
+            or (active.inputs["run_count"] > 0 and (
+                business["completed_runs"] > active.inputs["run_count"]
+                or (business["completed_runs"] < active.inputs["run_count"]
+                    and business.get("reason") not in ("stop_after_round", "soul_target_reached", "clarity_reserve"))
+            ))
+        ):
+            state = "failed"
+            business["message"] = "冬之塔未确认完成指定轮数。"
+            data["result_text"] = data["failure_text"] = business["message"]
         elif active.mode == "planned_run" and (
             business.get("success") is not True or business.get("terminal_reached") is not True
             or business.get("status") != "completed"

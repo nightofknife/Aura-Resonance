@@ -1,0 +1,55 @@
+bstower_pc:
+  meta:
+    title: 冬之塔
+    domain: 活动玩法
+    role: user_task
+    entry_point: true
+    concurrency: exclusive
+    disable_task_timeout: true
+    description: 从冬之塔活动首页或塔内接续对局，自动探索、战斗和结算。填 0 持续运行，澄明度不足时停止。
+    inputs:
+      - name: run_count
+        type: number
+        strict_integer: true
+        default: 1
+        min: 0
+        max: 2147483647
+        description: 结算轮数，含接续的对局。0 表示持续运行。仅使用现有澄明度。
+      - name: difficulty
+        type: number
+        strict_integer: true
+        min: 0
+        max: 4
+        default: 1
+        description: 新局难度。1 蒙昧，2 迷醉，3 噩梦，4 痴愚，0 选择当前最高已解锁难度。接续存档保留原难度。
+      - name: strategy
+        type: enum
+        enum: [fast, balanced, rewards]
+        default: balanced
+        description: fast 快速通关，balanced 均衡探索，rewards 收益优先。
+      - name: clarity_reserve
+        type: number
+        strict_integer: true
+        min: 0
+        max: 2147483647
+        default: 0
+        description: 若扣除当局费用后澄明度低于该值，不再开新局。
+      - name: soul_target
+        type: number
+        strict_integer: true
+        min: 0
+        max: 2147483647
+        default: 0
+        description: 本次任务累计转出的观测者之魂达到该值时停止，0 表示不限。
+  steps:
+    run:
+      action: resonance_pc.run_bstower
+      timeout: -1
+      params:
+        run_count: "{{ inputs.run_count }}"
+        difficulty: "{{ inputs.difficulty }}"
+        strategy: "{{ inputs.strategy }}"
+        clarity_reserve: "{{ inputs.clarity_reserve }}"
+        soul_target: "{{ inputs.soul_target }}"
+  returns:
+    bstower: "{{ nodes.run.output }}"

@@ -323,8 +323,14 @@
                 </StackPanel>
                 <Button x:Name="OperationLink" Grid.Column="1" MinHeight="38" Margin="0,0,4,0" Visibility="Collapsed"
                         Style="{DynamicResource QuietButtonStyle}" />
-                <Button x:Name="StopButton" Grid.Column="2" MinHeight="38" Margin="0,0,4,0" Visibility="Collapsed"
-                        Content="停止任务" Style="{DynamicResource QuietButtonStyle}" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                    <Button x:Name="StopAfterRoundButton" MinHeight="38" Margin="0,0,4,0" Visibility="Collapsed"
+                            Content="完成本轮后停止" Style="{DynamicResource QuietButtonStyle}"
+                            AutomationProperties.AutomationId="TowerStopAfterRound" AutomationProperties.LiveSetting="Polite"
+                            ToolTip="本轮结算后不再开新局。要中断当前对局，请点击「立即停止」。" />
+                    <Button x:Name="StopButton" MinHeight="38" Margin="0,0,4,0" Visibility="Collapsed"
+                            Content="停止任务" Style="{DynamicResource QuietButtonStyle}" />
+                </StackPanel>
                 <Button x:Name="IslandRecycleButton" Grid.Column="3" Content="一键回收" MinHeight="38"
                         Margin="0,0,4,0" Visibility="Collapsed" Style="{DynamicResource QuietButtonStyle}" />
                 <Button x:Name="RunButton" Grid.Column="4" MinWidth="112" MinHeight="38" Visibility="Collapsed"

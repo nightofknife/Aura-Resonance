@@ -36,6 +36,10 @@
                     </StackPanel>
                 </Border>
                 <WrapPanel>
+                    <Button x:Name="StopAfterRoundButton" Style="{StaticResource RuntimeAction}" Content="完成本轮后停止"
+                            Click="StopAfterRoundClicked" Visibility="Collapsed" IsEnabled="False"
+                            ToolTip="本轮结算后不再开新局。要中断当前对局，请点击「立即停止」。"
+                            AutomationProperties.AutomationId="RuntimeStopAfterRound" AutomationProperties.LiveSetting="Polite" />
                     <Button x:Name="StopButton" Style="{StaticResource RuntimeAction}" Content="停止运行"
                             Click="StopClicked" Visibility="Collapsed" IsEnabled="False"
                             AutomationProperties.AutomationId="RuntimeStop" AutomationProperties.Name="停止运行" />

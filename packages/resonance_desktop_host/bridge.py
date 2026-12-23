@@ -24,6 +24,7 @@ from packages.resonance_desktop.logic import (
     PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF,
     PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF,
     PC_BATTLE_TASK_REF,
+    PC_BSTOWER_TASK_REF,
     PC_GAME_NAME,
     PC_TRADE_PREVIEW_TASK_REF,
     PC_TRADE_TASK_REF,
@@ -382,6 +383,16 @@ class RunnerBridge:
         if self._cancel_sent:
             return
         self._request_cancel(reason="user")
+
+    def stop_after_round(self, cid: str) -> dict[str, Any]:
+        # Leave immediate cancellation and the normal success path available.
+        if (not cid or cid != self._current_cid or self.current_task_ref != PC_BSTOWER_TASK_REF
+                or self._cancel_sent or self._shutdown_requested.is_set()):
+            raise ValueError("该冬之塔任务未在运行或正在停止。")
+        result = self._runner_instance().stop_after_round(cid)
+        if not isinstance(result, dict) or result.get("cid") != cid:
+            raise RuntimeError("未取得当前冬之塔任务的停止回执。")
+        return result
 
     def poll_current(self) -> None:
         if self._shutdown_requested.is_set():

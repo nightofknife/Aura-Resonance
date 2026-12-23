@@ -98,6 +98,134 @@ public partial class ToolsView
             Meter: progress is >= 0 and <= 100 ? ("当前关卡进度", progress.Value, 100, "%") : null);
     }
 
+    private static readonly Option<int>[] TowerDifficulties =
+    [
+        new(1, "蒙昧"), new(2, "迷醉"), new(3, "噩梦"), new(4, "痴愚"), new(0, "最高已解锁")
+    ];
+
+    private static readonly Option<string>[] TowerStrategies =
+    [
+        new("fast", "快速通关"), new("balanced", "均衡探索"), new("rewards", "收益优先")
+    ];
+
+    private ToolPage BuildBsTower(JsonNode? config)
+    {
+        var content = Stack();
+        var saved = Int(Get(config, "run_count"));
+        var count = new IntegerBox("运行轮数", 0, int.MaxValue, saved is >= 0 ? saved.Value : 1);
+        Row(content, "运行轮数", count);
+        var error = Caption("运行轮数、保留澄明度和观测者之魂目标都必须是 0～2147483647 的整数。");
+        error.SetResourceReference(TextBlock.ForegroundProperty, "ErrorBrush");
+        error.Visibility = Visibility.Collapsed;
+        content.Children.Add(error);
+        content.Children.Add(Text("填 0 持续运行。已有对局会从当前进度继续，计作第一轮。运行中可选择完成本轮后停止或立即停止。"));
+        content.Children.Add(Caption("开新局只使用现有澄明度，不足时停止。游戏可在前后台切换，运行中请勿手动操作对局。"));
+
+        var options = Stack();
+        var difficulty = Choice(TowerDifficulties, Int(Get(config, "difficulty")) ?? 1);
+        var savedStrategy = Field(config, "strategy");
+        var strategy = Choice(TowerStrategies, TowerStrategies.Any(s => s.Value == savedStrategy) ? savedStrategy : "balanced");
+        var reserve = new IntegerBox("保留澄明度", 0, int.MaxValue, Int(Get(config, "clarity_reserve")) ?? 0);
+        var souls = new IntegerBox("观测者之魂目标", 0, int.MaxValue, Int(Get(config, "soul_target")) ?? 0);
+        Row(options, "新局难度", difficulty);
+        options.Children.Add(Caption("只影响新开的对局，接续时沿用原难度。"));
+        Row(options, "探索策略", strategy);
+        options.Children.Add(Caption("快速通关减少绕路，均衡探索兼顾补给和推进，收益优先会在生命充足时多探索支路。"));
+        Row(options, "保留澄明度", reserve);
+        options.Children.Add(Caption("如果开局后剩余澄明度会低于此值，则停止开新局。填 0 不预留。"));
+        Row(options, "观测者之魂目标", souls);
+        options.Children.Add(Caption("按本次任务累计转出的观测者之魂计算，达到目标后停止。填 0 不限。"));
+        content.Children.Add(new Expander
+        {
+            Header = "高级设置", Content = options, IsExpanded = false, Margin = new Thickness(0, 8, 0, 0)
+        });
+
+        JsonObject Collect() => new()
+        {
+            ["run_count"] = count.Value, ["difficulty"] = Pick<int>(difficulty),
+            ["strategy"] = Pick<string>(strategy), ["clarity_reserve"] = reserve.Value, ["soul_target"] = souls.Value
+        };
+        void Save()
+        {
+            QueueConfig(BsTower, Collect);
+            error.Visibility = _invalidConfigDrafts.Contains(BsTower) ? Visibility.Visible : Visibility.Collapsed;
+            RefreshActions();
+        }
+        count.Changed += Save;
+        reserve.Changed += Save;
+        souls.Changed += Save;
+        difficulty.SelectionChanged += (_, _) => Save();
+        strategy.SelectionChanged += (_, _) => Save();
+        return new ToolPage("冬之塔", Scroll(content),
+            new ToolAction("开始爬塔", BsTowerRef, "run", Collect, "正在读取冬之塔对局……",
+                Valid: () => !_invalidConfigDrafts.Contains(BsTower)));
+    }
+
+    private static Report BsTowerReport(ToolRun run, JsonObject sample, string state, string reason = "")
+    {
+        var headline = state switch
+        {
+            "running" => First(Field(sample, "message"), run.Action.InitialHeadline),
+            "success" when Field(sample, "reason") == "insufficient_clarity" => "澄明度不足，已停止开新局",
+            "success" when Field(sample, "reason") == "clarity_reserve" => "已按设置保留澄明度，停止开新局",
+            "success" when Field(sample, "reason") == "soul_target_reached" => "已达到本次观测者之魂目标",
+            "success" when Field(sample, "reason") == "stop_after_round" => First(Field(sample, "message"), "已按要求停止，不再开新局"),
+            "success" => First(Field(sample, "message"), "冬之塔已结束"),
+            "cancelled" => "冬之塔已停止",
+            "blocked" => "冬之塔无法继续",
+            _ => "冬之塔未完成"
+        };
+        var target = Int(run.Inputs["run_count"]) ?? 1;
+        var completed = Int(sample["completed_runs"]);
+        var facts = new List<(string, string)>();
+        var scene = Field(sample, "scene") switch
+        {
+            "home" => "活动首页", "menu" => "塔内菜单", "map" => "地图", "battle" => "战斗",
+            "story" => "剧情", "reward" => "奖励", "death" => "死亡", "ending" => "结局", _ => ""
+        };
+        if (state == "running" && scene.Length == 0 && completed == 0)
+            completed = null;
+        if (target == 0)
+            facts.Add(completed.HasValue ? ("持续运行", $"已完成 {completed} 轮") : ("运行方式", "持续运行"));
+        var actual = Int(sample["actual_difficulty"]);
+        var difficulty = actual is >= 1 and <= 4 ? actual : Int(run.Inputs["difficulty"]);
+        if (TowerDifficulties.FirstOrDefault(option => option.Value == difficulty) is { } level)
+            facts.Add((actual is >= 1 and <= 4 ? "本局难度" : "新局难度", level.Label));
+        if (TowerStrategies.FirstOrDefault(option => option.Value == Field(run.Inputs, "strategy")) is { } strategy)
+            facts.Add(("探索策略", strategy.Label));
+        if (scene.Length > 0)
+            facts.Add(("当前页面", scene));
+        if (Int(sample["depth"]) is > 0)
+            facts.Add(("当前深度", NumericText(sample["depth"])));
+        if (Number(sample["hp"]) is >= 0)
+        {
+            var hp = NumericText(sample["hp"]);
+            facts.Add(("生命值", Number(sample["max_hp"]) is > 0 ? $"{hp} / {NumericText(sample["max_hp"])}" : hp));
+        }
+        if (Int(sample["steps"]) is >= 0)
+            facts.Add(("本局步数", NumericText(sample["steps"])));
+        if (Int(sample["kills"]) is >= 0)
+            facts.Add(("本局击杀", NumericText(sample["kills"])));
+        if (Number(sample["observer_balance"]) is >= 0)
+            facts.Add(("观测者之魂（待转出）", NumericText(sample["observer_balance"])));
+        var targetSouls = Int(run.Inputs["soul_target"]) ?? 0;
+        if (Number(sample["total_observer_gain"]) is >= 0)
+        {
+            var gain = NumericText(sample["total_observer_gain"]);
+            facts.Add(("观测者之魂（累计转出）", targetSouls > 0 ? $"{gain} / {targetSouls:N0}" : gain));
+        }
+        else if (targetSouls > 0)
+            facts.Add(("观测者之魂目标", targetSouls.ToString("N0")));
+        if (Int(sample["clarity"]) is >= 0)
+            facts.Add(("剩余澄明度", NumericText(sample["clarity"])));
+        if (Int(run.Inputs["clarity_reserve"]) is > 0)
+            facts.Add(("保留澄明度", NumericText(run.Inputs["clarity_reserve"])));
+        if (Int(sample["start_clarity_cost"]) is >= 0)
+            facts.Add(("开局所需澄明度", NumericText(sample["start_clarity_cost"])));
+        return new Report(state, headline, reason, facts,
+            Meter: target > 0 && completed is >= 0 && completed <= target ? ("已完成", completed.Value, target, "轮") : null);
+    }
+
     private ToolPage BuildWitches(JsonNode? config)
     {
         var content = Stack();

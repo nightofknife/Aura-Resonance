@@ -10,6 +10,7 @@ from packages.aura_game.executable_locator import validate_executable_path
 from packages.resonance_desktop import config_repository as config
 from packages.resonance_desktop.hotkeys import validate_hotkeys
 from packages.resonance_desktop.logic import CALCULATION_RECORDING_TARGETS, REWARD_COMPONENT_LABELS, selected_reward_components
+from packages.resonance_shared.bstower import BSTOWER_DEFAULTS, normalize_bstower_options as bstower_options
 from packages.resonance_shared.deep_dive_event_options import normalize_event_option_policy
 from packages.resonance_shared.deep_dive_interval import normalize_interval_policy
 from packages.resonance_shared.deep_dive_run_limits import (
@@ -47,6 +48,7 @@ TOOL_KEYS = {
     "calculation_recording": ("calculation_recording/target_progress",),
     "island_decoration": ("island_decoration/options_json",),
     "witches": ("witches/strategy_json", "witches/run_count"),
+    "bstower": tuple(f"bstower/{name}" for name in BSTOWER_DEFAULTS),
     "deep_dive": ("deep_dive/battle_retry_limit", "deep_dive/count_failed_runs", "deep_dive/strategy"),
 }
 TOOL_ALIASES = {"player_data_refresh": "player_data", "consciousness_deep_dive": "deep_dive"}
@@ -238,6 +240,17 @@ class Settings:
                 return _island_decoration_options(json.loads(str(self.storage.value(TOOL_KEYS[task_id][0], "{}"))))
             except ValueError:
                 return _island_decoration_options({})
+        if task_id == "bstower":
+            # Never clamp a corrupt value to continuous play or the highest difficulty.
+            options = dict(BSTOWER_DEFAULTS)
+            for key, default in BSTOWER_DEFAULTS.items():
+                try:
+                    raw = self.storage.value(f"bstower/{key}", default)
+                    value = int(str(raw)) if type(default) is int else raw
+                    options[key] = bstower_options({key: value})[key]
+                except ValueError:
+                    continue
+            return options
         if task_id == "witches":
             strategy_key, count_key = TOOL_KEYS[task_id]
             raw = self.storage.value(strategy_key, "{}")
@@ -408,6 +421,9 @@ class Settings:
             self.repository.save_calculation_recording_target(target)
         elif task_id == "island_decoration":
             self.storage.setValue(TOOL_KEYS[task_id][0], json.dumps(_island_decoration_options(value)))
+        elif task_id == "bstower":
+            for name, option in bstower_options(value).items():
+                self.storage.setValue(f"bstower/{name}", option)
         elif task_id == "witches":
             strategy_key, count_key = TOOL_KEYS[task_id]
             strategy = dict(value)
