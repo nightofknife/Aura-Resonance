@@ -71,6 +71,7 @@ class TowerRun:
         self.recent = deque(maxlen=36)
         self.avoid = set()
         self.last_action = ""
+        self.last_walk = None
         self.last_signal = None
         self.last_change = time.monotonic()
 
@@ -337,6 +338,15 @@ class TowerRun:
             self.snapshot = s
             _check_cancel()
             ui = s.get("ui") or {}
+            if self.last_walk and self.last_walk == ui.get("interrupted_walk"):
+                # Losing focus clears the native route. Undo only this walk's
+                # retry accounting, even if the user has already switched back.
+                self.last_walk = None
+                self.avoid.discard(self.target)
+                if self.visits[self.target]:
+                    self.visits[self.target] -= 1
+                if self.recent and self.recent[-1][0] == self.last_action:
+                    self.recent.pop()
             # Animation snapshots temporarily omit the combat object. Keep
             # the latest confirmed HP during playback of the same fight.
             if s.get("scene") != "battle" or not ui.get("playback") or s.get("battle"):
@@ -401,6 +411,7 @@ class TowerRun:
             result = await self.send(command)
             if result["status"] == "submitted":
                 self.last_action = command
+                self.last_walk = result.get("request_id") if is_cell else None
                 self.recent.append(trace)
                 self.repeats[key] += 1
                 if command == "@enter":

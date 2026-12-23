@@ -48,7 +48,15 @@ local function renewal(owner)
             -- switches away, let the game save and suspend physical input
             -- once, then continue processing tower turns in the background.
             if enabled~=nil or self:isForeground() or self.exitReady then return original(self,enabled) end
-            if self.hadTowerFocus then original(self,enabled) end
+            if self.hadTowerFocus then
+                local walking=self.route or self.destination
+                original(self,enabled)
+                -- suspendInput clears even a route accepted just before
+                -- losing focus. Identify that walk across rapid switches.
+                if walking and not self.route and not self.destination then
+                    tracking.interrupted_walk=tracking.last_request
+                end
+            end
             return true
         end
         tracking.lease=lease
@@ -86,6 +94,9 @@ local function tower_input(session,state,s,choices)
     local ui=s.ui
     local id=args.button
     ui.background_update=tracking.lease~=nil and tracking.lease.owner[1]==session
+    if tracking.task==args.run_id and tracking.interrupted_walk==tracking.last_request then
+        ui.interrupted_walk=tracking.interrupted_walk
+    end
     if args.commit and s.activity_id~=86000462 then return reply('changed','wrong_activity') end
     if args.commit and id=='@renew' then
         if renewal(session) then return reply('submitted') end
@@ -103,7 +114,7 @@ local function tower_input(session,state,s,choices)
            ui.door,ui.choicePage,ui.storyPage,ui.storyOffset,ui.dialogId,ui.inspected,ui.difficultyIndex,
            ui.opening,ui.completion,ui.receipted,ui.confirming,ui.pending_turn,ui.moving,ui.playback,
            ui.animation,ui.busy,ui.clue_reading,ui.bear_pickup,ui.opening_chest,ui.collecting,
-           ui.retry_collection,session.requestNumber)
+           ui.retry_collection,session.requestNumber,ui.interrupted_walk)
     if state then
         append(state.floor,state.pos,state.hp,state.kills,state.steps,state.gold,state.ending,state.dead)
         append(state.tonics,state.largeTonics,state.watches,state.wines,state.starOrbBoxes,state.candies)
