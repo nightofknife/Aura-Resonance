@@ -320,3 +320,136 @@ def test_root_release_orders_stream_close_and_ignores_earlier_task(stream):
         assert runner.close_task_input('active') is True
     assert requests == ['stream_stop', 'close']
     assert stream._closed and bridge._frame_stream is None and bridge._client is None
+
+
+@pytest.fixture
+def passive_bridge(monkeypatch):
+    bridge = ResonancePcInputBridgeService(config={})
+    bridge._identity = (123, 456, 0, 0)
+    bridge._session_root_cid = "tower"
+    bridge._client = SimpleNamespace(session=uuid4().hex)
+    monkeypatch.setattr(bridge, "_ready", lambda: None)
+    monkeypatch.setattr(bridge, "_frame_target_key", lambda: ())
+    monkeypatch.setattr(input_bridge_service, "resolve_runtime_config",
+                        lambda _: SimpleNamespace(capture=SimpleNamespace(max_stale_ms=250)))
+    yield bridge
+    if bridge._status_stream is not None:
+        bridge._status_stream.close()
+
+
+def test_status_observer_borrows_business_stream_only_from_current_task(passive_bridge, stream):
+    bridge = passive_bridge
+    assert bridge.capture_status_frame("another") is None
+    assert bridge._frame_stream is None
+    bridge._frame_stream = stream
+    publish(stream, 1)
+    assert bridge.capture_status_frame("tower")["generation"] == 1
+    assert not stream._closed and bridge._frame_stream is stream
+    assert bridge.capture_status_frame("another") is None
+
+
+def test_status_observer_releases_each_temporary_stream_and_observes_fresh_frames(passive_bridge, monkeypatch):
+    bridge = passive_bridge
+    ops, streams = [], []
+
+    def request(op, *args, **kwargs):
+        assert bridge.active_frame_stream("tower") is None
+        ops.append(op)
+        if op == "stream_start":
+            streams.append(bridge._status_stream)
+
+    bridge._client.request = request
+    # Unity may publish only after stream_start has returned.
+    monkeypatch.setattr(input_bridge_service, "time", SimpleNamespace(
+        monotonic=time.monotonic, sleep=lambda _: publish(streams[-1], 1)))
+    first = bridge.capture_status_frame("tower")
+    second = bridge.capture_status_frame("tower")
+    assert ops == ["stream_start", "stream_stop"] * 2
+    assert first["capture"].frame_id != second["capture"].frame_id
+    assert tuple(first["capture"].image[0, 17]) == (2, 7, 11)
+    assert all(stream._closed for stream in streams)
+    assert bridge._status_stream is bridge._frame_stream is None
+
+
+@pytest.mark.parametrize("failure", ["timeout", "bad_frame", "start"])
+def test_status_observer_always_stops_its_own_stream(passive_bridge, monkeypatch, failure):
+    bridge = passive_bridge
+    ops, streams = [], []
+
+    def request(op, *args, **kwargs):
+        ops.append(op)
+        if op == "stream_start":
+            streams.append(bridge._status_stream)
+            if failure == "start":
+                raise TargetRuntimeError("frame_stalled", "No response")
+            if failure == "bad_frame":
+                publish(streams[-1], 1, state=3)
+
+    bridge._client.request = request
+    if failure == "timeout":
+        clock = iter([0, .6])
+        monkeypatch.setattr(input_bridge_service, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+        assert bridge.capture_status_frame("tower") is None
+    else:
+        with pytest.raises(TargetRuntimeError):
+            bridge.capture_status_frame("tower")
+    assert ops == ["stream_start", "stream_stop"]
+    assert streams[0]._closed and bridge._status_stream is None
+    assert bridge._client is not None
+
+
+def test_unconfirmed_status_stop_holds_mapping_until_cleanup(passive_bridge):
+    bridge = passive_bridge
+    ops = []
+
+    def request(op, *args, **kwargs):
+        ops.append(op)
+        if op == "stream_start":
+            publish(bridge._status_stream, 1)
+        if ops == ["stream_start", "stream_stop"]:
+            raise TargetRuntimeError("frame_stalled", "Stop unconfirmed")
+
+    bridge._client.request = request
+    with pytest.raises(TargetRuntimeError, match="Stop unconfirmed"):
+        bridge.capture_status_frame("tower")
+    stream = bridge._status_stream
+    assert not stream._closed and bridge.active_frame_stream("tower") is None
+    bridge.close()
+    assert ops == ["stream_start", "stream_stop", "stream_stop", "close"]
+    assert stream._closed and bridge._status_stream is bridge._client is None
+
+
+def test_tower_status_crop_keeps_target_binding_without_starting_business_stream(passive_bridge, monkeypatch):
+    import asyncio
+
+    from packages.aura_core.scheduler.run_control import RunControl
+
+    bridge = passive_bridge
+    bridge.config = {"resonance_pc.input.mode": "bridge"}
+    monkeypatch.setenv("AURA_GUI_INPUT_BRIDGE", "1")
+    runtime = ResonancePcTargetRuntimeService(bridge.config, bridge)
+    requested = []
+
+    def request(op, *args, **kwargs):
+        requested.append(op)
+        if op == "stream_start":
+            publish(bridge._status_stream, 1)
+
+    bridge._client.request = request
+
+    async def run():
+        with RunControl("tower").bind() as control, control.recovery_io():
+            region = (450, 248, 560, 294)
+            capture, identity, visible = runtime.capture_for_status(region)
+            assert visible(region) and identity == (123, 456, WIDTH, HEIGHT)
+            assert capture.relative_rect == region and capture.image.shape == (294, 560, 3)
+            assert bridge._status_stream is bridge._frame_stream is None
+            bridge._session_root_cid = "another"
+            assert runtime.capture_for_status(region) is None
+
+    token = current_plan_name.set("resonance_pc")
+    try:
+        asyncio.run(run())
+        assert requested == ["stream_start", "stream_stop"]
+    finally:
+        current_plan_name.reset(token)
