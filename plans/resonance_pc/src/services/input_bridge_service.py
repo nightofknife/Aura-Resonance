@@ -114,6 +114,7 @@ class ResonancePcInputBridgeService:
         self._last_host = None
         self._assets = ASSETS
         self._frame_stream = None
+        self._status_stream = None
         self._session_root_cid = None
         self._session_generation = 0
         self._lock = threading.RLock()
@@ -1076,6 +1077,43 @@ class ResonancePcInputBridgeService:
             raise TargetRuntimeError("deep_dive_board_invalid", "桥接器返回了无效的棋盘快照。")
         return dict(board, frame=result["frame"])
 
+    def _new_frame_stream(self):
+        # A lost stop acknowledgement leaves the mapping owned by this
+        # session. Confirm the stop before reusing its shared-memory name.
+        self._stop_status_stream()
+        return BridgeFrameStream(self._client.session,
+                                 max_stale_ms=resolve_runtime_config(self.config).capture.max_stale_ms,
+                                 target_key=self._frame_target_key())
+
+    def _stop_status_stream(self):
+        if self._status_stream is not None:
+            self._client.request("stream_stop", viewport=self._viewport, timeout=2.0)
+            self._status_stream.close()
+            self._status_stream = None
+
+    def capture_status_frame(self, root_cid):
+        """Sample the reconnect dialog without leaving Unity capturing at 30 FPS."""
+        with self._lock:
+            if not self._client or not self._identity or self._session_root_cid != root_cid:
+                return None
+            if self._frame_stream is not None:
+                return self._frame_stream.capture_stream_frame()
+            # Data-only tasks such as Winter Tower never open a business
+            # stream. Do not publish the temporary stream to lock-free readers.
+            self._ready()
+            self._status_stream = self._new_frame_stream()
+            try:
+                self._client.request("stream_start", {"frame_diagnostics": True},
+                                     viewport=self._viewport, timeout=2.0)
+                deadline = time.monotonic() + .5
+                while True:
+                    packet = self._status_stream.capture_stream_frame()
+                    if packet is not None or time.monotonic() >= deadline:
+                        return packet
+                    time.sleep(.005)
+            finally:
+                self._stop_status_stream()
+
     def open_frame_stream(self):
         stream = self.active_frame_stream(current_root_cid())
         if stream is not None:
@@ -1083,9 +1121,7 @@ class ResonancePcInputBridgeService:
         with self._lock:
             self._ready()
             if self._frame_stream is None:
-                stale_ms = resolve_runtime_config(self.config).capture.max_stale_ms
-                stream = BridgeFrameStream(self._client.session, max_stale_ms=stale_ms,
-                                           target_key=self._frame_target_key())
+                stream = self._new_frame_stream()
                 try:
                     self._client.request("stream_start", {"frame_diagnostics": True},
                                          viewport=self._viewport, timeout=2)
@@ -1256,7 +1292,7 @@ class ResonancePcInputBridgeService:
     def close(self, *, unload=False):
         with activity("input", "close", log_lifecycle=False, backend="bridge"), self._lock:
             client = self._client
-            stream = self._frame_stream
+            stream = self._frame_stream or self._status_stream
             if stream is not None:
                 # Reject new reads before stopping native production. Keep the
                 # client/session on a lost close acknowledgement so it can retry.
@@ -1284,6 +1320,7 @@ class ResonancePcInputBridgeService:
             if stream is not None:
                 stream.close()
                 self._frame_stream = None
+                self._status_stream = None
                 log_event("capture.bridge_closed", stream_id=stream.session_id)
             self._client = None
             self._session_root_cid = None

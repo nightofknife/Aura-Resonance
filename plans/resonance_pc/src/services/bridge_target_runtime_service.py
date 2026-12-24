@@ -102,9 +102,8 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
             if not self.bridge._identity or self.bridge._session_root_cid != control.cid:
                 return None
             with target_operation_guard(self):
-                stream = self.bridge.open_frame_stream()
                 before = self.bridge._identity
-                packet = stream.capture_stream_frame()
+                packet = self.bridge.capture_status_frame(control.cid)
                 if packet is None or self.bridge._identity != before:
                     return None
                 capture = packet["capture"]

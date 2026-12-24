@@ -15,6 +15,12 @@ local function encode()
     -- The shared panel transport caps replies at 60 KiB. Preserve the map
     -- and turn data in preference to optional board forecasts and gear.
     if #result > 60*1024 and out.map and out.preview.estimated_enemies then
+        for _,tile in ipairs(out.map.tiles) do
+            if tile.preview then tile.preview.finishers=nil end
+        end
+        result = Json.encode(out)
+    end
+    if #result > 60*1024 and out.map and out.preview.estimated_enemies then
         for _,tile in ipairs(out.map.tiles) do tile.preview = nil end
         out.preview.estimated_enemies, out.preview.reason = nil, 'prediction_budget'
         result = Json.encode(out)
@@ -55,6 +61,14 @@ local function present(v)
 end
 local function obj(v)
     if type(v) == 'table' and present(v) then return v end
+end
+-- Both tower_input and the snapshot reader call this helper. Define it
+-- before the input closure so the restart guard binds the local function.
+local function query(t, method, ...)
+    if not obj(t) or type(t[method]) ~= 'function' then return nil end
+    local ok, value = pcall(t[method], t, ...)
+    if ok then return value end
+    return nil
 end
 )lua";
 
@@ -105,12 +119,6 @@ local function items(t)
         return a.key < b.key
     end)
     return result
-end
-local function query(t, method, ...)
-    if not obj(t) or type(t[method]) ~= 'function' then return nil end
-    local ok, value = pcall(t[method], t, ...)
-    if ok then return value end
-    return nil
 end
 local record = obj(session.record) or {}
 out.run_id, out.revision = scalar(record.runId), scalar(record.revision)
@@ -175,6 +183,14 @@ ui.animation = present(session.gateArrival) or present(session.trainIntro) or pr
     or present(session.letterFlight) or (ui.bear_pickup and not ui.clue_reading) or present(session.corpseSequence)
     or present(session.mirandaStudy) or present(session.kaiserFarewell) or present(session.finiaShift)
     or present(session.bearSearch)
+-- Session.inspect ignores the wine tile for 1750 ms after closing the
+-- clue. Acknowledged early clicks would exhaust both navigation attempts.
+local rising=obj(session.wineRise)
+if rising and type(rising.start)=='number' and type(session.elapsedMs)=='number'
+    and session.elapsedMs-rising.start<1750 and not ui.clue_reading then
+    ui.animation=true
+    ui.animation_ms=math.floor(session.elapsedMs-rising.start)
+end
 local owl = obj(loaded['UIBSTower/OwlOpening'])
 if owl and type(owl.pending)=='function' then
     local ok,pending = pcall(owl.pending,session)
@@ -192,6 +208,16 @@ end
 -- the same loadout with this slot empty to include percentage perks without
 -- counting the other three slots in every item's score.
 local rules = obj(rawget(session,'bagTreasure'))
+-- A resumed run may not have opened its HUD yet. Build the same calculator
+-- against a private owner, never attach an inventory to the live session.
+if not rules and state and args.include_preview and not args.commit then
+    local inventory=obj(loaded['UIBSTower/Inventory'])
+    if inventory and type(inventory.rules)=='function' and loaded['BSTower/CombatRules']
+       and loaded['BSTower/CombatVitality'] and loaded['BSTower/CombatTreasure'] then
+        local ok,v=pcall(inventory.rules,{data=session.data})
+        if ok then rules=obj(v) end
+    end
+end
 local sample,empty_slot,stats_by_id=nil,{},{}
 if state and obj(state.equipped) and args.include_preview and not args.commit
     and not session.battle and not ui.moving and rules and type(rules.stat)=='function' then
@@ -215,8 +241,8 @@ local function equipment(v)
     if type(v)=='string' then v=gear_by_id[v] end
     if not obj(v) then return end
     local row=fields(v,'id slot atk def maxHp critChance rank rarity level stars forged type qualityStars critDamage guardBonus evadeBonus hitReduction forgeLimit gunPower block')
-    row.combatPerk=describe(v.combatPerk,'kind type value chance amount rate turn element')
-    row.traits=describe(v.traits,'criticalPower crit hitReduction guardBonus evadeBonus attackRate damageRate refund castAttack spellPierce pierce slash open hpCost hpBonus')
+    row.combatPerk=describe(v.combatPerk,'kind type value chance amount rate turn element hpBonus regenFlat cap')
+    row.traits=describe(v.traits,'criticalPower crit hitReduction guardBonus evadeBonus attackRate damageRate refund castAttack spellPierce pierce slash open hpCost hpBonus life defenseKeep perfect heal')
     if state and row.id then
         local n=(obj(state.forged) or {})[row.id] or 0
         local depth=obj(session.data.config.depth) or {}
@@ -253,7 +279,7 @@ if choices then
         row.index,row.button = i,'choice'..i
         if obj(v) then
             row.action = describe(v.action,action_keys)
-            row.product = describe(v.product,'id kind price slot key cost level amount remaining pickupKind owned locked candy')
+            row.product = describe(v.product,'id kind price slot key cost level amount remaining pickupKind owned locked candy depth')
             if obj(row.product) and row.product.kind=='gear' then
                 row.product.item=equipment(v.product.item or row.product.id)
             end
@@ -295,7 +321,9 @@ out.floor, out.pos, out.difficulty = depth, pos, scalar(state.difficulty)
 for i,tier in ipairs(session.data.config.difficulties or {}) do
     if tier.id == state.difficulty then out.difficulty_index=i break end
 end
-out.progress = fields(state, 'deepest steps kills dead deathCount ending playTimeMs arrivedByTrain rushCleared moveGuidePending magicGuidePending slashGuidePending breakGuidePending stationEnding')
+out.progress = fields(state, 'deepest steps kills dead deathCount ending playTimeMs arrivedByTrain rushCleared moveGuidePending magicGuidePending slashGuidePending breakGuidePending stationEnding lievJoined lievWaiting')
+local depth_config=obj(session.data.config.depth) or {}
+out.progress.lievHealPercent=scalar(depth_config.lievHealPercent) or 5
 out.progress.firstOrbLesson = describe(state.firstOrbLesson,'stage p orb slot floor')
 local battle = obj(session.battle)
 if state.dead then out.scene = 'death'
@@ -310,7 +338,12 @@ elseif session.opening or session.dialogId or session.storyBeat or session.train
 elseif battle or obj(state.activeBattle) then out.scene = 'battle'
 else out.scene = 'map' end
 
-local player = fields(state, 'hp atk def gold souls facing critChance orbCapacity yellowSoulsCollected')
+)lua";
+
+inline constexpr auto bstower_player = R"lua(
+local player = fields(state, 'hp atk def gold souls facing critChance orbCapacity yellowSoulsCollected outsiderSouls')
+player.rabbitKey=state.rabbitKey==true
+player.yellowSoulLimit=scalar(((session.data.catalog or {}).rules or {}).yellowSoulLimit)
 -- ExploreHud reads the equipped values from Inventory.rules. Avoid creating
 -- an inventory or loading rules on a read if the HUD is still being built.
 if rules and type(rules.stat)=='function' then
@@ -338,7 +371,39 @@ if obj(hud) and type(hud.observerBalance) == 'function' then
     if ok then player.observer_balance = scalar(balance) end
 end
 player.keys = fields(state.keys, 'gold blue blood')
-player.supplies = fields(state, 'watches wines tonics largeTonics starOrbBoxes candies')
+player.supplies = fields(state, 'watches wines tonics largeTonics starOrbBoxes candies mysteryMeats')
+out.player = player
+-- The runner polls through long turn animations to maintain the lease.
+-- Preserve the HUD and progress but do not expand the inventory or grid
+-- until the frame can actually be used for a decision.
+if session.busy or session.pendingArrival or session.pendingDecode then return stop('network_busy') end
+if ui.moving or ui.playback then return stop('animating') end
+if args.include_preview then
+    if rules and type(rules.tonicHealing)=='function' then
+        for key,id in pairs({tonic_heal='tonic',large_tonic_heal='largeTonic'}) do
+            local ok,value=pcall(rules.tonicHealing,state,id)
+            if ok then player[key]=scalar(value) end
+        end
+    end
+    local run_items=obj(loaded['BSTower/RunItems'])
+    if run_items and type(run_items.mabelHealTerms)=='function' then
+        local ok,price,left=pcall(run_items.mabelHealTerms,world)
+        if ok then player.mabel_heal_cost,player.mabel_heals_left=scalar(price),scalar(left) end
+    end
+    player.levelUps=scalar(state.levelUps) or 0
+    if depth_config.levelCost and player.levelUps<(depth_config.levelLimit or 0) then
+        player.level_cost=(player.levelUps+1)*depth_config.levelCost
+    end
+    if (player.supplies.mysteryMeats or 0)>0 then
+        for _,row in ipairs((session.data.config.loot or {}).supplies or {}) do
+            if row.id=='mysteryMeat' then player.meat_bonus=fields(row,'hpGain atkGain defGain') break end
+        end
+    end
+    local potion=obj((session.data.config.vitality or {}).potion)
+    if potion and type(potion.base)=='number' and type(potion.perDepth)=='number' then
+        player.potion_heal=potion.base+depth*potion.perDepth
+    end
+end
 player.orbs, player.equipped = items(state.orbs), items(state.equipped)
 player.gear, player.learned = items(state.gearBag), items(state.learned)
 for _,row in ipairs(player.gear or {}) do row.item=equipment(row.value) end
@@ -351,7 +416,7 @@ if args.include_preview and obj(player.learned) then
     for _,row in ipairs(player.learned) do
         local r=known[row.value]
         if r then
-            row.item=fields(r,'id power healPercent heal effect element rate auraValue auraTurns spellPower')
+            row.item=fields(r,'id power healPercent heal effect element rate auraValue auraTurns spellPower regenTurns regenRate')
             row.item.sequence={}
             for i,element in ipairs(r.sequence or r.orbs or {}) do
                 if i>16 then break end
@@ -360,15 +425,54 @@ if args.include_preview and obj(player.learned) then
         end
     end
 end
-out.player = player
+-- Map.gemGain uses a local roll seeded by floor and position. Unlike
+-- applyGem it neither consumes the tile nor modifies player attributes.
+local map_rules=obj(loaded['BSTower/Map'])
+local tier=obj((session.data.config.difficulties or {})[out.difficulty_index])
+local function watch_location(board,floor,tile,index,p)
+    if not floor.nordenDone or floor.watchTaken or not tile then return end
+    local shown=obj(tile.visit) or tile
+    if (shown.kind=='nordenWatch' and player.rabbitKey and not floor.rabbitChestOpened)
+       or (shown.kind=='rabbitDrop' and shown.id=='rabbitWatch' and floor.rabbitChestOpened) then
+        board.watch={floor=index,p=p}
+    end
+end
+local function gem_gain(color,p)
+    if map_rules and type(map_rules.gemGain)=='function' then
+        local ok,gain=pcall(map_rules.gemGain,session.data.config,state,color,p)
+        if ok and type(gain)=='number' then return scalar(gain) end
+    end
+end
+local function defense_terms(tile,shown,p,exit)
+    if not args.include_preview or battle or ui.moving then return end
+    if tile.kind=='gem' then tile.gem_gain=gem_gain(tile.color,p) end
+    if tile.kind~='enemy' then return end
+    -- The regular victory path reveals drop or under, except at the exit.
+    -- A story override may still replace it. Re-read before claiming loot.
+    local drop=obj(shown.drop) or obj(shown.under)
+    if p~=exit and drop and drop.kind=='gem' then
+        tile.drop_kind,tile.drop_color='gem',scalar(drop.color)
+        tile.drop_gain=gem_gain(drop.color,p)
+    end
+    if type(tile.atk)=='number' and tier then
+        -- CombatMagic.counterBase only applies a minimum to regular mobs.
+        -- This is the physical base before skill, armor and recovery effects.
+        local spec=obj((session.data.config.monsters or {})[tile.type])
+        if tile.guardian or tile.ashTrial or shown.ashSpirit or (spec and present(spec.bossMoves)) then
+            tile.counter_floor=0
+        elseif type(tier.mobMinHit)=='number' then
+            tile.counter_floor=math.min(tile.atk,math.max(tier.mobMinBase or 0,math.ceil(tile.atk*tier.mobMinHit/100)))
+        end
+    end
+end
 
 )lua";
 
-inline constexpr auto bstower_snapshot = R"lua(
+inline constexpr auto bstower_estimates = R"lua(
 local floor = obj(state.floors) and obj(state.floors[depth+1])
 if not floor or not obj(floor.grid) then return stop('floor_loading') end
 local tile_fields = 'kind id type color key element value amount hp maxHp atk def first gold level used opened revealed decoration inspectOnly orbLessonGuard mentorSeat kicked read searched firstOrbTeacher writingRead traceRead holeRead nordenHole rabbitKey portalChallenge fifthVisit cellarProp drained ambushCleared'
-tile_fields = tile_fields .. ' usesSpent dropped fragment prisonGate ashTrial gateKey bloodKey returnKey keyExchange spareKeyOrigin guardian noKeyDrop prisonLord owlRenewed deferMasterKey orbWard twentySecondGuest'
+tile_fields = tile_fields .. ' usesSpent dropped fragment prisonGate ashTrial gateKey bloodKey returnKey keyExchange spareKeyOrigin guardian noKeyDrop prisonLord owlRenewed deferMasterKey orbWard twentySecondGuest prisonLoot vaultLoot rematch lootClaimed soulClaimed'
 local function owl_damage(row,enemy)
     if not args.include_preview or not enemy or (row.type~='owl' and not row.prisonLord) then return end
     local combat=obj(session.combat)
@@ -378,7 +482,13 @@ local function owl_damage(row,enemy)
     end
 end
 local function forecast(result)
-    local row = fields(result, 'error total loss remainingHp lethal first counter healing actionRate playerBroken stance moveName attackArt battleEnds exposed charged counterBlocked openingBlocked rescue phaseBefore interrupt extra selfHeal selfLoss orbWardAfter requiresOrbs')
+    local row = fields(result, 'error total loss remainingHp lethal first counter healing actionRate playerBroken stance moveName attackArt battleEnds exposed charged counterBlocked openingBlocked rescue phaseBefore interrupt breakChance breakResisted extra selfHeal selfLoss orbWardAfter requiresOrbs')
+    if obj(result) then
+        for _,k in ipairs({'songLeft','songExpires','responds','bannerTurns'}) do
+            local v=scalar(result[k])
+            if v and v~=0 then row[k]=v end
+        end
+    end
     if row.error or (row.total == nil and row.remainingHp == nil and row.loss == nil) then
         row.unavailable = true
     end
@@ -395,6 +505,29 @@ local function preview_modes(first, source, calculate)
     return {status=count > 0 and source or 'unavailable', source='displayPreview', modes=modes, count=count}
 end
 
+-- Collect available attacking recipes once per board. recipeOrbs checks
+-- the actual book, color limits and inventory without touching chosen.
+local function board_casts()
+    local bag, casts = obj(session.orbs), {}
+    local stock = #(state.orbs or {})
+    if stock < 7 or not bag or type(bag.recipeOrbs)~='function' or out.scene~='map'
+        or ui.menu or ui.encounter or session.choices or session.movement then return casts end
+    local learned = {}
+    for _,id in ipairs(state.learned or {}) do learned[id]=true end
+    for _,id in ipairs({'margielaDrain','iceLance','soulArrow','firePillar','bloodBloom',
+                        'queenMask','calamityMoon','blackSlash','cinderRift','darkStar','heavySoulArrow'}) do
+        local slots = learned[id] and query(bag,'recipeOrbs',state,id)
+        if obj(slots) and #slots>=2 and #slots<=4 and stock-#slots>=5 then
+            casts[#casts+1]=slots
+        end
+    end
+    table.sort(casts, function(a,b)
+        if #a~=#b then return #a<#b end
+        return table.concat(a,',')<table.concat(b,',')
+    end)
+    return casts
+end
+
 -- On the board there is no selected target. Ask the same display-only
 -- calculator about opening actions, without selecting a tile, entering
 -- an encounter or carrying over any previously selected orbs. Special fights
@@ -404,7 +537,7 @@ local function estimate_enemies(board)
     local config = obj((obj(session.data) or {}).config)
     local monsters = config and obj(config.monsters)
     if not combat or type(combat.displayPreview) ~= 'function' or not monsters then return end
-    local count = 0
+    local count, casts, budget = 0, board_casts(), 32
     for _,tile in ipairs(board.tiles) do
         if tile.kind == 'enemy' and tile.anchor == tile.p and tile.type ~= 'mimic' then
             local enemy = floor.grid[tile.p+1]
@@ -415,14 +548,100 @@ local function estimate_enemies(board)
                 tile.preview = preview_modes('slash', 'estimated', function(mode)
                     return combat.displayPreview(state, enemy, mode, nil)
                 end)
+                local slash = tile.preview.modes.slash
+                if budget>0 and not slash.unavailable and not slash.battleEnds and not tile.guardian
+                    and not tile.prisonLord and not tile.orbLessonGuard and not tile.rematch then
+                    -- Equal-length kills can leave very different healing
+                    -- recipes. Let the planner price a few alternatives.
+                    local wins={}
+                    for _,slots in ipairs(casts) do
+                        if budget<=0 or #wins>=3 then break end
+                        budget=budget-1
+                        local ok,v=pcall(combat.displayPreview,state,enemy,'enchanted',slots)
+                        if ok and obj(v) and not v.error and v.battleEnds and v.lethal==false
+                            and type(v.remainingHp)=='number' and v.remainingHp>0
+                            and type(v.total)=='number' and v.total>=(tile.hp or 0) then
+                            wins[#wins+1]={slots=slots,remainingHp=v.remainingHp,total=v.total}
+                        end
+                    end
+                    if #wins>0 then tile.preview.finishers=wins end
+                end
                 if tile.preview.count > 0 then count = count + 1 end
             end
         end
     end
     out.preview.estimated_enemies = count
 end
+)lua";
+
+inline constexpr auto bstower_snapshot = R"lua(
+-- The same vendor kind shares stock across floors. Ask the game's shelf for
+-- current prices, locks and remaining counts. Do not open a menu or generate
+-- random lessons. Only report sellers on already lit, visited floors.
+local function camp_supplies(board)
+    local seen={}
+    board.camps,board.shops={},{}
+    for i,f in ipairs(state.floors) do
+        if i>64 or i-1>(state.deepest or depth) then break end
+        if obj(f) and f.campLit and obj(f.grid) then
+            board.camps[#board.camps+1]=i-1
+            for p=1,64 do
+                local tile=obj(f.grid[p])
+                watch_location(board,f,tile,i-1,p-1)
+                local kind=tile and tile.kind
+                if kind=='merchant' or kind=='livia' or kind=='polarBear' or kind=='whiteCrow'
+                    or (kind=='mabelRest' and not tile.twentySecondGuest and not f.cellar) then
+                    board.shops[#board.shops+1]={floor=i-1,p=p-1,kind=kind}
+                    seen[kind]=true
+                end
+            end
+        end
+    end
+    if not board.campLit then return end
+    local destinations=obj(query(world,'campDestinations'))
+    if destinations then
+        board.camp_destinations={}
+        for _,f in ipairs(destinations) do
+            if type(f)=='number' and f>=0 and f<64 then
+                board.camp_destinations[#board.camp_destinations+1]=f
+            end
+        end
+    end
+    local shelf=obj(loaded['UIBSTower/Shelf'])
+    if not shelf or type(shelf.rows)~='function' then return end
+    local stocks={}
+    for kind in pairs(seen) do
+        if kind=='whiteCrow' then
+            local ok,rows=pcall(shelf.rows,session.data,state,kind,'gear')
+            if ok and obj(rows) then
+                for _,row in ipairs(rows) do
+                    if row.id=='neroShield' then
+                        stocks[kind]={neroShield=fields(row,'price depth locked owned')}
+                        break
+                    end
+                end
+            end
+        else
+            local ok,rows=pcall(shelf.rows,session.data,state,kind,'supply')
+            if ok and obj(rows) then
+                local offers={}
+                for i,row in ipairs(rows) do
+                    if i>48 then break end
+                    if obj(row) and type(scalar(row.id))=='string' then
+                        local offer=fields(row,'price remaining')
+                        if row.locked then offer.locked=true end
+                        offers[row.id]=offer
+                    end
+                end
+                if next(offers) then stocks[kind]=offers end
+            end
+        end
+    end
+    if next(stocks) then board.vendor_stock=stocks end
+end
 if args.include_map then
-    local board = fields(floor, 'index start exit gateOpen campLit terminalRoom bossRoom vaultRoom cellar eyeSeat dreamSeat marySeat mabelSeat emmaFound courtTalked')
+    local board = fields(floor, 'index start exit gateOpen campLit terminalRoom bossRoom vaultRoom cellar eyeSeat dreamSeat marySeat mabelSeat emmaFound courtTalked routeLocksVersion')
+    board.routeLocksVersion=board.routeLocksVersion or scalar(state.routeLocksVersion)
     board.gate_ready = scalar(query(world,'gateReady'))
     board.boss_guards_gate = scalar(query(world,'bossGuardsGate'))
     board.lever_guarded = scalar(query(world,'leverGuarded'))
@@ -431,6 +650,7 @@ if args.include_map then
     for i,f in ipairs(state.floors) do
         if obj(f) and f.campLit == true then board.highest_camp = i-1 end
     end
+    if args.include_preview and not battle and not ui.moving and not ui.busy then camp_supplies(board) end
     if floor.arrivedByTrain then out.progress.arrivedByTrain = true end
     board.openingLessonRoute = describe(floor.openingLessonRoute,'orb from to mentor guard')
     if obj(floor.route) then
@@ -457,6 +677,7 @@ if args.include_map then
             tile.anchor = scalar(query(world, 'anchor', p))
             tile.can_transit = scalar(query(world, 'canTransit', shown, p))
             tile.guard = scalar(query(world,'guard',shown,p))
+            defense_terms(tile,shown,p,board.exit)
             if tile.kind=='enemy' then owl_damage(tile,shown) end
             local chest = obj(chests[tile.kind])
             if chest then
@@ -469,6 +690,8 @@ if args.include_map then
                 local cfg = obj(session.data.config.depth) or {}
                 if cfg.springUses then tile.spring_remaining=math.max(0,cfg.springUses-(shown.usesSpent or 0)) end
                 tile.spring_cost=scalar(shown.springTier==2 and cfg.springLargeCost or cfg.springCost)
+                local percent=shown.springTier==2 and cfg.springLargeHealPercent or cfg.springHealPercent
+                if percent and player.max_hp then tile.spring_heal=math.max(1,math.floor(player.max_hp*percent/100)) end
             end
             if base.kind ~= shown.kind then tile.base_kind = scalar(base.kind) end
         end
@@ -476,18 +699,23 @@ if args.include_map then
     end
 end
 
-if session.busy or session.pendingArrival or session.pendingDecode then return stop('network_busy') end
-if out.ui.moving or out.ui.playback then return stop('animating') end
 if out.map and out.map.unknown > 0 then return stop('incomplete_map') end
 if not battle and obj(state.activeBattle) and out.scene == 'battle' then return stop('battle_loading') end
 if battle then
     if battle.floor ~= nil and battle.floor ~= depth then return stop('battle_loading') end
     local foe = obj(query(session, 'battleTarget'))
     local info = fields(battle, 'p mode target turn round')
-    info.enemy = fields(foe, tile_fields .. ' enemyHp stance bossNext cooldown breakWait breakGuideFollowUp exposed weakness wineTurn wineUses watchUses firebreakTurns thornCageTurns soulShieldTurns iceRainTurns rimeTurns flashCoronaTurns iceLanceTurns mirrorsLeft')
+    info.enemy = fields(foe, tile_fields .. ' enemyHp stance bossNext cooldown breakWait breakGuideFollowUp exposed weakness wineTurn wineUses watchUses firebreakTurns thornCageTurns soulShieldTurns iceRainTurns rimeTurns flashCoronaTurns iceLanceTurns mirrorsLeft regenTurns regenRate')
     local host = type(battle.p)=='number' and obj(floor.grid[battle.p+1])
     if host and host.type=='ashMabel' and host~=foe then
-        for _,k in ipairs({'wineTurn','wineUses','watchUses'}) do info.enemy[k]=scalar(host[k]) end
+        for _,k in ipairs({'wineTurn','wineUses','watchUses','regenTurns','regenRate'}) do info.enemy[k]=scalar(host[k]) end
+    end
+    local combat=obj(session.combat)
+    if args.include_preview and combat and type(combat.remainingUses)=='function' and (host or foe) then
+        for k,id in pairs({wineLeft='wine',watchLeft='rabbitWatch'}) do
+            local ok,n=pcall(combat.remainingUses,host or foe,id)
+            if ok and type(n)=='number' then info.enemy[k]=scalar(n) end
+        end
     end
     owl_damage(info.enemy,foe)
     local spec = foe and obj(session.data.config.monsters[foe.type])
@@ -507,12 +735,22 @@ if battle then
             -- simulate a committed turn or invoke the input handler.
             local first = #orbs.chosen > 0 and 'enchanted' or 'slash'
             out.preview = preview_modes(first, 'displayed', function(mode) return session:preview(mode) end)
+            if first=='enchanted' then
+                local ok,v=pcall(session.combat.displayPreview,state,foe,'slash',nil)
+                if ok and obj(v) then info.slash_preview=forecast(v) end
+            end
             for _,id in ipairs({'tonic','largeTonic','starOrbBox'}) do
                 local field=id=='starOrbBox' and 'starOrbBoxes' or id..'s'
                 if (state[field] or 0)>0 then out.preview.modes[id]=forecast(query(session,'preview',id)) end
             end
             local tested,spell_limit={},64
             local function add_spell(slots,recipe)
+                -- Subsequent taps can only extend the already chosen prefix.
+                -- Keep single-element forecasts for resistance comparisons.
+                if #slots>1 and #orbs.chosen>0 then
+                    if #slots<=#orbs.chosen then return end
+                    for i,v in ipairs(orbs.chosen) do if slots[i]~=v then return end end
+                end
                 local key=table.concat(slots,',')
                 if tested[key] or #info.orb_previews>=spell_limit then return end
                 tested[key]=true

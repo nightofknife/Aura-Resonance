@@ -29,6 +29,9 @@ reside in the per-user cache or a relocated installation. Bridge tasks use Unity
 Frames are read at the end of Unity's render loop and published to a local
 shared-memory buffer at up to 30 FPS. The same stream continues across window
 minimize and restore. System mode uses the configured WGC capture path.
+The reconnect observer borrows an existing task stream. For a data-only
+task such as Winter Tower it takes a single sample and stops the temporary
+stream, leaving the input session open between observations.
 
 Switch modes only with no held buttons/keys or running gestures. Bridge mode's
 `app.focus()` and `focus_with_input()` check logical input readiness. Restart
@@ -76,23 +79,41 @@ Python 服务 `read_bstower_snapshot(run_id, include_map=True, include_preview=T
 传入的任务标识是 32 位小写十六进制，返回的 `run_id` 来自游戏存档，二者相互独立。
 
 - `status` 为 `ready` 时快照可用。等待加载、同步或演出时返回 `waiting`。
+  同步、行走和战斗回放期间只返回进度、界面和基础面板，不展开格子、装备及配方。
   无法取得活跃实例时返回 `unavailable`。详见 `wait_reason`，不要沿用上一局的地图。
 - `ui.controls` 来自塔内界面命中列表。新局菜单提供 `record_status`、`can_start`、
   `start_clarity_cost` 和当前 `clarity`。在存档状态为 `empty` 时没有地图。
 - `floor` 为游戏原始零基索引。当前层 `map.tiles` 按位置 0～63 排列，格子坐标为
   `x = p % 8`、`y = p // 8`。`kind` 来自显示格，`interaction` 是交互类型，
   `anchor` 是多格目标的锚点，`can_transit` 不保证移动不会触发事件。缺失字段表示未知。
-- `player` 包含基础属性、钥匙、补给和装备等。界面已加载时，`player.stats` 提供包含装备的面板攻防及暴击率。背包条目保留原始键，单组最多 64 项，
-  超出返回预算时标记 `inventory_truncated`。地图仅覆盖当前层。
+- `player` 包含基础属性、继承、钥匙、补给和装备等。`player.stats` 提供包含装备的面板攻防及暴击率，
+  `item.statBonus` 表示相对空槽的属性增量。读到恢复规则时返回 `tonic_heal`、`large_tonic_heal`、
+  `potion_heal`、休整费用和剩余次数。背包单组最多 64 项，超出返回预算时标记 `inventory_truncated`。
+- 地图格子仅覆盖当前层。静止时 `gem_gain` 来自游戏的宝石数值计算器。`drop_kind`、`drop_color` 和
+  `drop_gain` 表示普通胜利后可能出现的宝石，剧情可以覆盖掉落。`counter_floor` 是敌人普通反击的
+  基础伤害下限，未计技能、装备减伤和回血，实际选招以回合预览为准。
+- `map.camps` 和 `map.shops` 列出到过且已点亮的营火及商人。站在营火上时
+  `camp_destinations` 才能反映可传送楼层。点亮当前营火后，`vendor_stock` 按商人种类返回
+  共享的补给库存、锁定状态及白鸦盾的售价和解锁深度。战斗和移动期间这些辅助字段可能省略。
+- `player.rabbitKey` 表示当前持有兔子钥匙。已点亮的营火有可开的怀表宝箱或可拾取的怀表时，
+  `map.watch` 返回零基的 `floor` 和 `p`。开箱和拾取是两次交互，钥匙消耗后仍需确认掉落。
+- 关闭相关线索后，酒瓶出现的前 1750 毫秒内游戏忽略点击。桥接器把这段 `wineRise` 计入
+  `ui.animation`，避免误用两次重试。战斗中切换召唤物时，酒和怀表的剩余次数取自本场持有者。
 - 地图或剧情状态下，同时请求地图与预测可读取普通敌人的战前估算。每个目标的
   `tile.preview.modes` 包含 `slash`、`break`、`defend`、`evade`，使用当前属性、空选球和目标原始状态。
   `preview.estimated_enemies` 是至少获得一项有效预测的敌人数。特殊敌人可能缺少战前预测。
-  如果快照超过传输限制，优先保留地图，省略战前估算并返回 `preview.reason=prediction_budget`。
+- 地图可操作且未锁定目标时，`tile.preview.finishers` 可选地给出最多三套首回合可安全击杀普通敌人的配方。
+  从已学攻击法术中选取二至四球组合，用 `recipeOrbs` 核对槽位，要求使用后至少剩五球。
+  每张地图最多追加 32 次只读 `displayPreview`。返回零基 `slots`、输出 `total` 与我方剩余生命
+  `remainingHp`。这只是寻路估算，不改变选球。未返回时按物理攻击估算，进战后重新读取可用招式。
+  快照超过 60 KiB 时先省略 `finishers`，仍超限则省略战前估算并返回 `preview.reason=prediction_budget`。
 - 战斗输入稳定时调用游戏界面使用的 `Session:preview`，保留当前法球选择。
   `preview.modes` 包含 `slash` 或 `enchanted` 以及 `break`、`defend`、`evade`。
   `total` 是输出，`loss` 是扣血量，`remainingHp` 和 `lethal` 描述玩家本回合的生存风险。
+  破防预览有值时透传 `breakChance`（百分数）和 `breakResisted`。游戏在实际出招时判定抵抗，
+  即使预览里 `interrupt=true`，破防失败后也可能额外受到反击和附加伤害。
   `error` 或 `unavailable` 表示该项没有有效预测。预测不保证按钮可用、实际暴击或闪避结果，也不代表整场战损。
-- `battle.orb_previews` 另外列出单球、同色和混色组合、已学法术的预测。相同颜色的单球只取一个代表，
+- 已选球时可用 `battle.slash_preview` 与空选球斩击比较。`battle.orb_previews` 另外列出单球、同色和混色组合、已学法术的预测。相同颜色的单球只取一个代表，
   组合保留实际的零基槽位数组 `slots`。最多保留 64 组。若超出传输上限，优先保留当前回合和道具预测。
 
 `execute_bstower_action(run_id, snapshot, button, request_id)` 只向同一桥接会话提交单次操作。

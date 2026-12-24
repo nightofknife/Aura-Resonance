@@ -18,7 +18,7 @@ from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._bstower_battle import choose_battle
 from ._bstower_events import choose_event
 from ._bstower_gear import choose_gear
-from ._bstower_route import choose_route, prepare_route
+from ._bstower_route import choose_route, prepare_move, prepare_route, remember_field_action
 
 
 def _check_cancel():
@@ -172,6 +172,15 @@ class TowerRun:
 
     def plan(self, s: dict) -> str | None:
         s["strategy"] = self.options["strategy"]
+        if _map_open(s):
+            state = _board_state(s)
+            if state != self.board:
+                self.board = state
+                self.avoid.clear()
+                self.visits.clear()
+                self.repeats.clear()
+                self.recent.clear()
+        s["avoid_cells"] = sorted(self.avoid)
         prepare_route(s, self.route_state)
         if s.get("blocked_guardian"):
             return None
@@ -188,15 +197,10 @@ class TowerRun:
             return None
         if gear := choose_gear(s):
             return gear
-        state = _board_state(s)
-        if state != self.board:
-            self.board = state
-            self.avoid.clear()
-            self.visits.clear()
-            self.repeats.clear()
-            self.recent.clear()
-        s["avoid_cells"] = sorted(self.avoid)
-        return choose_route(s)
+        move = prepare_move(s, self.route_state, choose_route(s))
+        if s.get("prepare_guardian") and (button := choose_event(s)):
+            return button
+        return move
 
     async def _finish(self, reason: str = "") -> dict:
         message = f"冬之塔已结算 {self.done} 轮。" if self.done else "当前没有进行中的对局，未开启新局。"
@@ -326,7 +330,7 @@ class TowerRun:
             await self.report(f"正在进行第 {self.done + 1} 轮，深度 {s['floor'] + 1}。")
         command = self.plan(s)
         if s.get("blocked_guardian"):
-            return await self.report("同一守卫多次挑战失败，尚无新的强化或补给，已暂停以保留局内金币。",
+            return await self.report("同一敌人多次挑战失败，尚无新的强化或补给，已暂停以保留局内金币。",
                                      "blocked", "guardian_retry_exhausted")
         return command
 
@@ -410,6 +414,7 @@ class TowerRun:
                 return await self._finish("stop_after_round")
             result = await self.send(command)
             if result["status"] == "submitted":
+                remember_field_action(s, self.route_state, command)
                 self.last_action = command
                 self.last_walk = result.get("request_id") if is_cell else None
                 self.recent.append(trace)

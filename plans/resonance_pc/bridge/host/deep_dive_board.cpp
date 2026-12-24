@@ -1394,7 +1394,8 @@ Json execute_bstower(const Json &args, bool submit) {
       throw Error("bstower_invalid", "Invalid snapshot option");
     request[key] = args.value(key, true);
   }
-  static const auto script = std::string(bstower_prelude) + bstower_input + bstower_fields + bstower_snapshot;
+  static const auto script = std::string(bstower_prelude) + bstower_input + bstower_fields +
+                             bstower_player + bstower_estimates + bstower_snapshot;
   auto result = execute_panel_script(request, script.c_str(), "AuraResonance.BSTower.v1",
                                      "bstower_unavailable", "bstower_failed");
   if (result.contains("map") && result.at("map").contains("tiles")) {
