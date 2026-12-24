@@ -164,6 +164,20 @@ ui.confirm = describe(session.confirm,'id kind mode reason')
 ui.nextAction = describe(session.nextAction,action_keys)
 ui.storyBeat = describe(session.storyBeat,'id phase index')
 ui.opening = present(session.opening)
+if state and ui.dialogId=='mabelMystery' then
+    -- RunItems.trialGift also offers gear. Only this receipt proves a new
+    -- soul was given. The inherited ledger can contain legacy tier keys.
+    for _,gift in ipairs(obj(session.dialogueGifts) or {}) do
+        if obj(gift) and gift.id=='outsiderSoul' then ui.outsider_soul_receipt=true break end
+    end
+    local tier=state.difficulty or ((session.data.config.difficulties or {})[1] or {}).id
+    if type(tier)=='string' and obj(state.outsiderGifts) then
+        for key in next,state.outsiderGifts do
+            local name=type(key)=='string' and key:gsub('#%d+$','')
+            if name==tier or name==tier..'-defeat' then ui.outsider_soul_claimed=true break end
+        end
+    end
+end
 ui.offering = present(session.offering)
 ui.challenge = present(session.challenge)
 ui.choiceDetail = describe(session.choiceDetail,action_keys)
@@ -321,7 +335,7 @@ out.floor, out.pos, out.difficulty = depth, pos, scalar(state.difficulty)
 for i,tier in ipairs(session.data.config.difficulties or {}) do
     if tier.id == state.difficulty then out.difficulty_index=i break end
 end
-out.progress = fields(state, 'deepest steps kills dead deathCount ending playTimeMs arrivedByTrain rushCleared moveGuidePending magicGuidePending slashGuidePending breakGuidePending stationEnding lievJoined lievWaiting')
+out.progress = fields(state, 'deepest steps kills dead deathCount ending playTimeMs arrivedByTrain rushCleared mabelGiftOffered moveGuidePending magicGuidePending slashGuidePending breakGuidePending stationEnding lievJoined lievWaiting')
 local depth_config=obj(session.data.config.depth) or {}
 out.progress.lievHealPercent=scalar(depth_config.lievHealPercent) or 5
 out.progress.firstOrbLesson = describe(state.firstOrbLesson,'stage p orb slot floor')

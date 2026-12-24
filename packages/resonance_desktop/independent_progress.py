@@ -287,7 +287,8 @@ def _bstower(p: Mapping, inputs: Mapping, state: str) -> dict:
     if type(p.get("hp")) in (int, float) and p["hp"] >= 0:
         maximum = p.get("max_hp")
         rows.append(("生命值", f"{p['hp']} / {maximum}" if maximum else p["hp"]))
-    for label, key in (("本局步数", "steps"), ("本局击杀", "kills"), ("观测者之魂（待转出）", "observer_balance"),
+    for label, key in (("本局步数", "steps"), ("本局击杀", "kills"), ("外来者之魂", "outsider_souls"),
+                       ("观测者之魂（待转出）", "observer_balance"),
                        ("观测者之魂（累计转出）", "total_observer_gain"), ("剩余澄明度", "clarity"),
                        ("开局所需澄明度", "start_clarity_cost")):
         if type(p.get(key)) is int and p[key] >= 0:

@@ -704,6 +704,25 @@ def _deferred_encounter(s: dict, rows: list[tuple[str, dict]], controls: set[str
     return None
 
 
+def outsider_soul_status(s: dict) -> str | None:
+    """Read the trial gift during Mabel's post-battle dialogue."""
+    ui = s.get("ui") or {}
+    if (s.get("floor") != 26 or s.get("scene") != "story" or ui.get("dialogId") != "mabelMystery"
+            or s.get("battle") or ui.get("choices")):
+        return None
+    if ui.get("outsider_soul_receipt"):
+        return "received"
+    count = (s.get("player") or {}).get("outsiderSouls")
+    if type(count) is int and count >= 4:
+        return "full"
+    if ui.get("outsider_soul_claimed"):
+        return "claimed"
+    # The gift may consist of just a helmet on a repeat clear.
+    if not (s.get("progress") or {}).get("mabelGiftOffered"):
+        return "pending"
+    return None
+
+
 def choose_event(s: dict) -> str | None:
     """Choose a visible control or one native scroll of the open service list."""
     ui = s.get("ui") or {}
@@ -733,6 +752,9 @@ def choose_event(s: dict) -> str | None:
                                            "language.back", "resume", "menuClose") if button in controls), None)
     enemy = (s.get("battle") or {}).get("enemy") or {}
     if enemy.get("type") == "owl" and "next" in controls:
+        return "next"
+    # skipLast suppresses the gift receipt. Advance to the reward line first.
+    if "next" in controls and outsider_soul_status(s) == "pending":
         return "next"
     for button in ("skipDialogue", "skipVisit", "skipGuest", "skipLast", "skipKaiser", "clueClose", "next"):
         if button in controls:

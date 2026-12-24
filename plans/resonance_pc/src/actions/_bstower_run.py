@@ -16,7 +16,7 @@ from packages.resonance_shared.bstower import BSTOWER_DEFAULTS, DIFFICULTY_NAMES
 
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._bstower_battle import choose_battle
-from ._bstower_events import choose_event
+from ._bstower_events import choose_event, outsider_soul_status
 from ._bstower_gear import choose_gear
 from ._bstower_route import choose_route, prepare_move, prepare_route, remember_field_action
 
@@ -60,6 +60,8 @@ class TowerRun:
         self.last_depth = None
         self.enemy = {}
         self.current_run = None
+        self.outsider_souls: int | None = None
+        self.trial_gift_reported = False
         self.entered = False
         self.start_sent = False
         self.start_previous = None
@@ -104,6 +106,9 @@ class TowerRun:
             data["total_observer_gain"] = self.total_gain
         if not (s.get("ui") or {}).get("receipted") and player.get("observer_balance") is not None:
             data["observer_balance"] = player["observer_balance"]
+        souls = player.get("outsiderSouls", self.outsider_souls)
+        if type(souls) is int:
+            data["outsider_souls"] = souls
         for source, keys in ((player, ("hp", "max_hp")), (progress, ("steps", "kills")),
                              (s, ("clarity", "start_clarity_cost"))):
             for key in keys:
@@ -261,6 +266,26 @@ class TowerRun:
                 return "start"
         return None
 
+    async def _observe_trial_gift(self, s: dict) -> None:
+        # The first snapshot after the gift can already be on the next floor.
+        if s.get("floor") not in (26, 27) or self.trial_gift_reported:
+            return
+        count = (s.get("player") or {}).get("outsiderSouls")
+        gained = type(count) is int and self.outsider_souls is not None and count > self.outsider_souls
+        if type(count) is int:
+            self.outsider_souls = count
+        gift = outsider_soul_status(s)
+        if gift == "received" or gained:
+            message = "已领取外来者之魂。"
+        elif gift == "claimed":
+            message = "当前难度已领取过外来者之魂。"
+        elif gift == "full":
+            message = "外来者之魂已达到持有上限。"
+        else:
+            return
+        self.trial_gift_reported = True
+        await self.report(message)
+
     async def _decide(self, s: dict) -> dict | str | None:
         ui = s.get("ui") or {}
         if s.get("scene") == "home":
@@ -323,11 +348,14 @@ class TowerRun:
             return await self._start_or_restart(s)
         if not self.current_run:
             self.current_run = game_id
+            self.outsider_souls = None
+            self.trial_gift_reported = False
             self.start_sent = False
             self.start_previous = None
             self.finish_retries = 0
             self.retry_after = 0.0
             await self.report(f"正在进行第 {self.done + 1} 轮，深度 {s['floor'] + 1}。")
+        await self._observe_trial_gift(s)
         command = self.plan(s)
         if s.get("blocked_guardian"):
             return await self.report("同一敌人多次挑战失败，尚无新的强化或补给，已暂停以保留局内金币。",

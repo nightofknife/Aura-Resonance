@@ -117,6 +117,9 @@ local function tower_input(session,state,s,choices)
            ui.retry_collection,session.requestNumber,ui.interrupted_walk)
     if state then
         append(state.floor,state.pos,state.hp,state.kills,state.steps,state.gold,state.ending,state.dead)
+        if ui.dialogId=='mabelMystery' then
+            append(state.mabelGiftOffered,state.outsiderSouls,ui.outsider_soul_claimed,ui.outsider_soul_receipt)
+        end
         append(state.tonics,state.largeTonics,state.watches,state.wines,state.starOrbBoxes,state.candies)
         for _,v in ipairs(state.orbs or {}) do append(v) end
         for _,slot in ipairs({'armor','head','ring','weapon'}) do

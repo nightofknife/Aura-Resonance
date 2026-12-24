@@ -89,6 +89,9 @@ Python 服务 `read_bstower_snapshot(run_id, include_map=True, include_preview=T
 - `player` 包含基础属性、继承、钥匙、补给和装备等。`player.stats` 提供包含装备的面板攻防及暴击率，
   `item.statBonus` 表示相对空槽的属性增量。读到恢复规则时返回 `tonic_heal`、`large_tonic_heal`、
   `potion_heal`、休整费用和剩余次数。背包单组最多 64 项，超出返回预算时标记 `inventory_truncated`。
+- `player.outsiderSouls` 为外来者之魂持有数。第 27 层 `mabelMystery` 对话中，
+  `ui.outsider_soul_claimed` 标记当前难度已有领取记录，`ui.outsider_soul_receipt` 标记当前对白显示该物品的回执。
+  `progress.mabelGiftOffered` 只表示游戏已处理赠礼，单独收到头盔时也会置位。
 - 地图格子仅覆盖当前层。静止时 `gem_gain` 来自游戏的宝石数值计算器。`drop_kind`、`drop_color` 和
   `drop_gain` 表示普通胜利后可能出现的宝石，剧情可以覆盖掉落。`counter_floor` 是敌人普通反击的
   基础伤害下限，未计技能、装备减伤和回血，实际选招以回合预览为准。
