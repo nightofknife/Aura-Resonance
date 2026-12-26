@@ -11,6 +11,8 @@ _BURST_SPELLS = ("heavySoulVolley", "heavySoulArrow", "queenMask", "calamityMoon
                  "jackMask", "butterflyDance")
 _BOOKS = (*_BURST_SPELLS, "cure", "requiem", "soulArrow", "starRain", "firebreak")
 _KEYS = {"brassKey": "gold", "masterKey": "blue", "keyBlood": "blood"}
+NERO_SHIELD_PRICE = 49
+_BLADE_COSTS = (64, 128, 192, 256, 320)
 
 
 def _action(row: dict) -> dict:
@@ -143,6 +145,12 @@ def ground_orb_trade(s: dict) -> tuple[set[str], Counter]:
             needed = Counter(seq)
             if needed <= held:
                 keep |= needed
+            elif (item.get("id") == "starRain" and _depth(s) in (3, 4)
+                  and (s.get("difficulty_index") or 0) >= 3 and sum((needed - held).values()) == 1):
+                # The last free light can complete a five-orb opener for
+                # Storm Lord. This exchange never raises the shopping target.
+                plan |= needed
+                keep |= needed
     colors = {t["element"] for t in (s.get("map") or {}).get("tiles") or () if t.get("element")}
     return {color for color in colors if held[color] < max(1, plan[color])}, held - keep
 
@@ -190,16 +198,32 @@ def _equipped(player: dict, slot: str) -> dict:
     return next((entry for entry in player.get("equipped") or () if entry.get("key") == slot), {})
 
 
+def _fast_high_tier(s: dict) -> bool:
+    return s.get("strategy") == "fast" and (s.get("difficulty_index") or 0) >= 3
+
+
 def _healing(player: dict) -> int:
     """A large tonic heals twice as much as a regular one, even with bloodTrade."""
     stock = player.get("supplies") or {}
     return (stock.get("tonics") or 0) + 2 * (stock.get("largeTonics") or 0)
 
 
+def needs_nero_shield(player: dict) -> bool:
+    return not any(row.get("value") == "neroShield" for row in
+                   [*(player.get("equipped") or ()), *(player.get("gear") or ())])
+
+
+def _past_prison(s: dict) -> bool:
+    """The fast route can release prison reserves once the late shield is secured."""
+    return (_fast_high_tier(s) and _depth(s) >= 25
+            and _equipped(s.get("player") or {}, "armor").get("value") == "neroShield"
+            and not (s.get("progress") or {}).get("deathCount"))
+
+
 def _stock_targets(s: dict) -> tuple[int, int, int]:
     """Target tonic equivalents, large tonics and combat-only orb boxes."""
     depth = _depth(s)
-    if depth >= 26:
+    if depth >= 26 or _past_prison(s):
         return 14, 3, 2
     if depth >= 22:
         return 24, 5, 10
@@ -230,10 +254,23 @@ def _orb_plan(s: dict) -> list[str]:
     else:
         spells = ("queenMask", "calamityMoon", "butterflyDance", "jackMask", "soulArrow",
                   "soulVolley", "cure")
-        if 26 <= depth <= 27 and learned.get("butterflyDance"):
+        if 25 <= depth <= 28 and learned.get("jackMask"):
+            # Jack Mask doubles the next two slashes, even against spirits
+            # that resist direct spell damage. Protect the healing cycles first.
+            spells = ("butterflyDance", "butterflyDance", "jackMask", "jackMask",
+                      "banner", "awakening", "cinderRift", "heavySoulArrow", "queenMask",
+                      "calamityMoon", "soulArrow", "soulVolley", "cure")
+        elif 26 <= depth <= 27 and learned.get("butterflyDance"):
             # The three spirits resist direct spell damage. Prepare a second
             # healing cycle before spending the last ice orb on a burst.
             spells = ("butterflyDance", "butterflyDance", "banner", "awakening", "cinderRift", *spells)
+        elif 18 <= depth <= 22 and (s.get("difficulty_index") or 0) >= 3 and learned.get("heavySoulVolley"):
+            # On the lake and prison route one Volley uses four lights and
+            # one dark. A second five-orb spell saves a long series of weak
+            # attacks. Preserve the same shopping limit and a healing cast.
+            opening = ("heavySoulVolley", "starRain") if depth >= 20 else ("heavySoulVolley",)
+            spells = (*opening, "butterflyDance", "glacier", "dragonAria",
+                      "queenMask", "calamityMoon", "jackMask", "soulArrow", "cure")
         elif depth >= 20:
             spells = ("heavySoulArrow", *spells)
         fallback = ("light", "dark", "ice", "light", "fire", "lightning")
@@ -249,14 +286,27 @@ def _orb_plan(s: dict) -> list[str]:
     return plan[:target]
 
 
-def _missing_orbs(s: dict) -> list[str]:
+def orb_shortage(s: dict, *, travel: bool = False) -> list[str]:
+    """Missing ingredients in cast order, limited by actual empty slots."""
     player = s.get("player") or {}
     held = Counter(orb.get("value") for orb in player.get("orbs") or ())
     plan = _orb_plan(s)
     # A bag of the wrong colors is not an opening cast. Use spare slots
     # for its missing ingredients even after reaching the nominal target.
     stock = sum(held.values())
-    opening = Counter(plan[:7 if _depth(s) >= 20 else 6]) - held
+    depth = _depth(s)
+    opening_size = 7 if depth >= 20 else 6
+    if 25 <= depth <= 28:
+        learned = {book.get("value") for book in player.get("learned") or () if (book.get("item") or {}).get("sequence")}
+        if {"butterflyDance", "jackMask"} <= learned:
+            # With normal stock, travel for the two heals only. Top up the
+            # two masks from the board or a store already being visited.
+            opening_size = 6 if travel else 12
+            if _past_prison(s):
+                # Buying filler competes with the final weapon upgrade.
+                # Ordinary battle drops quickly replace the spare colors.
+                plan = plan[:opening_size]
+    opening = Counter(plan[:opening_size]) - held
     free = min((player.get("orbCapacity") or 0) - stock, max(len(plan) - stock, sum(opening.values())))
     required = []
     for element in plan:
@@ -267,6 +317,20 @@ def _missing_orbs(s: dict) -> list[str]:
         else:
             required.append(element)
             free -= 1
+    # A last optional color once sent a stocked party to a third shop.
+    # Still take local pickups and finish the list at an existing stop.
+    # Keep full resupply for the prison sequence, where drops run short.
+    if travel and 10 <= depth < 22 and not opening and stock >= 6 and len(required) <= 2:
+        return []
+    return required
+
+
+def _missing_orbs(s: dict) -> list[str]:
+    """At checkout reserve one slot per matching, safely reachable pickup."""
+    required = orb_shortage(s)
+    for color in s.get("shop_pickups") or ():
+        if color in required:
+            required.remove(color)
     return required
 
 
@@ -302,14 +366,23 @@ def _forge_needed(s: dict) -> bool:
     limit = weapon.get("forgeLimit", 0)
     if not limit or not weapon.get("forgeCost"):
         return False
-    # A temporary weapon rarely survives the next few drops. The first
-    # two ranks cost 192 gold combined, the next three cost another 768.
-    if weapon.get("qualityStars", 0) <= 2 and _depth(s) < 13:
-        limit = min(limit, 2)
+    # Early low-tier weapons are often replaced around the sixth floor.
+    # A second +3 costs 128 gold. Reconsider it if still using the same
+    # weapon past that point, or if the current run has already stalled.
+    depth = _depth(s)
+    if weapon.get("qualityStars", 0) <= 2 and depth < 13:
+        early = depth <= 6 and not (s.get("progress") or {}).get("deathCount")
+        limit = min(limit, 1 if early else 2)
+    # The last two Wyvern upgrades cost 576 gold for six attack. Fast routes
+    # skip chests and tend to run out of ingredients before the prison.
+    # Keep the option to upgrade on a retry or if no replacement appeared.
+    if (_fast_high_tier(s) and weapon.get("id") == "wyvernSword" and depth < 20
+            and not (s.get("progress") or {}).get("deathCount")):
+        limit = min(limit, 3)
     return weapon.get("forged", 0) < limit
 
 
-def supply_needs(s: dict) -> dict[str, int]:
+def supply_needs(s: dict, *, travel: bool = False) -> dict[str, int]:
     """Outstanding purchases, independent of a particular vendor's stock and cash."""
     player = s.get("player") or {}
     stock, keys = player.get("supplies") or {}, player.get("keys") or {}
@@ -332,7 +405,8 @@ def supply_needs(s: dict) -> dict[str, int]:
         rescue = 2 if depth >= 22 else int(depth >= 20)
         need["largeTonic"] = max((gap + 1) // 2, rescue - stock.get("largeTonics", 0))
     need["starOrbBox"] = boxes - stock.get("starOrbBoxes", 0)
-    for element, quantity in Counter(_missing_orbs(s)).items():
+    ingredients = orb_shortage(s, travel=True) if travel else _missing_orbs(s)
+    for element, quantity in Counter(ingredients).items():
         need["orb-" + element] = quantity
     if _need_rest(s, player.get("mabel_heal_cost") or 40):
         need["rest"] = 1
@@ -340,8 +414,7 @@ def supply_needs(s: dict) -> dict[str, int]:
         need["level"] = 1
     if _forge_needed(s):
         need["forge"] = 1
-    if depth >= 15 and not any(row.get("value") == "neroShield" for row in
-                               [*(player.get("equipped") or ()), *(player.get("gear") or ())]):
+    if depth >= 15 and needs_nero_shield(player):
         need["neroShield"] = 1
     return dict(+need)
 
@@ -354,18 +427,22 @@ def supply_budget(s: dict, *, include_boxes: bool = True) -> int:
     # Protect several turns of recovery and at least two opening casts,
     # even while away from the shops that sell their missing elements.
     reserve = 8 if depth >= 20 else 5 if depth >= 8 else 3
-    missing = Counter("orb-" + element for element in _missing_orbs(s))
+    # Keep gold available for a replacement until the pickup is confirmed.
+    missing = Counter("orb-" + element for element in orb_shortage(s))
     orbs = min(6, sum(missing.values()))
     # A full bag just before a guardian fight says nothing about the next
     # trip. Leave gold for a refill instead of spending it all on HP. Price
     # the next recipe as well, so a zero current shortfall can't zero out
     # the reserve when checking the shelves below.
     planned = missing
-    if 18 <= depth <= 22:
+    # A full bag often goes to zero in one guardian fight. On short routes
+    # protect the next two casts before paying for a level or a forge.
+    early_refill = _fast_high_tier(s) and 10 <= depth < 18
+    if early_refill or 18 <= depth <= 22:
         planned = missing | Counter("orb-" + element for element in _orb_plan(s))
         refill = min(sum(planned.values()), 12 if depth >= 20 else 6)
         orbs = max(orbs, refill)
-    if 20 <= depth <= 22:
+    if early_refill or 20 <= depth <= 22:
         reserve = _stock_targets(s)[0]
     healing = max(0, reserve - _healing(player))
     # Both Mabel shops disappear on entering depth 23. The last trip uses
@@ -373,7 +450,7 @@ def supply_budget(s: dict, *, include_boxes: bool = True) -> int:
     # is still 22. Don't spend the box money on the forge on either visit.
     deepest = 1 + max(s.get("floor", 0), (s.get("progress") or {}).get("deepest", 0))
     last_shop = deepest == 22 and depth in (22, 23)
-    box_target = _stock_targets(s)[2] if last_shop else (2 if depth >= 20 else 0)
+    box_target = _stock_targets(s)[2] if early_refill or last_shop else (2 if depth >= 20 else 0)
     boxes = max(0, box_target - stock.get("starOrbBoxes", 0)) if include_boxes else 0
     shelves = (s.get("map") or {}).get("vendor_stock") or {}
     if depth >= 18 and shelves:
@@ -397,6 +474,54 @@ def supply_budget(s: dict, *, include_boxes: bool = True) -> int:
 
 def _forge_budget(s: dict) -> int:
     return ((s.get("player") or {}).get("gold") or 0) - supply_budget(s)
+
+
+def _saving_for_blade(s: dict) -> bool:
+    player = s.get("player") or {}
+    return (_fast_high_tier(s) and 18 <= _depth(s) <= 24
+            and _healing(player) >= 12 and not (s.get("progress") or {}).get("deathCount")
+            and not any(row.get("value") == "kishinBlade" for row in
+                        [*(player.get("equipped") or ()), *(player.get("gear") or ())]))
+
+
+def _remaining_blade_cost(player: dict) -> int | None:
+    """None until a blade is found. Once acquired, only reserve unpaid ranks."""
+    for group in ("gear", "equipped"):
+        for row in player.get(group) or ():
+            item = row.get("item") or {}
+            if item.get("id") == "uchigatana":
+                rank = max(0, item.get("forged") or 0)
+                return sum(_BLADE_COSTS[rank:])
+    return None
+
+
+def training_budget(s: dict, price: int) -> int:
+    """Protect smithing fees from optional HP upgrades, never from healing or keys."""
+    if price <= 168 or not _saving_for_blade(s):
+        return price
+    # The fifth HP level costs 420 gold for 30 max HP. At this point even
+    # reserving the final forge alone can leave the blade stuck at +4.
+    remaining = _remaining_blade_cost(s["player"])
+    if remaining is None:
+        remaining = sum(_BLADE_COSTS)
+    return price + (remaining if price >= 420 else min(remaining, _BLADE_COSTS[-1]))
+
+
+def forge_ready(s: dict, *, spare: int | None = None) -> bool:
+    """Use the same cost, rank limit and reserves on the map and at the smith."""
+    if not _forge_needed(s):
+        return False
+    player = s["player"]
+    weapon = _equipped(player, "weapon")["item"]
+    if spare is None:
+        spare = _forge_budget(s)
+    # A cheap first upgrade is useful on the way to the worm. Once the
+    # blade is in the bag, don't sink the rest of its budget into a weapon
+    # that will be replaced. Use the same check when picking a destination.
+    if (weapon.get("id") != "uchigatana" and weapon.get("forged", 0) >= 1
+            and _saving_for_blade(s)):
+        spare -= _remaining_blade_cost(player) or 0
+    return weapon["forgeCost"] <= spare
 
 
 def _supply(s: dict, item: str) -> tuple[float, int]:
@@ -431,7 +556,10 @@ def _supply(s: dict, item: str) -> tuple[float, int]:
 
 
 def _needs_supplies(s: dict) -> bool:
-    return bool(supply_needs(s).keys() - {"forge", "neroShield"})
+    needs = supply_needs(s).keys() - {"forge", "neroShield"}
+    if needs == {"level"}:
+        return training_budget(s, s["player"]["level_cost"]) <= _forge_budget(s)
+    return bool(needs)
 
 
 def _orb_batch(s: dict, item: str, limit: int) -> int:
@@ -468,21 +596,21 @@ def _offer(s: dict, row: dict) -> tuple[float, int]:
         return 0, 0
     if kind == "trade" and item == "forge" and tab == "forge" and row.get("confirmService"):
         weapon = _equipped(player, "weapon").get("item") or {}
-        if _forge_needed(s) and price == weapon.get("forgeCost") and price <= _forge_budget(s):
+        if price == weapon.get("forgeCost") and forge_ready(s):
             return 10, 1
         return 0, 0
     if tab == "buySupplies" and row.get("confirmService"):
         if kind == "rest" and _need_rest(s, price):
             return 19, 1
         if (kind == "trade" and item == "level" and price == player.get("level_cost", price)
-                and price <= _forge_budget(s)):
+                and training_budget(s, price) <= _forge_budget(s)):
             # HP upgrades also raise the healing of every subsequent tonic.
             return (9 if price <= 168 else 4), 1
     if kind != "buy" or not isinstance(item, str) or product.get("id") != item:
         return 0, 0
     if bool(product.get("candy")) != candy:
         return 0, 0
-    if candy and item != "neroShield" and "neroShield" in supply_needs(s) and balance - price < 49:
+    if candy and item != "neroShield" and "neroShield" in supply_needs(s) and balance - price < NERO_SHIELD_PRICE:
         return 0, 0
     if not candy and tab in ("shopGear", "magicStudyMenu") and price and price > _forge_budget(s):
         return 0, 0
@@ -541,10 +669,7 @@ def _next_shop_tab(s: dict, offered: set[str]) -> str | None:
         # Urgent healing/keys and the reserve above remain protected.
         if "shopGear" in tabs:
             return "shopGear"
-        weapon = _equipped(player, "weapon")
-        stats = weapon.get("item") or {}
-        cost = stats.get("forgeCost")
-        if "forge" in tabs and _forge_needed(s) and cost <= _forge_budget(s):
+        if "forge" in tabs and forge_ready(s):
             return "forge"
         if buy and _needs_supplies(s):
             return "buySupplies"
@@ -604,8 +729,7 @@ def _shop(s: dict, ui: dict, controls: set[str]) -> str | None:
         return _pick(visible, "leave", "back")
     # Resuming a run directly in the forge may omit the preceding menu.
     if ui.get("service_tab") == "forge" and ui.get("vendor") in ("mabelRest", "polarBear"):
-        weapon = _equipped(s.get("player") or {}, "weapon").get("item")
-        if (not _forge_needed(s) or weapon["forgeCost"] > _forge_budget(s)) and _needs_supplies(s):
+        if not forge_ready(s) and _needs_supplies(s):
             return _pick(visible, "back", "leave")
     return _pick(visible, "leave", "back")
 

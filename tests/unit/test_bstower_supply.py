@@ -87,6 +87,18 @@ def test_never_travel_for_sold_out_locked_or_unaffordable_stock(offer):
     assert "target_floor" not in s
 
 
+def test_training_trip_respects_the_same_late_smith_budget_as_checkout():
+    s, state = _frame(gold=571, tonic=24), {}
+    s.update(strategy="fast", difficulty_index=4)
+    s["player"]["level_cost"] = 252
+    s["map"]["vendor_stock"] = {"mabelRest": {"tonic": {"price": 30, "remaining": 0}}}
+    observe_camps(s, state)
+    assert not start_trip(s, state, "guard", 22)
+    s["player"]["gold"] += 1
+    assert start_trip(s, state, "guard", 22)
+    assert s["target_floor"] in (4, 12)
+
+
 def test_native_travel_options_win_over_the_list_of_lit_camps():
     s, state = _frame(), {}
     s["map"]["camp_destinations"] = [7]
@@ -141,6 +153,209 @@ def test_shared_inventory_is_visited_once_then_return_to_original_camp():
     home = _frame()
     continue_trip(home, state)
     assert "trip" not in state and not start_trip(home, state, "guard", 22)
+
+
+def test_pickup_can_cancel_an_entire_store_visit_before_or_after_travel():
+    for pickup_depth in (22, 8):
+        run = TowerRun(None, None, "")
+        home = _frame()
+        home["map"]["vendor_stock"] = {"merchant": {"orb-light": {"price": 25, "remaining": 5}}}
+        home["player"]["orbCapacity"] = 1
+        prepare_route(home, run.route_state)
+        assert start_trip(home, run.route_state, "guard", 22)
+        visit = _frame(pickup_depth)
+        if pickup_depth != 22:
+            visit["map"]["camp_destinations"].append(21)
+        visit["player"]["orbCapacity"] = 1
+        visit["map"]["tiles"][34].update(kind="orb", element="light")
+        assert run.plan(deepcopy(visit)) == "cell34"
+        visit["map"]["tiles"][34]["kind"] = "empty"
+        visit["player"]["orbs"] = [{"key": 1, "value": "light"}]
+        visit["pos"] = 34
+        prepare_route(visit, run.route_state)
+        assert "supply_store" not in visit
+        if pickup_depth == 22:
+            assert "trip" not in run.route_state and "target_floor" not in visit
+        else:
+            assert visit["target_floor"] == 21
+
+
+def test_same_stock_prefers_the_shop_with_a_spare_orb_and_rechecks_on_arrival():
+    run = TowerRun(None, None, "")
+    state = run.route_state
+    early = _frame(5)
+    early["player"].update(orbCapacity=1, orbs=[{"value": "fire", "key": 1}])
+    early["map"]["tiles"][34].update(kind="orb", element="light")
+    early["map"]["tiles"][35].update(kind="up")
+    prepare_route(early, state)
+    assert prepare_move(early, state, "cell35") == "cell35"
+    home = _frame()
+    home["map"]["vendor_stock"] = {"mabelRest": {"orb-light": {"price": 25, "remaining": 1}}}
+    prepare_route(home, state)
+    assert start_trip(home, state, "guard", 22)
+    assert home["target_floor"] == 4  # Same inventory as the more recent depth 13.
+    away = _frame(5)
+    # Never rely on the hint if the actual map no longer has the orb.
+    assert run.plan(away) == "cell18"
+
+
+def _remember_camp_drop(run, *, p=34, color="light"):
+    early = _frame(8)
+    early["player"].update(orbCapacity=1, orbs=[{"value": "fire", "key": 1}])
+    early["map"]["tiles"][p].update(kind="orb", element=color)
+    early["map"]["tiles"][35].update(kind="up")
+    prepare_route(early, run.route_state)
+    prepare_move(early, run.route_state, "cell35")
+
+
+def _camp_shop_frame(depth=22, *, hp=600):
+    s = _frame(depth, hp=hp, tonic=30, large=5)
+    s["pos"] = 32
+    if depth != 22:
+        s["map"]["camps"].append(21)
+        s["map"]["camp_destinations"].append(21)
+    s["player"].update(orbCapacity=1, orbs=[])
+    s["map"]["vendor_stock"] = {"mabelRest": {"orb-light": {"price": 25, "remaining": 4}}}
+    return s
+
+
+def test_collect_a_camp_drop_instead_of_a_cross_floor_purchase_then_go_home():
+    run = TowerRun(None, None, "")
+    _remember_camp_drop(run)
+    home = _camp_shop_frame()
+    prepare_route(home, run.route_state)
+    assert start_trip(home, run.route_state, "exit", 22)
+    assert home["target_floor"] == 7
+    pickup = _camp_shop_frame(8)
+    pickup["map"]["tiles"][34].update(kind="orb", element="light")
+    assert run.plan(pickup) == "cell34"
+    collected = _camp_shop_frame(8)
+    collected["pos"] = 34
+    collected["player"]["orbs"] = [{"value": "light", "key": 1}]
+    assert run.plan(collected) == "cell32"
+    assert collected["target_floor"] == 21
+    assert "pickup" not in run.route_state["trip"]
+
+
+@pytest.mark.parametrize("change", ["gone", "color", "guarded", "blocked", "portal"])
+def test_stale_camp_pickup_continues_to_the_original_supplier_once(change):
+    run = TowerRun(None, None, "")
+    _remember_camp_drop(run)
+    home = _camp_shop_frame()
+    prepare_route(home, run.route_state)
+    assert start_trip(home, run.route_state, "guard", 22)
+    assert home["target_floor"] == 7
+    arrival = _camp_shop_frame(8)
+    tiles = arrival["map"]["tiles"]
+    if change != "gone":
+        tiles[34].update(kind="orb", element="dark" if change == "color" else "light")
+    if change == "guarded":
+        tiles[34]["guard"] = 35
+    if change == "blocked":
+        tiles[33].update(kind="wall", can_transit=False)
+    if change == "portal":
+        arrival["map"]["terminalRoom"] = "ash"
+    prepare_route(arrival, run.route_state)
+    assert arrival["target_floor"] == 12
+    assert "supply_store" not in arrival
+    assert "pickup" not in run.route_state["trip"]
+
+
+@pytest.mark.parametrize("change", ["distance", "color", "hurt", "unlit", "shop_has_free"])
+def test_no_extra_camp_stop_when_it_cannot_safely_save_a_purchase(change):
+    run = TowerRun(None, None, "")
+    _remember_camp_drop(run, p=36 if change == "distance" else 34,
+                        color="dark" if change == "color" else "light")
+    home = _camp_shop_frame(hp=300 if change == "hurt" else 600)
+    if change == "unlit":
+        home["map"]["camp_destinations"].remove(7)
+    if change == "shop_has_free":
+        run.route_state["shop_orbs"][12, 21] = {"light": 1}
+    prepare_route(home, run.route_state)
+    assert start_trip(home, run.route_state, "guard", 22)
+    assert home["target_floor"] == 12
+
+
+def test_pickups_can_cover_a_smaller_shared_orb_quota_but_not_an_empty_shop():
+    home = _frame()
+    home["player"]["orbCapacity"] = 3
+    home["map"]["vendor_stock"] = {
+        "merchant": {"orb-" + c: {"remaining": 1, "price": 25} for c in ("light", "dark", "ice")},
+        "polarBear": {"orb-" + c: {"remaining": 3, "price": 25} for c in ("light", "dark", "ice")},
+    }
+    for left, destination in ((1, 7), (0, 10)):
+        for offer in home["map"]["vendor_stock"]["merchant"].values():
+            offer["remaining"] = left
+        state = {"shop_orbs": {(7, 15): {"light": 1, "ice": 1}}}
+        frame = deepcopy(home)
+        prepare_route(frame, state)
+        assert start_trip(frame, state, "guard", 22)
+        assert frame["target_floor"] == destination
+
+
+def test_resumed_shop_skips_scroll_collects_free_orb_and_returns_home_once():
+    run = TowerRun(None, None, "")
+    state = run.route_state
+    home = _frame()
+    home["map"]["vendor_stock"] = {"merchant": {"orb-light": {"price": 25, "remaining": 7}}}
+    prepare_route(home, state)
+    assert start_trip(home, state, "guard", 22)
+    visit = _frame(8)
+    visit["map"]["camp_destinations"].append(21)
+    visit["player"]["orbCapacity"] = 1
+    visit["map"]["tiles"][34].update(kind="orb", element="light")
+    shop = deepcopy(visit)
+    shop["ui"].update(vendor="merchant", service_tab="buySupplies", inspected=15,
+                      service_offset=128, service_max=465, controls=["choice1", "choice3", "service.scroll"],
+                      choices=[{"index": 1, "product": {"id": "tonic", "kind": "supply", "remaining": 0}},
+                               {"index": 2, "action": {"kind": "buy", "id": "orb-light"},
+                                "product": {"id": "orb-light", "kind": "supply", "price": 25, "remaining": 7}},
+                               {"index": 3, "label": "leave"}])
+    assert run.plan(shop) == "choice3"
+    assert run.plan(deepcopy(visit)) == "cell34"
+    visit["pos"] = 34
+    visit["player"]["orbs"] = [{"key": 1, "value": "light"}]
+    visit["map"]["tiles"][34]["kind"] = "empty"
+    assert run.plan(visit) == "cell32"
+    assert visit["target_floor"] == 21
+    home["player"].update(visit["player"])
+    prepare_route(home, state)
+    assert "trip" not in state and not start_trip(home, state, "guard", 22)
+
+
+def test_no_extra_camp_trip_just_for_a_second_mask():
+    s, state = _frame(25), {}
+    s["map"]["vendor_stock"] = {"merchant": {"orb-dark": {"price": 25, "remaining": 7}}}
+    colors = ["light"] * 9 + ["fire"] * 2 + ["lightning"] * 4 + ["ice"] * 2 + ["dark"]
+    s["player"].update(orbCapacity=24, orbs=[{"value": c} for c in colors], learned=[
+        {"value": "butterflyDance", "item": {"sequence": ["ice", "lightning", "fire"]}},
+        {"value": "jackMask", "item": {"sequence": ["lightning", "light", "dark"]}},
+    ])
+    observe_camps(s, state)
+    assert not start_trip(s, state, "guard", 25)
+
+
+def test_resume_at_a_lower_shop_keeps_the_return_pickup_without_trip_history():
+    # Depth 11, saved while buying a dark orb five steps away from a free one.
+    run = TowerRun(None, None, "")
+    run.options = dict(run.options, strategy="fast")
+    visit = _frame(11)
+    visit["pos"] = 26
+    visit["player"].update(orbCapacity=2, orbs=[{"key": 1, "value": "light"}])
+    board = visit["map"]
+    board.update(camp_position=59, gate_ready=True, gateOpen=True, exit=27)
+    board["tiles"][32]["kind"] = "empty"
+    board["tiles"][59]["kind"] = "campfire"
+    board["tiles"][38].update(kind="orb", element="dark")
+    board["tiles"][27]["kind"] = "up"
+    shop = deepcopy(visit)
+    shop["ui"].update(vendor="polarBear", service_tab="buySupplies", inspected=36,
+                      controls=["purchase.ok", "purchase.cancel"],
+                      purchase={"index": 1, "quantity": 1, "limit": 1, "cost": 25},
+                      choices=[{"index": 1, "action": {"kind": "buy", "id": "orb-dark"},
+                                "product": {"id": "orb-dark", "kind": "supply", "price": 25, "remaining": 7}}])
+    assert run.plan(shop) == "purchase.cancel"
+    assert run.plan(visit) == "cell38"
 
 
 def test_leave_guardian_square_to_restock_then_check_actual_camp_options():

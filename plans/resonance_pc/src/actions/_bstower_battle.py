@@ -262,10 +262,21 @@ def _future_healing(book: dict, row: dict, enemy: dict, maximum: int, gain: int)
     return min(missing, max(0, min(2, turns)) * pulse)
 
 
-def _spare_orbs(orbs: dict, books: dict) -> Counter:
+def _spare_orbs(orbs: dict, books: dict, *, reserve_volley: bool = False) -> Counter:
     """Reserve full high-damage casts before spending duplicate elements."""
     free = Counter(orbs.values())
     recipes = {book.get("id"): Counter(seq) for seq, book in books.items()}
+    if reserve_volley and (volley := recipes.get("heavySoulVolley")) and volley <= free:
+        # Keep the actual opening casts purchased for the lake and prison.
+        # Greedily setting aside every other book first can leave the fourth
+        # light orb marked as spare even though it completes the volley.
+        free -= volley
+        for choices in (("heavySoulVolley", "starRain"), ("butterflyDance", "queenMask", "banner", "cure")):
+            for name in choices:
+                if (needed := recipes.get(name)) and needed <= free:
+                    free -= needed
+                    break
+        return free
     # The upper floors introduce four- and five-orb books. Reserve those
     # casts before splitting them into smaller recipes on ordinary enemies.
     large = sorted((seq for seq in books if len(seq) >= 4), key=len, reverse=True)
@@ -292,6 +303,52 @@ def _boss_spares(orbs: dict, books: dict) -> Counter:
     return stock
 
 
+def _burst_stock(orbs: dict, books: dict, *, banner_ready: bool, provisioned: bool) -> Counter:
+    """Keep a sustained heal and protect the second when supplies are tight."""
+    stock = Counter(orbs.values())
+    recipes = {book.get("id"): Counter(seq) for seq, book in books.items()}
+    dance, banner, mask = (recipes.get(name) for name in ("butterflyDance", "banner", "jackMask"))
+    if not dance or not dance <= stock:
+        for needed in (banner, recipes.get("cure")):
+            if needed and needed <= stock:
+                return stock - needed
+        return stock
+    keep = dance + dance if dance + dance <= stock else dance
+    if mask and mask <= stock and not mask + keep <= stock:
+        # Dance and Jack both need lightning. Two light orbs and ice can
+        # replace a Dance when the game confirms Banner is off cooldown.
+        if banner_ready and banner and mask + dance + banner <= stock:
+            keep = dance + banner
+        elif provisioned and mask + dance <= stock:
+            keep = dance
+        elif provisioned and banner_ready and banner and mask + banner <= stock:
+            keep = banner
+    return stock - keep
+
+
+def _followup_damage(book: dict, enemy: dict, basic: int, hit: int, target: int) -> int:
+    """Estimate only the additional damage of the next few ordinary swings."""
+    # CombatMagic doubles each slash contact once, even if both effects
+    # are active. Spending the same recipe again would replace the counter.
+    if enemy.get("doubleUses") or enemy.get("doubleTurns"):
+        return 0
+    double = max(book.get("doubleUses", 0), book.get("doubleTurns", 0))
+    if double:
+        # The target must survive the cast and the ordinary portion of
+        # the follow-up hits. Never count this estimate as an instant kill.
+        return max(0, min(min(3, double) * basic, (target - hit) // 2))
+    if book.get("spearTurns") and not enemy.get("spearTurns"):
+        # The spear adds one elemental contact per swing. Scale the extra
+        # hit from this enemy's resisted spell preview, not the attack stat.
+        return min(3, book["spearTurns"]) * min(basic, hit // 2)
+    return 0
+
+
+def _books(player: dict) -> dict:
+    return {tuple(row["item"]["sequence"]): row["item"] for row in player.get("learned") or ()
+            if (row.get("item") or {}).get("sequence")}
+
+
 def _remaining_casts(orbs: dict, spent: list[int], books: dict) -> Counter:
     """Compare the next two uses of each key spell and the largest available burst."""
     stock = Counter(orbs.values()) - Counter(orbs[i] for i in spent)
@@ -310,8 +367,57 @@ def _remaining_casts(orbs: dict, spent: list[int], books: dict) -> Counter:
     return casts
 
 
+def _quick_finish(
+    battle: dict, orbs: dict, chosen: list[int], books: dict, baseline: dict, replies: int
+) -> tuple[str, dict] | None:
+    """Clear a short fight with spare colors only when the native cast ends it."""
+    enemy = battle["enemy"]
+    if (not replies or baseline.get("extra") or baseline.get("charged")
+            or enemy.get("orbLessonGuard") or enemy.get("bossNext") or enemy.get("mirrorsLeft")
+            or enemy.get("rematch") or (battle.get("ration_orbs") and replies == 1)):
+        return None
+    # One tap can beat two ordinary swings. A second tap needs a longer
+    # fight. Late on a supply-limited floor spend at most one orb.
+    limit = 1 if replies == 1 or battle.get("ration_orbs") else 2
+    if len(chosen) >= limit:
+        return None
+    stock = Counter(orbs.values())
+    kept = _remaining_casts(orbs, [], books)
+    reserve_volley = bool(battle.get("reserve_volley") and kept["heavySoulVolley"])
+    spare = _spare_orbs(orbs, books, reserve_volley=reserve_volley)
+    protected = RECOVERY_SPELLS | {"jackMask", "burst"}
+    options = []
+    for row in battle.get("orb_previews") or ():
+        slots = row.get("slots") or [row.get("slot")]
+        if (not len(chosen) < len(slots) <= limit or slots[:len(chosen)] != chosen
+                or len(orbs) - len(slots) < 3 or len(set(slots)) != len(slots)
+                or any(i not in orbs for i in slots) or not _safe(row)
+                or row.get("battleEnds") is not True or _damage(row) < enemy.get("hp", 0)
+                or row.get("remainingHp", 0) < max(1, baseline.get("remainingHp", 0))):
+            continue
+        spent = Counter(orbs[i] for i in slots)
+        duplicate = len(slots) == 1 and stock[orbs[slots[0]]] > 1
+        if not spent <= spare and (not duplicate or reserve_volley):
+            continue
+        left = _remaining_casts(orbs, slots, books)
+        if any(left[name] < kept[name] for name in protected):
+            continue
+        # The general reserve packs every possible large spell. A duplicate
+        # can still be free when the next two casts of every core recipe,
+        # Queen's partial set and the strongest burst all remain available.
+        if not spent <= spare and not kept <= left:
+            continue
+        # Prefer duplicates so the next pickup can complete a new recipe.
+        excess = min(spare[k] - n for k, n in spent.items())
+        options.append(((len(slots), -excess, -row["remainingHp"]), slots, row))
+    if options:
+        _, slots, row = min(options, key=lambda item: item[0])
+        return f"orb{slots[len(chosen)]}", row
+    return None
+
+
 def _swap_last_orb(
-    original: dict, previews: list, orbs: dict, books: dict, target: int
+    original: dict, previews: list, orbs: dict, books: dict, target: int, *, spare: Counter | None = None
 ) -> dict:
     """Improve a spare cast without changing its prefix, cost or important reserves."""
     slots = original["slots"]
@@ -326,6 +432,8 @@ def _swap_last_orb(
                 or other[-1] not in orbs or other[-1] in slots or not _safe(row)
                 or row.get("remainingHp", 0) < original["remainingHp"]
                 or row.get("orbWardAfter", 0) > original.get("orbWardAfter", 0)):
+            continue
+        if spare is not None and not Counter(orbs[i] for i in other) <= spare:
             continue
         rank = min(target, _damage(row)), row["remainingHp"]
         if rank <= best_rank:
@@ -352,6 +460,24 @@ def _hold_single(
             and any(2 <= len(seq) <= 3 and color in seq for seq in books))
 
 
+def _build_combo(
+    enemy: dict, player: dict, slash: dict, orbs: dict, books: dict, single: int
+) -> bool:
+    """Build a small pool for three-orb spells while ordinary strikes are still safe."""
+    hp, maximum = player.get("hp", 0), player.get("max_hp", 0)
+    basic = _damage(slash)
+    if (not 0 < len(orbs) <= 4 or (player.get("orbCapacity") or 0) < 8
+            or not _safe(slash) or not 0 < basic < single
+            or enemy.get("hp", 0) <= max(24 * basic, 9 * single)
+            or hp * 3 < 2 * maximum or not maximum or 2 * slash.get("remainingHp", 0) <= maximum
+            or slash.get("loss", 0) * 7 > hp or slash.get("extra") or slash.get("exposed")
+            or slash.get("requiresOrbs") or enemy.get("orbWard") or enemy.get("mirrorsLeft")
+            or slash.get("stance") in ("ritual", "finale")):
+        return False
+    colors = set(orbs.values())
+    return any(len(seq) == 3 and colors.intersection(seq) for seq in books)
+
+
 def _attack(
     battle: dict, orbs: dict, chosen: list[int], current: dict, player: dict
 ) -> tuple[str, dict] | None:
@@ -376,6 +502,8 @@ def _attack(
         baseline = {}
     basic = _damage(baseline)
     boss = _boss(enemy, baseline or current)
+    capacity = player.get("orbCapacity") or 0
+    books = _books(player)
     ward = enemy.get("orbWard", 0)
     needs_orbs = baseline.get("requiresOrbs") or (ward > 0 and (target <= ward or basic <= 0))
     conserve = (not boss and basic > 0 and hp * 3 > maximum
@@ -385,19 +513,27 @@ def _attack(
         replies = max(0, (target - basic + following - 1) // following)
         defense = (player.get("stats") or player).get("def", 0)
         loss = max(baseline.get("loss", 0), enemy.get("atk", 0) - defense, 1)
-        if not chosen and replies <= 4 and replies * loss <= hp // 6:
-            return action
+        if replies <= 4 and replies * loss <= hp // 6:
+            if capacity and len(orbs) >= capacity and (not chosen or "slash_preview" in battle):
+                if current and _finishes(current, target):
+                    return action
+                if quick := _quick_finish(battle, orbs, chosen, books, baseline, replies):
+                    return quick
+            if not chosen:
+                return action
         conserve = replies * loss <= hp // 3
     # The native list also includes maximum-size same-color and mixed casts.
     # A cast may match a book even if a duplicate preview was omitted.
-    books = {tuple(row["item"]["sequence"]): row["item"] for row in player.get("learned") or ()
-             if (row.get("item") or {}).get("sequence")}
     previews = battle.get("orb_previews") or ()
     strength = (player.get("stats") or player).get("atk", 0)
     # The last bosses resist most spells. Price an orb by the observed single
     # hits against this particular target, capped by the ordinary attack stat.
     singles = [row.get("total", 0) for row in previews if row.get("slot") is not None]
     single = sum(singles) // len(singles) if singles else strength
+    # In a long fight, casting each drop separately can cost more turns
+    # than building a triple. Re-evaluate after every drop and spend at five.
+    build = (boss and not chosen and not encore and bool(singles)
+             and _build_combo(enemy, player, baseline, orbs, books, single))
     orb_cost = 0 if needs_orbs else max(strength // 10, min(strength, single) // 2)
     long_fight = boss and target > 4 * max(1, strength)
     resistant = boss and bool(singles) and max(singles) * 4 < strength
@@ -407,12 +543,33 @@ def _attack(
     # A full bag blocks further elemental drops. Against the spirits a
     # sustained heal can save several turns of retaliation even when the
     # spell itself does very little damage. Do not overwrite active healing.
-    capacity = player.get("orbCapacity") or 0
-    crowded = (resistant and long_fight and 0 < hp <= .8 * maximum and physical_hp < hp
+    crowded = (resistant and long_fight and 0 < hp < maximum and physical_hp < hp
                and capacity >= 5 and len(orbs) >= capacity - 2 and not ward and not encore
                and not enemy.get("regenTurns") and not baseline.get("bannerTurns")
                and not any(baseline.get(k) for k in ("exposed", "charged", "extra"))
                and baseline.get("stance") != "finale")
+    # With no dark or lightning a full bag can lock out Jack for dozens of
+    # attacks. Use a spare Banner once its first pulse fits, leaving enough
+    # light and ice for a second Banner and the next lightning drop.
+    open_for_drop = clear_ice = spare_dance = False
+    if (crowded and len(orbs) == capacity and target > 12 * basic > 0
+            and hp * 12 <= 11 * maximum and not enemy.get("doubleUses") and not enemy.get("doubleTurns")):
+        stock = Counter(orbs.values())
+        open_for_drop = (stock["light"] >= 5 and stock["ice"] >= 3
+                         and not (stock["dark"] and stock["lightning"]))
+        # A full mixed bag can also stall for dozens of swings. Spend one
+        # Dance if two more and the other two colors of Jack will remain.
+        # Only an actual healing forecast can justify giving up the swing.
+        spare_dance = (min(stock["ice"], stock["fire"]) >= 3 and stock["lightning"] >= 4
+                       and bool(stock["light"]) != bool(stock["dark"])
+                       and ("lightning", "light", "dark") in books)
+        # A full pack of ice can lock out both Dance and Jack for an
+        # entire spirit fight. Block a hit while making room for four
+        # drops. Keep two of Jack's colors for the next missing drop.
+        clear_ice = (stock["ice"] >= 8 and 3 * stock["ice"] >= 2 * capacity
+                     and stock["lightning"] > 0 and not stock["fire"]
+                     and bool(stock["dark"]) != bool(stock["light"])
+                     and hp * 3 > maximum and baseline.get("loss", 0) > 0)
     # Only the native forecast can establish a free swing. Some enemies still
     # deal minimum damage at high defense. A small hit fully offset by this
     # turn's healing is also acceptable, provided health isn't already low.
@@ -424,7 +581,29 @@ def _attack(
               and baseline.get("stance") not in ("ritual", "finale")
               and (not chosen or "slash_preview" in battle))
     budget = _boss_spares(orbs, books) if steady else None
-    spare = _spare_orbs(orbs, books) if conserve else None
+    # A nearly full bag can accept few new drops. A local orb tap takes a
+    # fraction of a regular turn. Price the cast animation and taps separately.
+    crowded_bag = 3 * len(orbs) >= 2 * capacity
+    early_mask = resistant and target >= 8 * basic and len(orbs) >= 9 and 2 * len(orbs) >= capacity
+    stocked = (boss and not encore and not ward and not needs_orbs and basic > 0
+               and capacity >= 6 and (crowded_bag or early_mask)
+               and hp * 3 > maximum > 0 and not enemy.get("mirrorsLeft")
+               and enemy.get("type") != "ashMabel" and not baseline.get("exposed")
+               and not baseline.get("charged") and not baseline.get("extra")
+               and baseline.get("stance") != "finale" and (not chosen or "slash_preview" in battle))
+    # After the first orb tap the UI only returns previews extending the
+    # selected prefix. Keep the same allocation while completing the cast.
+    banner_ready = stocked and resistant and not baseline.get("bannerTurns") and (
+        bool(chosen) or any(row.get("recipe") == "banner" and _safe(row)
+                            and row.get("bannerTurns", 0) >= 2 for row in previews)
+    )
+    meds = player.get("supplies") or {}
+    provisioned = (stocked and resistant and long_fight and enemy.get("type") != "abyssEye"
+                   and physical_hp * 2 >= maximum and baseline.get("loss", 0) * 6 <= hp
+                   and meds.get("tonics", 0) + 2 * meds.get("largeTonics", 0) >= 18)
+    surplus = (_burst_stock(orbs, books, banner_ready=banner_ready, provisioned=provisioned)
+               if stocked else None)
+    spare = _spare_orbs(orbs, books, reserve_volley=battle.get("reserve_volley", False)) if conserve else None
     if spare is not None and not Counter(orbs.get(slot) for slot in chosen) <= spare:
         # The last tap may have exchanged a spare for another color. Keep the
         # original limit so the next snapshot cannot grow it into a bigger cast.
@@ -433,7 +612,21 @@ def _attack(
         # Continue a cast that was started to survive an otherwise costly turn.
         spare = None
 
-    def score(row: dict, slots: list[int]) -> tuple:
+    def burst(row: dict, slots: list[int]) -> int | None:
+        if (surplus is None or not slots or len(orbs) - len(slots) < 3
+                or row.get("remainingHp", 0) < max(maximum // 3, 2 * row.get("loss", 0), physical_hp - maximum // 20)
+                or not Counter(orbs.get(i) for i in slots) <= surplus):
+            return None
+        hit = min(target, _damage(row))
+        book = books.get(tuple(orbs.get(i) for i in slots), {})
+        if not crowded_bag and book.get("id") != "jackMask":
+            return None
+        extra = _followup_damage(book, enemy, basic, hit, target)
+        if 10 * (hit + extra) >= basic * (15 + len(slots)):
+            return extra
+        return None
+
+    def score(row: dict, slots: list[int], extra: int | None) -> tuple:
         damage = _damage(row)
         finish = damage >= target if encore else _finishes(row, target)
         remaining = row.get("remainingHp", hp - row.get("loss", 0))
@@ -444,21 +637,31 @@ def _attack(
             book = books.get(tuple(orbs.get(slot) for slot in slots), {})
             damage += _aura_gain(book, enemy, player)
             if gain > 0 and long_fight and not recovering:
+                # The confirmed enchanted preview can omit the recipe ID.
+                recipe = row.get("recipe") or book.get("id")
                 reserve = _future_healing(book, row, enemy, maximum, gain)
                 # A no-loss Awakening opens five slots even if the last ice
                 # orb is gone and Butterfly Dance can no longer be cast.
-                refill = (crowded and (
+                refill = (crowded and hp <= .8 * maximum and (
                     (reserve > 0 and (gain + reserve) * 8 >= maximum)
-                    or (len(orbs) >= capacity - 1 and not row.get("loss")
-                        and (row.get("recipe") or book.get("id")) == "awakening")
+                    or (len(orbs) >= capacity - 1 and not row.get("loss") and recipe == "awakening")
                 ))
+                if (open_for_drop and recipe == "banner"
+                        and row.get("bannerTurns", 0) >= 2 and gain * 16 >= maximum):
+                    refill = True
+                if (spare_dance and recipe == "butterflyDance"
+                        and len(slots) == 3 and gain * 16 >= maximum):
+                    refill = True
         urgent = hp * 3 <= maximum and ((gain + reserve) * 10 >= maximum or hp <= 2 * baseline.get("loss", 0))
         recovery = (maximum > 0 and gain > 0 and not recovering
                     and (refill or urgent or (reserve > 0 and physical_hp * 3 <= maximum and resistant)))
+        if (clear_ice and row.get("recipe") == "iceRampart" and len(slots) == 4
+                and row.get("loss") == 0 and remaining >= hp):
+            recovery = True
         # With heavily resisted magic a modest edge over the displayed slash
         # can vanish on a critical swing. Keep a full cast in reserve and
         # require two swings' damage unless the spell protects HP or cuts a ward.
-        worthwhile = (not slots or not resistant or basic <= 0 or ward > 0
+        worthwhile = (not slots or not resistant or basic <= 0 or ward > 0 or extra is not None
                       or remaining + reserve - physical_hp >= max(1, maximum // 8)
                       or (len(orbs) >= len(slots) + 5 and _damage(row) >= 2 * basic))
         if needs_orbs:
@@ -478,17 +681,27 @@ def _attack(
                 kept = _remaining_casts(orbs, slots, books)
                 retained = sum(kept[key] > 0 for key in RECOVERY_SPELLS)
         else:
-            value += min(target or damage, damage)
+            value += min(target or damage, damage + (extra or 0))
             if ward:
                 # Reward progress toward unlocking the remaining HP, without
                 # treating the ward as a second independent health bar.
                 value += _ward_cut(enemy, row) * ward // max(ward, target)
         if boss and not finish and len(slots) > 1 and target > damage:
-            value -= (len(slots) - 1) * orb_cost
+            cost = min(orb_cost, basic // 10) if steady and extra is not None else orb_cost
+            value -= (len(slots) - 1) * cost
         survives = not (encore and finish and remaining <= 20 * enemy.get("opening_hit", 0))
         return survives, finish, remaining > 0, recovery, worthwhile, value, -len(slots), retained
 
-    best = score(current, chosen) if current else None
+    best = score(current, chosen, burst(current, chosen)) if current else None
+    # With just three drops, a two-orb recipe can nearly match the plain
+    # three-color attack. Compare the same inventory and the same retaliation
+    # before relaxing the hold for a pair. Named triples keep their effects.
+    mixed = None
+    if build and len(orbs) == 3:
+        mixed = next((v for v in previews if not v.get("recipe") and _safe(v)
+                      and len(v.get("slots") or ()) == 3 and set(v["slots"]) == set(orbs)
+                      and tuple(orbs[i] for i in v["slots"]) not in books
+                      and not _finishes(v, target)), None)
     for row in previews:
         slots = row.get("slots") or [row.get("slot")]
         if (not _safe(row) or len(slots) <= len(chosen) or slots[:len(chosen)] != chosen
@@ -502,9 +715,17 @@ def _attack(
         if (boss and not chosen and len(orbs) == 1 and len(slots) == 1
                 and _hold_single(enemy, current, row, hp, maximum, orbs[slots[0]], books)):
             continue
+        if (build and len(slots) < 3 and not _finishes(row, target)
+                and 4 * _damage(row) <= 5 * single * len(slots)
+                and row.get("remainingHp", 0) < physical_hp + max(1, maximum // 20)):
+            if not (mixed and len(slots) == 2 and row.get("recipe") and _damage(row) >= 4 * basic
+                    and 2 * (_damage(mixed) - _damage(row)) <= basic
+                    and row.get("remainingHp", 0) >= mixed.get("remainingHp", hp)):
+                continue
         if spare is not None and not Counter(orbs.get(slot) for slot in slots) <= spare:
             continue
-        if budget is not None and row.get("remainingHp", 0) <= physical_hp + maximum // 40:
+        extra = burst(row, slots)
+        if extra is None and budget is not None and row.get("remainingHp", 0) <= physical_hp + maximum // 40:
             # Each orb needs a separate tap. Save at least one regular swing
             # per tap, or two if this cast would break the last useful set.
             # Against very large HP pools let efficient bursts spend the set.
@@ -513,7 +734,7 @@ def _attack(
             rate = 2 if spends_reserve and target <= 12 * basic else 1
             if min(target, _damage(row)) < basic * (1 + rate * len(slots)):
                 continue
-        candidate = score(row, slots)
+        candidate = score(row, slots, extra)
         if best is None or candidate > best:
             action = f"orb{slots[len(chosen)]}", row
             best = candidate
@@ -521,7 +742,8 @@ def _attack(
             and action[1].get("slots") and action[1].get("remainingHp", 0) > 0
             and not _finishes(action[1], target) and not baseline.get("extra")
             and not enemy.get("mirrorsLeft")):
-        row = _swap_last_orb(action[1], previews, orbs, books, target)
+        row = _swap_last_orb(action[1], previews, orbs, books, target,
+                             spare=spare if battle.get("reserve_volley") else None)
         action = f"orb{row['slots'][len(chosen)]}", row
     if not boss and action and battle.get("ration_orbs"):
         return economical_cast(battle, orbs, chosen, current, player, books, action, spare)
@@ -628,6 +850,13 @@ def choose_battle(s: dict) -> str | None:
     bonus = displayed.get("extra") or enemy.get("wineTurn") == "ready"
     breakable = interrupt.get("interrupt") or interrupt.get("stance") in ("guard", "charge")
     if interrupt and (enemy.get("mirrorsLeft") or (not bonus and breakable)):
+        # A full bag cannot receive the orb from a break. A confirmed
+        # single-orb kill skips the exposed follow-up and frees one slot.
+        if (not _boss(enemy, displayed) and not enemy.get("orbWard") and not enemy.get("mirrorsLeft")
+                and not progress.get("breakGuidePending") and not enemy.get("breakGuideFollowUp")
+                and not _finishes(interrupt, target_hp) and len(orbs) == player.get("orbCapacity")
+                and (quick := _quick_finish(battle, orbs, [], _books(player), interrupt, 1))):
+            return quick[0]
         if not _risky_break(enemy, displayed, interrupt):
             return "turn.break"
         # Prefer a surviving cast, potion or defensive turn. Keep the

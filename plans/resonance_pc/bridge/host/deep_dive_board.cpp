@@ -107,6 +107,11 @@ const LuaApi &lua_api() {
 
 // All indexes used below are absolute, except the Lua registry pseudo-index.
 // Board fields use raw reads and action limits use the client's own getters.
+struct ScriptCacheKeys {
+  const char *reader;
+  const char *source;
+};
+
 struct LuaView {
   const LuaApi &api;
   LuaState *state;
@@ -126,6 +131,32 @@ struct LuaView {
     api.push_string(state, key);
     api.raw_get(state, parent);
     return top();
+  }
+  // Only cache the compiled chunk, never a session or a snapshot. Registry
+  // entries are local to this Lua state. A bridge reload can supply new code
+  // to an existing state, so compare the actual source before reusing it.
+  int load_script(const char *script, ScriptCacheKeys keys) const {
+    if (!keys.reader || !keys.source)
+      return api.load_string(state, script);
+    const int base = top();
+    const auto cached = field(registry, keys.source);
+    size_t length{};
+    const auto raw = type(cached) == lua_string ? api.string(state, cached, &length) : nullptr;
+    const bool matches = raw && std::string_view(raw, length) == script;
+    restore(base);
+    if (matches && type(field(registry, keys.reader)) == lua_function)
+      return 0;
+    restore(base);
+    if (const int error = api.load_string(state, script); error != 0)
+      return error;
+    const auto reader = top();
+    api.push_string(state, keys.reader);
+    api.push_value(state, reader);
+    api.raw_set(state, registry);
+    api.push_string(state, keys.source);
+    api.push_string(state, script);
+    api.raw_set(state, registry);
+    return 0;
   }
   int at(int parent, int index) const {
     api.raw_get_index(state, parent, index);
@@ -1036,25 +1067,9 @@ nlohmann::json read_combat_snapshot(bool include_piles, bool strategy, const Jso
             {"wait_reason", "lua_state_unavailable"}};
 
   const LuaView lua(lua_api(), state);
-  constexpr auto reader_key = "Aura.Resonance.CombatSnapshot.Reader";
-  constexpr auto source_key = "Aura.Resonance.CombatSnapshot.Source";
-  const auto cached_source = lua.field(registry, source_key);
-  size_t source_length{};
-  const auto source = lua.api.string(state, cached_source, &source_length);
-  const bool source_matches = source && std::string_view(source, source_length) == combat_snapshot_script;
-  lua.restore(lua.original_top);
-  if (lua.type(lua.field(registry, reader_key)) != lua_function || !source_matches) {
-    lua.restore(lua.original_top);
-    if (lua.api.load_string(state, combat_snapshot_script) != 0)
-      throw Error("combat_snapshot_failed", "Could not load the combat snapshot reader");
-    const auto reader = lua.top();
-    lua.api.push_string(state, reader_key);
-    lua.api.push_value(state, reader);
-    lua.api.raw_set(state, registry);
-    lua.api.push_string(state, source_key);
-    lua.api.push_string(state, combat_snapshot_script);
-    lua.api.raw_set(state, registry);
-  }
+  if (lua.load_script(combat_snapshot_script,
+                      {"Aura.Resonance.CombatSnapshot.Reader", "Aura.Resonance.CombatSnapshot.Source"}) != 0)
+    throw Error("combat_snapshot_failed", "Could not load the combat snapshot reader");
 
   lua.api.push_integer(state, include_piles ? 1 : 0);
   lua.api.push_integer(state, strategy ? 1 : 0);
@@ -1167,12 +1182,13 @@ nlohmann::json execute_deep_dive_choice(const nlohmann::json &args) {
 }
 namespace {
 Json execute_panel_script(const Json &args, const char *script, const char *registry_key,
-                           const char *unavailable_code, const char *failed_code) {
+                           const char *unavailable_code, const char *failed_code,
+                           ScriptCacheKeys cache = {}) {
   auto state = current_lua_state();
   if (!state)
     throw Error(unavailable_code, "The game Lua state is unavailable");
   const LuaView lua(lua_api(), state);
-  if (lua.api.load_string(state, script) != 0)
+  if (lua.load_script(script, cache) != 0)
     throw Error(failed_code, "Could not load the panel handler");
   const auto encoded = args.dump();
   lua.api.push_string(state, encoded.c_str());
@@ -1397,7 +1413,8 @@ Json execute_bstower(const Json &args, bool submit) {
   static const auto script = std::string(bstower_prelude) + bstower_input + bstower_fields +
                              bstower_player + bstower_estimates + bstower_snapshot;
   auto result = execute_panel_script(request, script.c_str(), "AuraResonance.BSTower.v1",
-                                     "bstower_unavailable", "bstower_failed");
+                                     "bstower_unavailable", "bstower_failed",
+                                     {"AuraResonance.BSTower.Reader", "AuraResonance.BSTower.Source"});
   if (result.contains("map") && result.at("map").contains("tiles")) {
     auto &tiles = result.at("map").at("tiles");
     if (tiles.is_object() && tiles.empty()) tiles = Json::array();
