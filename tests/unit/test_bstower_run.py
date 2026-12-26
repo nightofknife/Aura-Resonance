@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import deque
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -65,6 +65,79 @@ class Replay:
 @pytest.fixture(autouse=True)
 def skip_poll_delays(monkeypatch):
     monkeypatch.setattr(tower.asyncio, "sleep", AsyncMock())
+
+
+@pytest.mark.parametrize("remaining", [0, 12, 200, 1500, None, -1, "pending"])
+def test_playback_timer_only_schedules_reads(remaining):
+    playing = _fight("saved")
+    playing["ui"].update(playback=True, playback_remaining_ms=remaining)
+    replay = Replay(playing, _fight("saved"), _receipt("saved", completion=True, observerGain=25))
+    run = tower.TowerRun(replay, None, "")
+    result = asyncio.run(run.run(1))
+    assert result["completed_runs"] == 1
+    assert replay.buttons == ["@renew", "turn.slash", "@release"]
+    delay = tower._poll_delay(playing, 0)
+    assert 0 < delay <= 0.45
+    if remaining == 200:
+        assert delay == pytest.approx(0.175)
+    if remaining == 0:
+        assert delay < 0.05
+
+
+@pytest.mark.parametrize(("timers", "advances"), [
+    ([1634, 1567, 1500, 1400, 1334], True),
+    ([1634, 1634, 1634, 1634, 1634], False),
+    ([1634, 1567, 1634, 1567, 1634], False),
+    ([1634, None, 1634, None, 1634], False),
+])
+def test_slow_playback_only_resets_watchdog_on_progress(monkeypatch, timers, advances):
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(tower, "time", clock)
+
+    class SlowReplay(Replay):
+        def read_bstower_snapshot(self, task_id, **kwargs):
+            s = super().read_bstower_snapshot(task_id, **kwargs)
+            clock.monotonic.return_value += 10
+            if s["ui"].get("playback"):
+                s["token"] = 100
+            return s
+
+    frames = [dict(_frame("saved", "battle", playback=True, playback_remaining_ms=ms),
+                   status="waiting", wait_reason="animating") for ms in timers]
+    replay = SlowReplay(*frames, _fight("saved"), _receipt("saved", completion=True))
+    result = asyncio.run(tower.TowerRun(replay, None, "").run(1))
+    if advances:
+        assert result["completed_runs"] == 1
+    else:
+        assert result["reason"] == "no_progress"
+    assert [b for b in replay.buttons if not b.startswith("@")] == (["turn.slash"] if advances else [])
+
+
+def test_playback_rate_uses_samples_from_one_revision_and_only_advances_reads():
+    clock = tower._ProgressClock()
+    s = dict(_frame("saved", "battle", playback=True, playback_remaining_ms=2000), token=10)
+    clock.observe(s, 0, 1)
+    s["token"] = 11
+    s["ui"]["playback_remaining_ms"] = 1200
+    clock.observe(s, 0, 1.4)
+    assert clock.rate == 1
+    s["ui"]["playback_remaining_ms"] = 400
+    clock.observe(s, 0, 1.8)
+    assert clock.rate == pytest.approx(1.5)
+    assert 0.2 < tower._poll_delay(s, 0, clock.rate) < tower._poll_delay(s, 0)
+    s["ui"]["playback_remaining_ms"] = 390
+    clock.observe(s, 0, 2.1)
+    assert clock.rate == 1
+
+
+def test_tower_waits_less_for_local_taps_and_backs_off_during_slow_sync():
+    local = ("orb1", "@bagDown", "@serviceUp", "inv.close", "purchase.plus")
+    assert all(0 < tower._after_action_delay(b) < tower._after_action_delay("turn.slash") for b in local)
+    assert tower._after_action_delay("start") == 0.14
+    assert 0.235 <= tower._after_action_delay("purchase.ok") <= 0.25
+    busy = {"wait_reason": "network_busy", "ui": {"busy": True}}
+    assert 0 < tower._poll_delay(busy, 0) < tower._poll_delay(busy, 2)
 
 
 def test_one_restart_does_not_count_old_receipt_or_replay_a_paid_start():

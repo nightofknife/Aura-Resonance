@@ -16,7 +16,7 @@ from packages.resonance_shared.bstower import BSTOWER_DEFAULTS, DIFFICULTY_NAMES
 
 from ....aura_base.src.platform.contracts import TargetRuntimeError
 from ._bstower_battle import choose_battle
-from ._bstower_events import choose_event, outsider_soul_status
+from ._bstower_events import choose_event, final_room_cleared, outsider_soul_status
 from ._bstower_gear import choose_gear
 from ._bstower_route import choose_route, prepare_move, prepare_route, remember_field_action
 
@@ -24,6 +24,73 @@ from ._bstower_route import choose_route, prepare_move, prepare_route, remember_
 def _check_cancel():
     if is_current_task_cancel_requested():
         raise StopTaskException("冬之塔已停止", success=False)
+
+
+def _playback_remaining(ui: dict) -> float | None:
+    value = ui.get("playback_remaining_ms")
+    if ui.get("playback") and type(value) in (int, float) and value >= 0:
+        return value
+    return None
+
+
+class _ProgressClock:
+    """Track genuine progress and estimate how fast the client plays battle animations."""
+
+    def __init__(self):
+        self.signal = None
+        self.changed_at = 0.0
+        self.remaining = None
+        self.rate = 1.0
+
+    def observe(self, s: dict, done: int, now: float) -> float:
+        ui = s.get("ui") or {}
+        signal = (s.get("token"), s.get("wait_reason"), s.get("scene"), ui.get("animation_ms"), done)
+        remaining = _playback_remaining(ui)
+        if signal != self.signal:
+            self.signal = signal
+            self.remaining = remaining
+            self.changed_at = now
+        elif remaining is not None and self.remaining is not None and remaining < self.remaining:
+            # A fight can advance without a new revision. Only count a new
+            # low, so a frozen or oscillating timer still trips the watchdog.
+            elapsed = now - self.changed_at
+            if elapsed >= 0.1:
+                rate = (self.remaining - remaining) / (1000 * elapsed)
+                # Some clients play two animation milliseconds per real ms.
+                # Only bring reads forward. A slower client keeps its polling cap.
+                self.rate = max(1.0, (self.rate + min(2.5, rate)) / 2)
+            self.remaining = remaining
+            self.changed_at = now
+        elif self.remaining is None:
+            self.remaining = remaining
+        return now - self.changed_at
+
+
+def _poll_delay(s: dict, unchanged: float, rate: float = 1.0) -> float:
+    """Schedule the next read, never an input, using the game's playback clock."""
+    ui = s.get("ui") or {}
+    if ui.get("playback"):
+        remaining = _playback_remaining(ui)
+        if remaining is not None:
+            # Leave room for the next main-thread read. A paused game or
+            # pending server receipt still has to produce a ready snapshot.
+            return max(0.025, min(0.45, remaining / (1000 * rate) - 0.025))
+        return 0.08 if unchanged < 1 else 0.18
+    if ui.get("moving") or s.get("wait_reason") == "network_busy":
+        return 0.055 if unchanged < 0.6 else 0.18
+    return 0.18
+
+
+def _after_action_delay(button: str) -> float:
+    # Local taps and scrolls generally settle on the next frame. A turn
+    # first has to start playback. Keep the paid-start interval unchanged.
+    if button == "purchase.ok":
+        # Session ignores receipt dismissal for the first 235 ms. Both
+        # RPCs can complete in a single frame, so wait out the whole guard.
+        return 0.24
+    if button.startswith("turn.") or button in ("confirmTurn", "start", "restart", "@enter", "retry"):
+        return 0.14
+    return 0.04 if button.startswith("cell") else 0.025
 
 
 def _map_open(s: dict) -> bool:
@@ -74,8 +141,6 @@ class TowerRun:
         self.avoid = set()
         self.last_action = ""
         self.last_walk = None
-        self.last_signal = None
-        self.last_change = time.monotonic()
 
     def _stop_after_round(self) -> bool:
         if not self.stopping and self.cid:
@@ -194,13 +259,14 @@ class TowerRun:
             return choose_event(s)
         if s.get("battle"):
             return choose_battle(s) or choose_event(s)
-        if s["ui"].get("menu") == "inventory" and (gear := choose_gear(s)):
+        cleared = final_room_cleared(s)
+        if not cleared and s["ui"].get("menu") == "inventory" and (gear := choose_gear(s)):
             return gear
         if button := choose_event(s):
             return button
         if not _map_open(s):
             return None
-        if gear := choose_gear(s):
+        if not cleared and (gear := choose_gear(s)):
             return gear
         move = prepare_move(s, self.route_state, choose_route(s))
         if s.get("prepare_guardian") and (button := choose_event(s)):
@@ -363,6 +429,7 @@ class TowerRun:
         return command
 
     async def _loop(self) -> dict:
+        clock = _ProgressClock()
         while True:
             _check_cancel()
             s = await self.bridge.run_async(self.bridge.read_bstower_snapshot, self.run_id,
@@ -384,11 +451,7 @@ class TowerRun:
             if s.get("scene") != "battle" or not ui.get("playback") or s.get("battle"):
                 self.enemy = (s.get("battle") or {}).get("enemy") or {}
             now = time.monotonic()
-            signal = (s.get("token"), s.get("wait_reason"), s.get("scene"), ui.get("animation_ms"), self.done)
-            if signal != self.last_signal:
-                self.last_change = now
-                self.last_signal = signal
-            waiting = now - self.last_change
+            waiting = clock.observe(s, self.done, now)
             if s.get("wait_reason") == "tower_not_open" and waiting > 8:
                 return await self.report("未找到可操作的冬之塔，请打开活动首页或塔内对局。",
                                          "blocked", "tower_not_open")
@@ -413,7 +476,7 @@ class TowerRun:
             if isinstance(command, dict):
                 return command
             if not command:
-                await asyncio.sleep(0.18)
+                await asyncio.sleep(_poll_delay(s, waiting, clock.rate))
                 continue
             key = (s.get("token"), command)
             is_cell = command.startswith("cell")
@@ -477,4 +540,4 @@ class TowerRun:
                 self.avoid.add(int(command[4:]))
             elif result.get("reason") in ("start_unavailable", "wrong_activity", "unsupported_control"):
                 return await self.report(f"未满足游戏操作条件（{command}），已停止。", "blocked", result["reason"])
-            await asyncio.sleep(0.14)
+            await asyncio.sleep(_after_action_delay(command) if result["status"] == "submitted" else 0.14)

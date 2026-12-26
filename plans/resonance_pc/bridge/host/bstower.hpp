@@ -87,6 +87,17 @@ if not obj(session) or not rawequal(getmetatable(session), Session) or not sessi
    session.panelDisabled or session.leaving then return stop('no_live_session', 'unavailable') end
 out.session_source = 'module'
 
+-- A heartbeat only needs the live session and the activity guard. Avoid
+-- copying controls, inventory and equipment just to extend the same lease.
+if args.commit and args.button=='@renew' then
+    if (obj(session.params) or {}).activityId~=86000462 then
+        if tracking.lease and tracking.lease.owner[1]==session then release(tracking.lease) end
+        return reply('changed','wrong_activity')
+    end
+    if renewal(session) then return reply('submitted') end
+    return reply('waiting','background_unavailable')
+end
+
 -- Only copy bounded primitive fields. Data.null is distinct from both nil
 -- and the JSON encoder's sentinel. Positions and floor indices are zero based.
 local function scalar(v)
@@ -164,6 +175,15 @@ ui.confirm = describe(session.confirm,'id kind mode reason')
 ui.nextAction = describe(session.nextAction,action_keys)
 ui.storyBeat = describe(session.storyBeat,'id phase index')
 ui.opening = present(session.opening)
+-- BattlePlayback finishes when age reaches score.duration (milliseconds).
+-- This is a scheduling hint only. Await the live controls even at zero.
+if obj(session.playback) and not session.playback.awaitingRecord then
+    local age=scalar(session.playback.age)
+    local duration=scalar((obj(session.playback.score) or {}).duration)
+    if type(age)=='number' and type(duration)=='number' and age>=0 and duration>=0 then
+        ui.playback_remaining_ms=math.max(0,duration-age)
+    end
+end
 if state and ui.dialogId=='mabelMystery' then
     -- RunItems.trialGift also offers gear. Only this receipt proves a new
     -- soul was given. The inherited ledger can contain legacy tier keys.
@@ -244,7 +264,7 @@ local function stats_with(slot,id)
     local before=sample.equipped[slot]
     sample.equipped[slot]=id
     local values={}
-    for _,key in ipairs({'atk','def','critChance'}) do
+    for _,key in ipairs({'atk','def','critChance','critDamage'}) do
         local ok,value=pcall(rules.stat,sample,key)
         if ok and type(value)=='number' then values[key]=value end
     end
@@ -362,7 +382,7 @@ player.yellowSoulLimit=scalar(((session.data.catalog or {}).rules or {}).yellowS
 -- an inventory or loading rules on a read if the HUD is still being built.
 if rules and type(rules.stat)=='function' then
     player.stats={}
-    for _,name in ipairs({'atk','def','critChance'}) do
+    for _,name in ipairs({'atk','def','critChance','critDamage'}) do
         local ok,value=pcall(rules.stat,state,name)
         if ok then player.stats[name]=scalar(value) end
     end
@@ -391,7 +411,9 @@ out.player = player
 -- Preserve the HUD and progress but do not expand the inventory or grid
 -- until the frame can actually be used for a decision.
 if session.busy or session.pendingArrival or session.pendingDecode then return stop('network_busy') end
-if ui.moving or ui.playback then return stop('animating') end
+if ui.moving or ui.playback or ui.animation or ui.opening_chest or ui.heal_receipt then
+    return stop('animating')
+end
 if args.include_preview then
     if rules and type(rules.tonicHealing)=='function' then
         for key,id in pairs({tonic_heal='tonic',large_tonic_heal='largeTonic'}) do
@@ -430,7 +452,7 @@ if args.include_preview and obj(player.learned) then
     for _,row in ipairs(player.learned) do
         local r=known[row.value]
         if r then
-            row.item=fields(r,'id power healPercent heal effect element rate auraValue auraTurns spellPower regenTurns regenRate')
+            row.item=fields(r,'id power healPercent heal effect element rate auraValue auraTurns spellPower regenTurns regenRate doubleTurns doubleUses repeatLightning spearTurns vulnerableTurns vulnerable immuneTurns groundRate groundTurns reductionTurns')
             row.item.sequence={}
             for i,element in ipairs(r.sequence or r.orbs or {}) do
                 if i>16 then break end
@@ -487,10 +509,27 @@ local floor = obj(state.floors) and obj(state.floors[depth+1])
 if not floor or not obj(floor.grid) then return stop('floor_loading') end
 local tile_fields = 'kind id type color key element value amount hp maxHp atk def first gold level used opened revealed decoration inspectOnly orbLessonGuard mentorSeat kicked read searched firstOrbTeacher writingRead traceRead holeRead nordenHole rabbitKey portalChallenge fifthVisit cellarProp drained ambushCleared'
 tile_fields = tile_fields .. ' usesSpent dropped fragment prisonGate ashTrial gateKey bloodKey returnKey keyExchange spareKeyOrigin guardian noKeyDrop prisonLord owlRenewed deferMasterKey orbWard twentySecondGuest prisonLoot vaultLoot rematch lootClaimed soulClaimed'
-local function owl_damage(row,enemy)
-    if not args.include_preview or not enemy or (row.type~='owl' and not row.prisonLord) then return end
+local function enemy_modifiers(row,enemy)
+    if not args.include_preview or not enemy then return end
     local combat=obj(session.combat)
-    if combat and type(combat.openingHit)=='function' then
+    if combat and type(combat.resistance)=='function' then
+        local ok,value=pcall(combat.resistance,enemy,'critical')
+        if ok and type(value)=='number' then row.crit_resistance=value end
+        -- The HUD cannot change weapons after entering a guardian fight.
+        -- Include its low-HP resistance so the opening rate isn't used for
+        -- the whole encounter. No change to the live enemy or its HP.
+        if row.guardian and not session.battle then
+            local config=obj((obj(session.data) or {}).config) or {}
+            local spec=obj((obj(config.monsters) or {})[row.type]) or {}
+            local resistance=obj(spec.resistance) or {}
+            local later=(obj(resistance.phase) or {}).critical
+            if type(later)=='number' and type(resistance.below)=='number' then
+                row.crit_resistance_below=resistance.below
+                row.crit_resistance_late=later
+            end
+        end
+    end
+    if combat and (row.type=='owl' or row.prisonLord) and type(combat.openingHit)=='function' then
         local ok,v=pcall(combat.openingHit,state,enemy)
         if ok then row.opening_hit=scalar(v) end
     end
@@ -692,7 +731,7 @@ if args.include_map then
             tile.can_transit = scalar(query(world, 'canTransit', shown, p))
             tile.guard = scalar(query(world,'guard',shown,p))
             defense_terms(tile,shown,p,board.exit)
-            if tile.kind=='enemy' then owl_damage(tile,shown) end
+            if tile.kind=='enemy' then enemy_modifiers(tile,shown) end
             local chest = obj(chests[tile.kind])
             if chest then
                 tile.chest_key, tile.chest_cost=scalar(chest.key),shown.ambushCleared and 0 or scalar(chest.keyCount)
@@ -719,10 +758,17 @@ if battle then
     if battle.floor ~= nil and battle.floor ~= depth then return stop('battle_loading') end
     local foe = obj(query(session, 'battleTarget'))
     local info = fields(battle, 'p mode target turn round')
-    info.enemy = fields(foe, tile_fields .. ' enemyHp stance bossNext cooldown breakWait breakGuideFollowUp exposed weakness wineTurn wineUses watchUses firebreakTurns thornCageTurns soulShieldTurns iceRainTurns rimeTurns flashCoronaTurns iceLanceTurns mirrorsLeft regenTurns regenRate')
+    local effects=' doubleTurns doubleUses spearTurns vulnerableTurns immuneTurns groundTurns groundDamage reductionTurns'
+    info.enemy = fields(foe, tile_fields .. ' enemyHp stance bossNext cooldown breakWait breakGuideFollowUp exposed weakness wineTurn wineUses watchUses firebreakTurns thornCageTurns soulShieldTurns iceRainTurns rimeTurns flashCoronaTurns iceLanceTurns mirrorsLeft regenTurns regenRate' .. effects)
     local host = type(battle.p)=='number' and obj(floor.grid[battle.p+1])
     if host and host.type=='ashMabel' and host~=foe then
-        for _,k in ipairs({'wineTurn','wineUses','watchUses','regenTurns','regenRate'}) do info.enemy[k]=scalar(host[k]) end
+        -- Shared effects stay with Mabel as the player targets different
+        -- spirits. Vulnerability and ground damage belong to the target.
+        for _,k in ipairs({'wineTurn','wineUses','watchUses','regenTurns','regenRate',
+                'doubleTurns','doubleUses','spearTurns','firebreakTurns','immuneTurns','soulShieldTurns',
+                'iceRainTurns','flashCoronaTurns'}) do
+            info.enemy[k]=scalar(host[k])
+        end
     end
     local combat=obj(session.combat)
     if args.include_preview and combat and type(combat.remainingUses)=='function' and (host or foe) then
@@ -731,7 +777,7 @@ if battle then
             if ok and type(n)=='number' then info.enemy[k]=scalar(n) end
         end
     end
-    owl_damage(info.enemy,foe)
+    enemy_modifiers(info.enemy,foe)
     local spec = foe and obj(session.data.config.monsters[foe.type])
     if spec and not info.enemy.weakness then info.enemy.weakness=scalar(spec.weakness) end
     info.active = fields(state.activeBattle, 'p target turn enemyHp phase')

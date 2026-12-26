@@ -118,6 +118,19 @@ Python 服务 `read_bstower_snapshot(run_id, include_map=True, include_preview=T
   `error` 或 `unavailable` 表示该项没有有效预测。预测不保证按钮可用、实际暴击或闪避结果，也不代表整场战损。
 - 已选球时可用 `battle.slash_preview` 与空选球斩击比较。`battle.orb_previews` 另外列出单球、同色和混色组合、已学法术的预测。相同颜色的单球只取一个代表，
   组合保留实际的零基槽位数组 `slots`。最多保留 64 组。若超出传输上限，优先保留当前回合和道具预测。
+- 已学配方的 `item` 和 `battle.enemy` 可分别给出施法后获得与当前剩余的增益。
+  `doubleUses` 按普攻次数消耗，`doubleTurns` 与 `spearTurns` 按回合计算。第 27 层切换目标时，
+  共享的增伤、持续回复和道具次数取自梅贝尔，易伤与地面效果取自当前召唤物。
+- 面板 `player.stats` 和装备 `statBonus` 可读取 `critDamage`。敌人的 `crit_resistance` 来自
+  原生战斗模块。守卫地图格还可提供 `crit_resistance_below` 和 `crit_resistance_late`，
+  分别表示阶段切换时的剩余生命百分比和切换后的暴击抗性。字段缺失时保留常规装备评分。
+- 等待战斗演出时，`ui.playback_remaining_ms` 取自游戏播放进度。等待回执或缺少计时时可省略。
+  任务根据倒计时的下降速度安排下一次读取，同一观察令牌下只有更低的剩余时间才算演出有进展。
+  即使已归零，也要等新的可操作快照。移动、开箱和回血回执期间同样暂停输入。
+- `ui.sound_suspended`、`ui.sound_voices`、`ui.sound_idle` 分别记录冬之塔音效的挂起状态、已分配到播放队列和空闲的声音实例数。
+  当前实例由任务接管且音效挂起时，跳过新增短音效，避免切回前台时集中补播。`ui.background_cues_skipped` 是本次接管期间跳过的次数。
+  回前台、释放、超时或切换活动时恢复原方法。此处理不修改全局音量、静音设置或背景音乐。
+- 冬之塔脚本按 Lua 状态和源码缓存编译结果。每次观察重新读取游戏数据，续期只校验当前活动和接管身份，不展开地图或战斗预测。
 
 `execute_bstower_action(run_id, snapshot, button, request_id)` 只向同一桥接会话提交单次操作。
 宿主在游戏主线程重新核对界面、对局与观察令牌，响应 `submitted`、`changed` 或 `waiting`。

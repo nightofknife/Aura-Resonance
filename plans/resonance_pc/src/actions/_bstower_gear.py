@@ -39,6 +39,44 @@ def _counter_savings(s: dict, item: dict, defense: int) -> float:
     return 0 if not weight else value * min(1, 8 / weight)
 
 
+def _critical_gain(s: dict, item: dict) -> float | None:
+    """Extra expected slash damage from weapon crits in long, magic-resistant fights."""
+    if item.get("slot") != "weapon" or s.get("floor") not in (24, 27):
+        return None
+    player = s.get("player") or {}
+    stock = player.get("supplies") or {}
+    if (stock.get("tonics", 0) + 2 * stock.get("largeTonics", 0) < 12
+            or player.get("hp", 0) * 2 < player.get("max_hp", 0)):
+        return None
+    target = next((t for t in (s.get("map") or {}).get("tiles") or ()
+                   if t.get("kind") == "enemy" and t.get("guardian") and t.get("hp", 0) > 0
+                   and t.get("type") in ("worm", "abyssEye")), {})
+    resist = target.get("crit_resistance")
+    if resist is None or "def" not in target:
+        return None
+    # A worm at 64,000 HP initially resisted 20% of crits, then 45% for
+    # the last 40% of its health. The weapon must last through both phases.
+    below = target.get("crit_resistance_below", 0)
+    if 0 < below <= 100:
+        threshold = (target.get("maxHp") or target["hp"]) * below / 100
+        resist += (target.get("crit_resistance_late", resist) - resist) * min(1, threshold / target["hp"])
+    stats = player.get("stats") or {}
+    worn = next((row.get("item") or {} for row in player.get("equipped") or ()
+                 if row.get("key") == "weapon"), {})
+    current, bonus = worn.get("statBonus") or {}, item.get("statBonus") or {}
+    fields = ("atk", "critChance", "critDamage")
+    if not all(key in stats and key in current and key in bonus for key in fields):
+        return None
+    # Subtract the worn item first so re-evaluating after the switch has
+    # the same baseline. Actual criticals and killing blows are never assumed.
+    attack, chance, power = (stats[k] - current[k] for k in fields)
+    base = max(0, attack - target["def"])
+    damage = max(0, attack + bonus["atk"] - target["def"])
+    rate = max(0, min(100, chance + bonus["critChance"]))
+    gain = damage * rate * (power + bonus["critDamage"]) - base * chance * power
+    return gain * (100 - max(0, min(100, resist))) / 1_000_000
+
+
 def gear_score(item: dict, s: dict | None = None) -> tuple[float, float]:
     """Favor defense and permanent damage reduction during long fights."""
     stats = item.get("statBonus") or {}
@@ -54,8 +92,10 @@ def gear_score(item: dict, s: dict | None = None) -> tuple[float, float]:
     attack = stats.get("atk", item.get("effectiveAtk", item.get("atk", 0)))
     defense = stats.get("def", item.get("def", 0))
     critical = stats.get("critChance", item.get("critChance", 0) + traits.get("crit", 0))
-    score = (3 * attack + 6 * defense + item.get("maxHp", 0) / 20
-             + critical + (item.get("critDamage", 0) + traits.get("criticalPower", 0)) / 5
+    crit_gain = _critical_gain(s, item) if s else None
+    crit_score = (3 * crit_gain if crit_gain is not None else
+                  critical + (item.get("critDamage", 0) + traits.get("criticalPower", 0)) / 5)
+    score = (3 * attack + 6 * defense + item.get("maxHp", 0) / 20 + crit_score
              + hp_bonus - 4 * hp_penalty + 3 * item.get("hitReduction", 0)
              + traits.get("refund", 0) / 2
              + (item.get("guardBonus", 0) + item.get("evadeBonus", 0)) / 2)
@@ -91,6 +131,10 @@ def choose_gear(s: dict) -> str | None:
     worn = {row["key"]: row for row in player.get("equipped") or ()}
     for slot in ("armor", "weapon", "head", "ring"):
         if tab and slot != tab:
+            continue
+        if (slot == "weapon" and s.get("supply_depth", 0) >= 25
+                and s.get("floor", 0) + 1 < s["supply_depth"] and slot in worn):
+            # Keep the guardian loadout at a lower camp, including at the smith.
             continue
         candidates = [row["item"] for row in player.get("gear") or ()
                       if (row.get("item") or {}).get("slot") == slot]

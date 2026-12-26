@@ -5,22 +5,15 @@ from collections import Counter
 from heapq import heappop, heappush
 from typing import NamedTuple
 
-from ._bstower_events import ground_orb_trade
+from ._bstower_events import (
+    NERO_SHIELD_PRICE, final_room_cleared, forge_ready, ground_orb_trade, needs_nero_shield, orb_shortage,
+)
 from ._bstower_reserve import opening_spell_cost, ration_orbs, recovery_casts
 from ._bstower_supply import camp_choices, continue_trip, observe_camps, start_trip
 
 
 _WALK_ON = {'key', 'gem', 'orb', 'potion', 'orbCase', 'soulFragment', 'up', 'down'}
 _VENDORS = {'merchant', 'polarBear', 'mabelRest', 'livia', 'whiteCrow'}
-
-
-def _forge_ready(player: dict) -> bool:
-    weapon = next((row for row in player.get('equipped') or () if row.get('key') == 'weapon'), {})
-    item = weapon.get('item') or {}
-    if not weapon.get('value') and not item:
-        return False
-    return (item.get('forged', 0) < item.get('forgeLimit', 5)
-            and player.get('gold', 0) >= item.get('forgeCost', 64))
 
 
 class _GuardianSetup(NamedTuple):
@@ -235,6 +228,16 @@ def prepare_route(s: dict, state: dict) -> None:
     if 'sweep_to' in state:
         s['sweep'] = True
     _remember_shops(s, state)
+    # A resumed task or an interrupted walk can already be at checkout.
+    # Reserve only matching pickups we can walk to on the way out.
+    ui = s['ui']
+    s.pop('shop_pickups', None)
+    if ui.get('service_tab') == 'buySupplies' or ui.get('purchase') or ui.get('vendor'):
+        # Resuming at a lower shop loses the old in-memory trip, but the
+        # lit return camp is still visible on this floor.
+        returning = state.get('trip') or floor < deepest and board.get('campLit')
+        camp = board.get('camp_position') if returning else None
+        s['shop_pickups'] = [board['tiles'][p]['element'] for p in _orb_stops(s, camp)]
     if 'travel' in state:
         source, destination = state['travel']
         if floor == source:
@@ -246,6 +249,16 @@ def prepare_route(s: dict, state: dict) -> None:
         else:
             state.pop('travel')
     if state.get('trip'):
+        s.pop('camp_pickups', None)
+        pickup = state['trip'].get('pickup')
+        if pickup and pickup[0] == floor:
+            p = pickup[1]
+            # The remembered floor may have changed during travel. Recheck
+            # the exact color, distance and unobstructed return to the camp.
+            stops = _orb_stops(s, board.get('camp_position'))
+            if p in stops and stops[p][1] <= 2:
+                s['camp_pickups'] = {p: board['tiles'][p]['element']}
+            state.get('camp_orbs', {}).pop(floor, None)
         continue_trip(s, state)
     if (s.get('sweep') and floor in unfinished and not state.get('travel')
             and not state.get('trip') and not camp_choices(s)):
@@ -254,6 +267,12 @@ def prepare_route(s: dict, state: dict) -> None:
         state.pop('preparing', None)
         if ration_orbs(s, state.get('shelves') or {}):
             s['battle']['ration_orbs'] = True
+        elif 17 <= floor <= 21 and (s.get('difficulty_index') or 0) >= 3:
+            player = s['player']
+            supplies = player.get('supplies') or {}
+            if (player.get('hp', 0) * 3 >= 2 * player.get('max_hp', 0) > 0
+                    and supplies.get('tonics', 0) + 2 * supplies.get('largeTonics', 0) >= 8):
+                s['battle']['reserve_volley'] = True
         return
     if s['ui'].get('menu') == 'inventory' and state.get('preparing') == (floor, s.get('pos')):
         s['prepare_guardian'] = True
@@ -285,12 +304,30 @@ def remember_field_action(s: dict, state: dict, button: str) -> None:
 
 def prepare_move(s: dict, state: dict, command: str | None) -> str | None:
     """Prepare immediately before a dangerous move, after picking up safe local upgrades."""
-    if s.get('target_floor') is not None or s.get('supply_store') is not None or state.get('trip'):
-        return command
     board = s['map']
     dest = int(command[4:]) if command and command.startswith('cell') else None
     tile = board['tiles'][dest] if dest is not None else {}
     kind = tile.get('interaction') or tile.get('kind')
+    if board.get('campLit') and kind in ('up', 'campfire', 'down'):
+        # A full bag on the first ascent may leave ingredients by a shop.
+        # Only use these hints to rank viable shops, never as inventory.
+        # Re-read the map and recheck the walk after travel.
+        camp = board.get('camp_position')
+        if type(camp) is int and 0 <= camp < 64:
+            # One optional stop per paid trip, within two steps of a lit
+            # camp. A full bag now may have room after the next guardian.
+            near_camp = _orb_stops(s, camp, origin=camp)
+            state.setdefault('camp_orbs', {})[s['floor']] = {
+                p: (board['tiles'][p]['element'], steps)
+                for p, (_, steps) in near_camp.items() if steps <= 2
+            }
+            for p, t in enumerate(board['tiles']):
+                if t['kind'] in _VENDORS:
+                    nearby = _orb_stops(s, p, origin=camp)
+                    state.setdefault('shop_orbs', {})[s['floor'], p] = Counter(
+                        board['tiles'][q]['element'] for q in nearby)
+    if s.get('target_floor') is not None or s.get('supply_store') is not None or state.get('trip'):
+        return command
     leaving = kind == 'up'
     guardian = bool(s.get('blocked_guardian') or tile.get('guardian') or tile.get('portalChallenge')
                     or tile.get('prisonLord') or tile.get('ashTrial')
@@ -531,6 +568,59 @@ def _approach_risks(s: dict, targets: dict) -> set[int]:
         onward = _routes(tiles, q, steps, {}, 1)
         danger.update(p for p, (n, first, _) in onward.items() if first is None and length + n == steps[p])
     return danger
+
+
+def _orb_stops(s: dict, destination: int | None, *, origin: int | None = None) -> dict[int, tuple[int, int]]:
+    """Price a free pickup by extra walking to the shop or back to the camp."""
+    board = s['map']
+    pos = s.get('pos') if origin is None else origin
+    if (type(pos) is not int or not 0 <= pos < 64 or s.get('battle') or board.get('terminalRoom') or board.get('cellar')
+            or _trigger_squares(board) or board.get('openingLessonRoute')):
+        return {}
+    tiles = board['tiles']
+    avoid = s.get('avoid_cells') or ()
+    spots = {p: 1 for p, t in enumerate(tiles)
+             if t['kind'] == 'orb' and t.get('interaction', 'orb') == 'orb' and t.get('element') and t.get('can_transit')
+             and t.get('anchor', p) == p and type(t.get('guard')) is not int and p != pos and p not in avoid}
+    if not spots:
+        return {}
+    # Passing only pickup/goal scores to _routes forbids crossing a door
+    # or an enemy, regardless of our keys and estimated damage.
+    if type(destination) is not int or not 0 <= destination < 64:
+        destination = pos
+    paths = _routes(tiles, pos, {**spots, destination: 1}, {}, 1)
+    if destination not in paths:
+        return {}
+    onward = paths if destination == pos else _routes(tiles, destination, spots, {}, 1)
+    direct = paths[destination][0]
+    return {p: (extra, paths[p][0]) for p in spots.keys() & paths.keys() & onward.keys()
+            if (extra := paths[p][0] + onward[p][0] - direct) <= 8}
+
+
+def _orb_before_supply(s: dict, destination: int) -> int | None:
+    """A committed supply trip normally overrides every pickup on that floor."""
+    tiles = s['map']['tiles']
+    tile = tiles[destination]
+    transfer = s.get('target_floor') is not None and tile['kind'] in ('campfire', 'down')
+    if not (transfer or tile['kind'] in _VENDORS):
+        return None
+    needs = orb_shortage(s)
+    player = s['player']
+    room = (player.get('orbCapacity') or 0) - len(player.get('orbs') or ())
+    # A supply run can finish its shopping list with several empty slots.
+    # Pick up a neighboring orb on the way back, without taking the space
+    # needed for missing colors or initiating another camp visit.
+    returning = (transfer and s.get('supply_depth') and s['target_floor'] > s['floor']
+                 and room > len(needs) + 1)
+    if not needs and not returning:
+        return None
+    stops = _orb_stops(s, destination)
+    eligible = [p for p in stops if tiles[p]['element'] in needs]
+    if eligible:
+        return min(eligible, key=lambda p: (stops[p], needs.index(tiles[p]['element']), p))
+    if returning:
+        return min((p for p in stops if stops[p][0] <= 2), key=lambda p: (stops[p], p), default=None)
+    return None
 
 
 def _free_heal_target(s: dict, *, allow_full: bool = False) -> int | None:
@@ -776,8 +866,12 @@ def _priorities(s: dict, tiles: list, losses: dict, opening: dict | None = None)
     )
     keys = player.get('keys') or {}
     orbs = player.get('orbs') or ()
-    full = len(orbs) >= (player.get('orbCapacity') or 999) and not learning
+    slots = (player.get('orbCapacity') or 999) - len(orbs)
+    full = slots <= 0 and not learning
     wanted, surplus = ground_orb_trade(s) if full else (set(), {})
+    # Prefer the nearest orb unless taking it could crowd out a needed color.
+    limited = 0 < slots < sum(t['kind'] == 'orb' for t in tiles)
+    missing = set(orb_shortage(s)) if limited else set()
     locks = _route_locks(board)
     reserved = Counter(tiles[p].get('color') for p in locks)
     farming, upgrade, heal = _loss_limits(s)
@@ -906,7 +1000,9 @@ def _priorities(s: dict, tiles: list, losses: dict, opening: dict | None = None)
         elif kind == 'orb':
             if full and (not surplus or tile.get('element') not in wanted):
                 continue
-            score = 250 if learning and p == tutorial.get('orb') else 160
+            score = 165 if tile.get('element') in missing else 160
+            if learning and p == tutorial.get('orb'):
+                score = 250
         elif kind in ('fallenHero', 'bloodWriting', 'karlLetter', 'storyDiary', 'lievBear',
                       'nordenWatch', 'rabbitDrop', 'bearDrop'):
             if tile.get('searched') or tile.get('read') or tile.get('writingRead'):
@@ -957,7 +1053,7 @@ def _priorities(s: dict, tiles: list, losses: dict, opening: dict | None = None)
             if p in (s.get('visited_shops') or ()):
                 continue
             score = 96 if tile.get('fifthVisit') or player.get('gold', 0) >= 20 else 30
-            if kind in ('mabelRest', 'polarBear') and _forge_ready(player):
+            if kind in ('mabelRest', 'polarBear') and forge_ready(s):
                 score = 125
             if kind == 'whiteCrow' and (player.get('supplies') or {}).get('candies'):
                 score = 135
@@ -1022,9 +1118,15 @@ def _fast_candidates(s: dict, targets: dict, candidates: dict, losses: dict) -> 
                      if not t.get('prisonLord')))
     stock = player.get('supplies') or {}
     healing = stock.get('tonics', 0) + 2 * stock.get('largeTonics', 0)
+    # The late shield needs 49 candies and cuts damage on every hit.
+    # Skipping all rabbit drops saves a few walks but can cost the shield.
+    need_candy = stock.get('candies', 0) < NERO_SHIELD_PRICE and needs_nero_shield(player)
     floor = s.get('floor', 0)
     low_healing = healing < (18 if floor >= 19 else 10 if floor >= 12 else 6)
     low_orbs = len(player.get('orbs') or ()) < min(6, player.get('orbCapacity') or 6)
+    ingredients = set(orb_shortage(s))
+    returning = floor < (s.get('progress') or {}).get('deepest', floor) and board.get('campLit')
+    on_return = _orb_stops(s, board.get('camp_position')) if returning and ingredients else {}
     locks = Counter(tiles[p].get('color') for p in _route_locks(board))
     missing = locks - Counter(player.get('keys') or {})
     for p in candidates:
@@ -1039,6 +1141,8 @@ def _fast_candidates(s: dict, targets: dict, candidates: dict, losses: dict) -> 
             keep.add(p)
         elif _rabbit_reward(t) or kind in ('campfire', 'gearDrop', 'mabel') or t.get('fifthVisit'):
             keep.add(p)
+        elif kind == 'rabbitDrop' and t.get('id') == 'candy' and need_candy and targets[p][1] is None:
+            keep.add(p)
         elif kind == 'altar' or t.get('cellarProp') == 14:
             keep.add(p)
         elif kind == 'mabelRest' and board.get('campLit'):
@@ -1048,18 +1152,40 @@ def _fast_candidates(s: dict, targets: dict, candidates: dict, losses: dict) -> 
             keep.add(p)
         elif kind in ('key', 'bloodWriting') and (nearby or t.get('bloodKey') or t.get('color') in missing):
             keep.add(p)
+        elif kind in ('fallenHero', 'karlLetter'):
+            # A search can pay for two orbs without the mimic risk of a
+            # chest. Collect nearby finds before the late weapon upgrade.
+            if (floor < 24 and (s.get('difficulty_index') or 0) >= 3
+                    and not returning and steps <= 2 and targets[p][1] is None):
+                keep.add(p)
+                # Passing an adjacent letter for a gem can put it outside
+                # the two-step search radius. Leave urgent objectives first.
+                if (steps <= 1 and not hurt and not s.get('prepare_guardian')
+                        and floor >= (s.get('progress') or {}).get('deepest', floor)):
+                    score, distance, order = candidates[p]
+                    candidates[p] = (max(score, 251), distance, order)
         elif kind in ('gem', 'orbCase', 'soulFragment') or kind == 'book' and (nearby or danger or floor < 9):
             keep.add(p)
-        elif kind in ('orb', 'bearDrop') and (nearby or (danger and low_orbs)):
+        elif kind in ('orb', 'bearDrop') and (nearby or (danger and low_orbs)
+                                             or kind == 'orb' and (low_orbs or steps <= 4 or p in on_return)
+                                             and t.get('element') in ingredients):
             keep.add(p)
-        elif kind == 'goldChest' and (floor < 9 or nearby and p in route):
-            keep.add(p)
+        elif kind == 'goldChest':
+            # Short routes can reach the last market almost broke. Take
+            # a nearby unlocked chest without adding a fight or a key to
+            # the approach. Leave room for a mimic in the chest itself.
+            cheap_gold = (9 <= floor < 22 and (s.get('difficulty_index') or 0) >= 3
+                          and not hurt and not returning and not t.get('chest_cost')
+                          and steps <= 3 and targets[p][1] is None
+                          and (low_healing or low_orbs or player.get('gold', 0) < 250))
+            if floor < 9 or nearby and p in route or cheap_gold:
+                keep.add(p)
         elif kind == 'enemy' and floor < 9 and low_healing and losses[p] <= .04 * hp:
             keep.add(p)
-        elif kind in ('mabelRest', 'polarBear') and _forge_ready(player):
+        elif kind in ('mabelRest', 'polarBear') and forge_ready(s):
             keep.add(p)
         elif kind == 'whiteCrow':
-            if stock.get('candies', 0) >= 49:
+            if stock.get('candies', 0) >= NERO_SHIELD_PRICE and needs_nero_shield(player):
                 keep.add(p)
         elif kind in _VENDORS and (hurt or missing or low_healing or (danger and low_orbs)):
             keep.add(p)
@@ -1217,6 +1343,13 @@ def choose_route(s: dict) -> str | None:
             s['blocked_guardian'] = next(iter(deferred.values()))
             return None
         return _approach_exit(s)
+    # A scripted HP drop after the Eye can otherwise send the hero all
+    # around the empty room. Keep the rescue, persistent rewards and exit.
+    if final_room_cleared(s):
+        finish = {p: rank for p, rank in candidates.items()
+                  if tiles[p]['kind'] not in ('potion', 'spring', 'gem', 'orb', 'orbCase', 'altar')}
+        if any(tiles[p]['kind'] in ('ironMaiden', 'mabel', 'up') for p in finish):
+            candidates = finish
     # Keep the proven tutorial, recovery, resupply and scripted finale routes
     # in every mode. Both alternatives only rank already legal interactions.
     strategy = s.get('strategy', 'balanced')
@@ -1225,4 +1358,6 @@ def choose_route(s: dict) -> str | None:
             and not s['map'].get('terminalRoom') and not s['map'].get('openingLessonRoute')
             and not (s.get('floor') == 0 and (s.get('progress') or {}).get('firstOrbLesson'))):
         candidates = _fast_candidates(s, targets, candidates, losses)
-    return f"cell{max(candidates, key=candidates.get)}"
+    target = max(candidates, key=candidates.get)
+    pickup = _orb_before_supply(s, target)
+    return f"cell{pickup if pickup is not None else target}"

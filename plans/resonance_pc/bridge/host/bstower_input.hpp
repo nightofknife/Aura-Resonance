@@ -8,8 +8,40 @@ inline constexpr auto bstower_input = R"lua(
 local function reply(status, reason)
     return Json.encode({schema=out.schema, request_id=args.request_id, status=status, reason=reason})
 end
+-- Sound:play normally allocates a voice even when suspended. The game skips
+-- paused voices in Sound:update and starts *all* deferred clips on refocus.
+-- The tower normally stops ticking while unfocused, but our lease keeps it
+-- moving. Drop only new suspended cues, before they allocate a clip/source.
+-- Leave the user's mute setting, existing voices and music alone.
+local function background_sound(lease, sound)
+    local old = lease.effects
+    if old then
+        local bus = old.bus[1]
+        if bus and rawequal(bus, sound) then return end
+        if bus and rawget(bus, 'play') == old.filter then
+            rawset(bus, 'play', old.previous)
+        end
+        lease.effects = nil
+    end
+    if not obj(sound) or type(sound.play) ~= 'function' then return end
+    local play = sound.play
+    local bus = setmetatable({sound}, {__mode='v'})
+    local function filter(self, ...)
+        -- A later callback can keep a reference to this wrapper. Let it
+        -- delegate normally after a release or a sound-instance change.
+        if tracking.lease==lease and lease.effects and lease.effects.bus==bus and
+           rawequal(self, bus[1]) and self.suspended then
+            lease.skipped = (lease.skipped or 0) + 1
+            return -- same result as a muted cue
+        end
+        return play(self, ...)
+    end
+    lease.effects = {bus=bus, filter=filter, previous=rawget(sound, 'play')}
+    rawset(sound, 'play', filter)
+end
 local function release(lease)
     if not lease then return end
+    background_sound(lease, nil)
     local owner = lease.owner[1]
     if owner and rawget(owner,'syncForeground') == lease.update then
         rawset(owner,'syncForeground',lease.previous)
@@ -36,10 +68,12 @@ local function renewal(owner)
         lease={owner=setmetatable({owner},{__mode='v'}),task=args.run_id,
                previous=rawget(owner,'syncForeground')}
         lease.update=function(self,enabled)
+            if tracking.lease~=lease then return original(self,enabled) end
             -- Use the same per-frame clock as Session:update. An inactive
             -- client may not advance the static C# time accessor in Lua.
             if enabled==nil then lease.remaining=lease.remaining-clock.unscaledDeltaTime end
             if enabled==false or self.leaving or not self.alive or self.panelDisabled or
+               (obj(self.params) or {}).activityId~=86000462 or
                lease.remaining<=0 or UIManager:GetCurrentPanelURL(true)~='BSTower/UI/BSTower' then
                 release(lease)
                 return original(self,enabled)
@@ -47,7 +81,10 @@ local function renewal(owner)
             -- Foreground play uses the normal session update. When the user
             -- switches away, let the game save and suspend physical input
             -- once, then continue processing tower turns in the background.
-            if enabled~=nil or self:isForeground() or self.exitReady then return original(self,enabled) end
+            if enabled~=nil or self:isForeground() or self.exitReady then
+                if lease.effects then background_sound(lease, nil) end
+                return original(self,enabled)
+            end
             if self.hadTowerFocus then
                 local walking=self.route or self.destination
                 original(self,enabled)
@@ -57,12 +94,15 @@ local function renewal(owner)
                     tracking.interrupted_walk=tracking.last_request
                 end
             end
+            background_sound(lease, self.sound)
             return true
         end
         tracking.lease=lease
         rawset(owner,'syncForeground',lease.update)
     end
     lease.until_ms,lease.remaining=args.issued_ms+3000,3
+    -- An already backgrounded session can receive an input before its next tick.
+    if obj(owner.sound) and owner.sound.suspended then background_sound(lease, owner.sound) end
     return true
 end
 if args.commit and args.button=='@release' then
@@ -94,14 +134,17 @@ local function tower_input(session,state,s,choices)
     local ui=s.ui
     local id=args.button
     ui.background_update=tracking.lease~=nil and tracking.lease.owner[1]==session
+    local sound=obj(session.sound)
+    if sound then
+        ui.sound_suspended=sound.suspended==true
+        if obj(sound.voices) then ui.sound_voices=#sound.voices end
+        if obj(sound.idle) then ui.sound_idle=#sound.idle end
+    end
+    if ui.background_update then ui.background_cues_skipped=tracking.lease.skipped or 0 end
     if tracking.task==args.run_id and tracking.interrupted_walk==tracking.last_request then
         ui.interrupted_walk=tracking.interrupted_walk
     end
     if args.commit and s.activity_id~=86000462 then return reply('changed','wrong_activity') end
-    if args.commit and id=='@renew' then
-        if renewal(session) then return reply('submitted') end
-        return reply('waiting','background_unavailable')
-    end
     local parts={}
     local function append(...)
         for i=1,select('#',...) do
@@ -114,7 +157,7 @@ local function tower_input(session,state,s,choices)
            ui.door,ui.choicePage,ui.storyPage,ui.storyOffset,ui.dialogId,ui.inspected,ui.difficultyIndex,
            ui.opening,ui.completion,ui.receipted,ui.confirming,ui.pending_turn,ui.moving,ui.playback,
            ui.animation,ui.busy,ui.clue_reading,ui.bear_pickup,ui.opening_chest,ui.collecting,
-           ui.retry_collection,session.requestNumber,ui.interrupted_walk)
+           ui.heal_receipt,ui.retry_collection,session.requestNumber,ui.interrupted_walk)
     if state then
         append(state.floor,state.pos,state.hp,state.kills,state.steps,state.gold,state.ending,state.dead)
         if ui.dialogId=='mabelMystery' then
@@ -177,7 +220,10 @@ local function tower_input(session,state,s,choices)
         end
         if not list or type(list.scroll)~='function' then return reply('changed','not_scrollable') end
         tracking.last_request=args.request_id
-        list.scroll(session,id:match('Down$') and 128 or -128)
+        -- Leave overlapping rows between observations. A long weapon list
+        -- can span several thousand pixels, unlike the denser shop rows.
+        local step=id:match('^@bag') and 320 or 224
+        list.scroll(session,id:match('Down$') and step or -step)
         return reply('submitted')
     elseif p then
         if not state or p>=64 or session.menu or session.opening or session.choices or session.encounter

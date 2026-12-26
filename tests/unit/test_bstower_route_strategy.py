@@ -7,6 +7,7 @@ from plans.resonance_pc.src.actions._bstower_route import (
     _battle_cost, _defense_priority, _free_heal_available, _free_heal_target, _route_locks,
     choose_route, prepare_route,
 )
+from plans.resonance_pc.src.actions._bstower_run import TowerRun
 
 
 def _board(strategy="balanced", *, hp=100, depth=6, tonics=10, **fields):
@@ -53,11 +54,56 @@ def test_full_bag_seeks_a_second_healing_cast_and_swaps_the_surplus_color():
     assert choose_route(s) == "cell1"
 
 
+@pytest.mark.parametrize("strategy", ["balanced", "fast"])
+def test_free_light_completes_the_first_star_rain_without_trading_back(strategy):
+    # The high-tier fourth floor had one light next to a full pack.
+    s = _board(strategy, depth=4)
+    s["difficulty_index"] = 4
+    colors = ["ice", "ice", "light", "light", "fire", "fire", "dark", "lightning"]
+    sequence = ["light", "light", "light", "dark", "ice"]
+    s["player"].update(orbCapacity=8, orbs=[dict(key=i + 1, value=c) for i, c in enumerate(colors)],
+                       learned=[dict(value="starRain", item=dict(id="starRain", sequence=sequence))])
+    _place(s, 8, "orb", element="light")
+    assert choose_route(s) == "cell8"
+    rows = [dict(index=i + 1, action=dict(kind="replaceGroundOrb", p=8, slot=i)) for i in range(8)]
+    s["ui"] = {"choices": rows, "controls": [f"choice{i + 1}" for i in range(8)]}
+    assert choose_event(s) in {"choice1", "choice2", "choice5", "choice6"}
+    s["ui"] = {}
+    s["player"]["orbs"][0]["value"] = "light"
+    _place(s, 8, "orb", element="ice")
+    assert choose_route(s) == "cell1"
+    s["player"]["orbs"][0]["value"] = "ice"
+    _place(s, 8, "orb", element="light")
+    s["player"]["learned"].clear()
+    assert choose_route(s) == "cell1"
+
+
 def test_no_orb_exchange_after_the_last_fight():
     s = _board(depth=28, terminalRoom="blood")
     s["player"].update(orbCapacity=24, orbs=[dict(key=i + 1, value="lightning") for i in range(24)])
     _place(s, 8, "orb", element="fire")
     assert choose_route(s) == "cell1"
+
+
+@pytest.mark.parametrize("strategy", ["balanced", "fast", "rewards"])
+def test_eye_rescue_skips_combat_loot_and_unequipped_gear_only_after_clear(strategy):
+    s = _board(strategy, hp=5, depth=28, terminalRoom="blood", exit=2)
+    _place(s, 1, "ironMaiden")
+    _place(s, 2, "up")
+    _place(s, 8, "potion")
+    _place(s, 9, "orb", element="fire")
+    _place(s, 16, "gem", color="blue", gem_gain=3)
+    s["player"].update(orbCapacity=25, gear=[{"item": {"slot": "weapon", "id": "sword", "atk": 90}}])
+    s["ui"]["controls"] = ["gear.weapon", "inv.bag", "cell1", "cell2", "cell8"]
+    run = TowerRun(None, None, "")
+    run.options["strategy"] = strategy
+    assert run.plan(s) == "cell1"
+    _place(s, 1, "empty")
+    assert run.plan(s) == "cell2"
+    _enemy(s, 17, 30, guardian=True, type="abyssEye")
+    assert run.plan(s) == "inv.bag"
+    s["player"]["hp"] = 100
+    assert run.plan(s) == "gear.weapon"
 
 
 def test_full_bag_does_not_break_its_last_spell_for_another_color():
@@ -68,6 +114,106 @@ def test_full_bag_does_not_break_its_last_spell_for_another_color():
     assert choose_route(s) == "cell1"
     s["player"]["orbCapacity"] = 5
     assert choose_route(s) == "cell8"
+
+
+def test_fast_route_collects_accessible_candy_until_the_shield_is_funded():
+    s = _board("fast", depth=11)
+    _place(s, 8, "empty")
+    _place(s, 16, "empty")
+    _place(s, 24, "rabbitDrop", id="candy", can_transit=True)
+    s["player"]["supplies"]["candies"] = 48
+    assert choose_route(s) == "cell24"
+    s["player"]["supplies"]["candies"] = 49
+    assert choose_route(s) == "cell1"
+    s["player"]["supplies"]["candies"] = 0
+    s["player"]["gear"] = [{"value": "neroShield"}]
+    assert choose_route(s) == "cell1"
+    s["player"]["gear"] = []
+    _enemy(s, 16, 65)
+    assert choose_route(s) == "cell1"
+
+
+def test_fast_route_takes_missing_ingredients_on_an_empty_bag_before_leaving():
+    s = _board("fast", depth=14)
+    s["player"].update(orbs=[], orbCapacity=17)
+    for pos in range(8, 56, 8):
+        _place(s, pos, "empty")
+    _place(s, 56, "orb", element="dark")
+    assert choose_route(s) == "cell56"
+    s["player"]["orbs"] = [{"key": i + 1, "value": "dark"} for i in range(7)]
+    assert choose_route(s) == "cell1"
+
+
+@pytest.mark.parametrize("kind", ["fallenHero", "karlLetter"])
+def test_fast_high_tier_searches_nearby_rewards_before_the_late_smith(kind):
+    s = _board("fast", depth=17)
+    s["difficulty_index"] = 4
+    _place(s, 8, "empty")
+    _place(s, 16, kind)
+    assert choose_route(s) == "cell16"
+    s["map"]["tiles"][16]["searched"] = True
+    assert choose_route(s) == "cell1"
+    _place(s, 16, kind)
+    s["map"]["campLit"] = True
+    s["progress"]["deepest"] = 19
+    assert choose_route(s) == "cell1"
+    s["progress"].clear()
+    _enemy(s, 8, 20)
+    assert choose_route(s) == "cell1"
+    _place(s, 8, "empty")
+    _place(s, 16, "empty")
+    _place(s, 24, kind)
+    assert choose_route(s) == "cell1"
+
+
+@pytest.mark.parametrize("kind", ["fallenHero", "karlLetter"])
+def test_fast_high_tier_inspects_adjacent_rewards_before_walking_away_for_gems(kind):
+    s = _board("fast", depth=17, exit=2)
+    s["difficulty_index"] = 4
+    _place(s, 8, kind)
+    _place(s, 1, "gem")
+    _place(s, 2, "up")
+    assert choose_route(s) == "cell8"
+    assert choose_route(s | {"difficulty_index": 2}) == "cell1"
+    assert choose_route(s | {"prepare_guardian": True}) == "cell1"
+    s["player"]["hp"] = 65
+    assert choose_route(s) == "cell1"
+    s["map"]["tiles"][8]["searched"] = True
+    s["player"]["hp"] = 100
+    assert choose_route(s) == "cell1"
+
+
+def test_fast_high_tier_takes_short_cash_detour_before_last_market():
+    s = _board("fast", depth=16, tonics=18)
+    s["difficulty_index"] = 4
+    s["player"].update(gold=140, orbCapacity=18, orbs=[{"value": "fire"}] * 7)
+    _place(s, 8, "empty")
+    _place(s, 16, "empty")
+    _place(s, 24, "goldChest", chest_cost=0)
+    assert choose_route(s) == "cell24"
+    s["player"]["gold"] = 500
+    assert choose_route(s) == "cell1"
+    s["player"]["gold"] = 100
+    s["player"]["hp"] = 65
+    assert choose_route(s) == "cell1"
+    s["player"]["hp"] = 100
+    _enemy(s, 16, 45)
+    assert choose_route(s) == "cell1"
+    _place(s, 16, "empty")
+    _place(s, 24, "empty")
+    _place(s, 32, "goldChest", chest_cost=0)
+    assert choose_route(s) == "cell1"
+
+
+@pytest.mark.parametrize("depth,tier,hp,tonics,expected", [
+    (18, 3, 82, 8, True), (22, 4, 70, 9, True), (21, 4, 63, 10, False),
+    (20, 4, 88, 7, False), (19, 2, 100, 18, False), (23, 4, 100, 9, False),
+])
+def test_only_reserve_volley_on_provisioned_approach_to_high_tier_guardians(depth, tier, hp, tonics, expected):
+    s = _board("fast", hp=hp, depth=depth, tonics=tonics)
+    s.update(difficulty_index=tier, scene="battle", battle={"enemy": {"type": "slime"}})
+    prepare_route(s, {})
+    assert bool(s["battle"].get("reserve_volley")) is expected
 
 
 @pytest.mark.parametrize("strategy", ["balanced", "fast", "rewards"])
@@ -538,6 +684,75 @@ def test_supply_trip_and_store_override_an_upgrade_even_on_fast():
     s.pop("target_floor")
     s["supply_store"] = 9
     assert choose_route(s) == "cell9"
+
+
+@pytest.mark.parametrize("strategy", ["balanced", "fast", "rewards"])
+def test_detour_for_an_ingredient_before_the_store_and_before_leaving(strategy):
+    s = _board(strategy, depth=8, campLit=True, camp_position=0)
+    s["player"]["orbCapacity"] = 12
+    _place(s, 0, "campfire")
+    s["map"]["tiles"][0]["can_transit"] = True
+    _place(s, 1, "merchant")
+    _place(s, 8, "orb", element="lightning")
+    s["supply_store"] = 1
+    assert choose_route(s) == "cell8"
+    s.pop("supply_store")
+    s["target_floor"] = 19
+    assert choose_route(s) == "cell8"
+    s["player"]["orbs"] = [{"value": "lightning"}] * 2
+    assert choose_route(s) == "cell0"
+
+
+@pytest.mark.parametrize("capacity,distance,expected", [(22, 1, "cell8"), (15, 1, "cell0"), (22, 2, "cell0")])
+def test_supply_return_collects_neighbor_only_with_spare_room(capacity, distance, expected):
+    s = _board(depth=8, campLit=True, camp_position=0)
+    s.update(supply_depth=21, target_floor=19)
+    colors = ["light", "dark", "ice", "light", "fire", "lightning"] * 2 + ["light", "dark"]
+    s["player"].update(orbCapacity=capacity, orbs=[{"value": c} for c in colors])
+    _place(s, 0, "campfire", can_transit=True)
+    _place(s, 8, "empty")
+    _place(s, 8 * distance, "orb", element="dark")
+    assert choose_route(s) == expected
+
+
+@pytest.mark.parametrize("reason", ["guard", "enemy", "door", "avoid", "full", "far", "trigger", "own_cell"])
+def test_shopping_detours_never_cost_health_a_key_or_an_excessive_walk(reason):
+    s = _board(depth=8, campLit=True, camp_position=0)
+    s["player"]["orbCapacity"] = 12
+    _place(s, 1, "merchant")
+    s["supply_store"] = 1
+    _place(s, 8, "empty")
+    _place(s, 16, "orb", element="lightning")
+    if reason == "guard":
+        s["map"]["tiles"][16]["guard"] = 0
+    elif reason == "enemy":
+        _enemy(s, 8, 0)
+    elif reason == "door":
+        s["player"]["keys"]["gold"] = 1
+        _place(s, 8, "door", color="gold", available_key="gold")
+    elif reason == "avoid":
+        s["avoid_cells"] = [16]
+    elif reason == "full":
+        s["player"]["orbs"] = [{"value": "light"}] * 12
+    elif reason == "far":
+        for p in (16, 24, 32):
+            _place(s, p, "empty")
+        _place(s, 40, "orb", element="lightning")
+    elif reason == "trigger":
+        s["map"]["exit"] = 9
+        _place(s, 9, "up", base_kind="enemy")
+    else:
+        s["pos"] = 16
+    assert choose_route(s) == "cell1"
+
+
+def test_last_slot_goes_to_the_missing_color_instead_of_a_redundant_orb():
+    s = _board(depth=8)
+    s["player"].update(orbCapacity=6, orbs=[{"value": c} for c in ("fire", "fire", "light", "ice", "fire")])
+    _place(s, 8, "orb", element="fire")
+    _place(s, 1, "empty")
+    _place(s, 2, "orb", element="lightning")
+    assert choose_route(s) == "cell2"
 
 
 @pytest.mark.parametrize("blocker", ["enemy", "door", "wall"])

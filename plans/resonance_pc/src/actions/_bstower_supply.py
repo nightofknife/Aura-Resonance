@@ -1,11 +1,16 @@
 """Camp travel for Winter Tower. One shopping trip per objective, priced from the live shelves."""
 from __future__ import annotations
 
-from ._bstower_events import final_room_cleared, supply_budget, supply_needs
+from collections import Counter
+
+from ._bstower_events import (
+    NERO_SHIELD_PRICE, final_room_cleared, forge_ready, supply_budget, supply_needs, training_budget,
+)
 
 
 _SELLERS = {"livia", "mabelRest", "polarBear", "merchant", "whiteCrow"}
 _SMITHS = {"mabelRest", "polarBear"}
+_ORB_VALUE = 6
 
 
 def camp_choices(s: dict) -> set[int]:
@@ -82,20 +87,17 @@ def _useful(s: dict, kind: str, offers: dict, needs: dict, spare: int) -> int:
         # actual deepest floor, which can be below the upcoming supply depth.
         deepest = max(s["floor"], (s.get("progress") or {}).get("deepest", 0)) + 1
         if (shield.get("locked") or shield.get("owned") or shield.get("depth", 1) > deepest
-                or "neroShield" not in needs or inventory.get("candies", 0) < shield.get("price", 49)):
+                or "neroShield" not in needs or inventory.get("candies", 0) < shield.get("price", NERO_SHIELD_PRICE)):
             return 0
         return 90
     score = 0
     if kind == "mabelRest":
         if "rest" in needs and cash >= (player.get("mabel_heal_cost") or 40):
             score += 75
-        if "level" in needs and spare >= player["level_cost"]:
+        if "level" in needs and spare >= training_budget(s, player["level_cost"]):
             score += 26
-    if kind in _SMITHS and "forge" in needs:
-        weapon = next((w.get("item") or {} for w in player.get("equipped") or ()
-                       if w.get("key") == "weapon"), {})
-        if weapon.get("forgeCost") and weapon["forgeCost"] <= spare:
-            score += 24
+    if kind in _SMITHS and "forge" in needs and forge_ready(s, spare=spare):
+        score += 24
     heals = orbs = 0
     quota = player.get("orbCapacity", 0)
     for item, count in needs.items():
@@ -117,11 +119,11 @@ def _useful(s: dict, kind: str, offers: dict, needs: dict, spare: int) -> int:
     carried = inventory.get("tonics", 0) + 2 * inventory.get("largeTonics", 0)
     if heals:
         score += min(heals, needs.get("tonic", heals)) * 9 + (50 if carried <= 2 else 0)
-    return score + min(orbs, quota) * 6
+    return score + min(orbs, quota) * _ORB_VALUE
 
 
 def _shop_target(s: dict, state: dict, trip: dict) -> tuple[int, int, str] | None:
-    needs = supply_needs(s)
+    needs = supply_needs(s, travel=True)
     spare = s["player"].get("gold", 0) - supply_budget(s)
     available = _destinations(s, state) | {s["floor"]}
     ranked = {}
@@ -130,11 +132,50 @@ def _shop_target(s: dict, state: dict, trip: dict) -> tuple[int, int, str] | Non
             continue
         if floor == s["floor"] and (p in (s.get("visited_shops") or ()) or p in (s.get("avoid_cells") or ())):
             continue
-        utility = _useful(s, kind, state["shelves"].get(kind, {}), needs, spare)
+        offers = state["shelves"].get(kind, {})
+        utility = _useful(s, kind, offers, needs, spare)
         if utility:
-            # Prefer the shop already on this floor, then the fullest match.
-            ranked[floor, p, kind] = (floor == s["floor"], utility, floor, -p)
+            # A partly depleted shelf plus free orbs can cover a whole list.
+            # Apply the shared shop quota to the remaining colors only.
+            nearby = state.get("shop_orbs", {}).get((floor, p), {})
+            remaining = Counter(needs) - Counter({"orb-" + color: n for color, n in nearby.items()})
+            free = sum(needs.values()) - sum(remaining.values())
+            if free:
+                utility = _useful(s, kind, offers, remaining, spare) + _ORB_VALUE * free
+            ranked[floor, p, kind] = (floor == s["floor"], utility, free, floor, -p)
     return max(ranked, key=ranked.get, default=None)
+
+
+def _camp_pickup(s: dict, state: dict, shop: tuple[int, int, str]) -> tuple[int, int, str] | None:
+    """On an existing supply trip, replace a paid ingredient with one short camp stop."""
+    where, seat, kind = shop
+    player = s["player"]
+    if (where == s["floor"] or player.get("hp", 0) * 5 < player.get("max_hp", 0) * 3
+            or not state.get("camp_orbs")):
+        return None
+    needs = supply_needs(s, travel=True)
+    if "rest" in needs:
+        return None
+    stock = state["shelves"].get(kind, {})
+    nearby = state.get("shop_orbs", {}).get((where, seat), {})
+    available = _destinations(s, state) - {where}
+    candidates = []
+    for floor, spots in state["camp_orbs"].items():
+        if floor not in available:
+            continue
+        matches = []
+        for p, (color, steps) in spots.items():
+            item = "orb-" + color
+            offer = stock.get(item) or {}
+            price = offer.get("price")
+            if (steps <= 2 and needs.get(item, 0) > nearby.get(color, 0) and not offer.get("locked")
+                    and offer.get("remaining") != 0 and isinstance(price, (int, float))
+                    and 0 < price <= player.get("gold", 0)):
+                matches.append((steps, p, color))
+        if matches:
+            steps, p, color = min(matches)
+            candidates.append((-len(matches), steps, floor, p, color))
+    return min(candidates)[2:] if candidates else None
 
 
 def start_trip(s: dict, state: dict, phase: str, depth: int) -> bool:
@@ -149,8 +190,11 @@ def start_trip(s: dict, state: dict, phase: str, depth: int) -> bool:
         return False
     trip = {"home": floor, "depth": depth, "seen": set(), "unavailable": set()}
     s["supply_depth"] = depth
-    if not _shop_target(s, state, trip):
+    shop = _shop_target(s, state, trip)
+    if not shop:
         return False
+    if pickup := _camp_pickup(s, state, shop):
+        trip["pickup"], trip["target"] = pickup, shop
     state["prepared"].add(key)
     state["trip"] = trip
     continue_trip(s, state)
@@ -172,6 +216,26 @@ def continue_trip(s: dict, state: dict) -> None:
     if not s["map"].get("campLit"):
         state.pop("trip")
         return
+    if pickup := trip.get("pickup"):
+        where, p, color = pickup
+        if supply_needs(s, travel=True).get("orb-" + color):
+            if where in _destinations(s, state):
+                s["target_floor"] = where
+                return
+            if floor == where and (s.get("camp_pickups") or {}).get(p) == color:
+                s["supply_store"] = p
+                return
+        # Never retry a stale hint or count it as inventory. Re-price the
+        # original shop against the new bag, then resume the usual route.
+        trip.pop("pickup")
+    if (trip.get("target") and not trip.get("at_shop") and not ui.get("choices")
+            and not ui.get("purchase") and not ui.get("service_tab") and not ui.get("vendor")):
+        # The last missing ingredient can be collected either before
+        # teleporting or between the camp and the vendor.
+        kind = trip["target"][2]
+        spare = s["player"].get("gold", 0) - supply_budget(s)
+        if not _useful(s, kind, state["shelves"].get(kind, {}), supply_needs(s, travel=True), spare):
+            trip.pop("target")
     if trip.get("target"):
         where, p, kind = trip["target"]
         if floor != where:
