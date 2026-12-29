@@ -1,6 +1,9 @@
 """Release metadata and smoke commands describe the supported PC runtime."""
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -63,6 +66,16 @@ def test_smoke_reads_chinese_output_in_utf8_or_the_windows_code_page(tmp_path, m
         return validate_release.subprocess.CompletedProcess(args, 0, output.encode(encoding), b"")
     monkeypatch.setattr(validate_release.subprocess, "run", run)
     assert validate_release._run_checked(["probe"], cwd=tmp_path, env={}) == output
+
+
+def test_frozen_cli_entry_prints_utf8_json_on_a_western_windows_pipe(tmp_path):
+    env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONIOENCODING="cp1252", AURA_LOG_ROOT=str(tmp_path / "logs"))
+    proc = subprocess.run(
+        [sys.executable, "-B", "packaging/pyinstaller/aura_cli_entry.py", "tasks", "resonance_pc"],
+        cwd=ROOT, env=env, capture_output=True, timeout=90, check=True,
+    )
+    tasks = json.loads(proc.stdout.decode("utf-8"))
+    assert any(row.get("title") == "冬之塔" for row in tasks)
 
 
 def test_release_smoke_queries_pc_without_executing_game_operations(tmp_path, monkeypatch):

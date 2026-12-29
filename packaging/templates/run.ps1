@@ -19,7 +19,9 @@ try {
     $env:PYTHONUTF8 = "1"
     $env:PYTHONIOENCODING = "utf-8"
     & $runtimeExe @Args
+    $runtimeExitCode = $LASTEXITCODE
 }
 finally {
     Pop-Location
 }
+exit $runtimeExitCode
