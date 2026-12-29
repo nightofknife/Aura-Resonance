@@ -18,9 +18,21 @@ internal static class ProtocolPeer
             ["start_city_id"] = "1", ["arrival_timeout_seconds"] = 1200 };
         var sections = new JsonObject {
             ["workflow"] = new JsonObject { ["task_order"] = new JsonArray("rewards", "trade", "battle", "startup", "close"),
-                ["enabled"] = new JsonArray("rewards", "trade"), ["reward_components"] = new JsonArray("commission_dispatch") },
+                ["enabled"] = new JsonArray("rewards", "trade", "prison_management"),
+                ["reward_components"] = new JsonArray("commission_dispatch") },
             ["game"] = new JsonObject { ["launch_if_not_running"] = false },
-            ["trade"] = trade, ["trade_preview"] = trade.DeepClone(), ["tools"] = new JsonObject(),
+            ["trade"] = trade, ["trade_preview"] = trade.DeepClone(), ["tools"] = new JsonObject
+            {
+                ["prison_management"] = new JsonObject
+                {
+                    ["prison_mode"] = "custom",
+                    ["prison_stages"] = new JsonArray(new JsonObject { ["operation"] = "inspect_people" }),
+                    ["prison_management"] = new JsonObject
+                    {
+                        ["inventory"] = false, ["read_orders"] = false, ["collect_products"] = true, ["max_deliveries"] = 0
+                    }
+                }
+            },
             ["market_proxy"] = new JsonObject(), ["battle"] = new JsonObject(),
             ["settings"] = new JsonObject { ["close_on_failure"] = false, ["target_executable_path"] = @"C:\Parity\Client.exe" }
         };
@@ -78,6 +90,20 @@ internal static class ProtocolPeer
                     result = new { value = saved };
                     break;
                 case "bridge_status": result = new { installed = false }; break;
+                case "history":
+                    const string prisonRef = "tasks:auto_prison_management_pc.yaml:auto_prison_management_pc";
+                    result = new { rows = new object[]
+                    {
+                        new { cid = "wait", task_ref = prisonRef, status = "success", prison_state = "success",
+                            prison_summary = "本轮完成，等待建设结束。",
+                            result_text = "本轮完成，等待建设结束。\n建设及解锁 55,000 · 钱包变化 -55,000\n工票 +200" },
+                        new { cid = "stopped", task_ref = prisonRef, status = "cancelled", prison_state = "cancelled",
+                            prison_summary = "整顿中心经营已取消。", result_text = "整顿中心经营已取消。" },
+                        new { cid = "pending", task_ref = prisonRef, status = "failed",
+                            failure_text = "有未确认操作，请先核对。", prison_summary = "有未确认操作，请先核对。",
+                            result_text = "有未确认操作，请先核对。\n待复核操作  升级设施" }
+                    }};
+                    break;
                 case "run_tool":
                 case "run_workflow":
                     if (active.Count != 0) throw new InvalidOperationException("The UI launched a second action while busy.");
@@ -95,6 +121,23 @@ internal static class ProtocolPeer
                     break;
                 case "test_fail_next_save":
                     rejectNextSave = true;
+                    result = new { };
+                    break;
+                case "test_prison_progress":
+                    active["step"] = "prison_management";
+                    active["cid"] = "prison-" + runNumber;
+                    Event("workflow_step", new { id = "prison_management", state = "running",
+                        workflow_id = active["workflow_id"]!.ToString(), cid = active["cid"]!.ToString(), detail = "开始经营" });
+                    Event("progress", new { step = "prison_management", phase = "event",
+                        workflow_id = active["workflow_id"]!.ToString(), cid = active["cid"]!.ToString(),
+                        name = "task.resonance_pc_auto_prison_management_progress", payload = new { message = "正在核对建设进度" } });
+                    result = new { };
+                    break;
+                case "test_prison_complete":
+                    Event("workflow_step", new { id = "prison_management", state = "success",
+                        workflow_id = active["workflow_id"]!.ToString(), cid = active["cid"]!.ToString(),
+                        detail = "整顿中心本轮完成，等待建设结束。",
+                        result = new { result_text = "整顿中心本轮完成，等待建设结束。\n经验 +30 · 已核实净额 -55,000 铁盟币" } });
                     result = new { };
                     break;
                 case "test_next_step":

@@ -57,11 +57,12 @@ public partial class WorkflowView
         var check = Check("参与");
         check.Margin = new Thickness(0, 0, 7, 0);
         AutomationProperties.SetName(check, $"本轮执行{title}");
-        var edit = Button("编辑", () => OpenStep(key, pointerNavigation, focus: true));
+        var action = key == "prison_management" ? "详情" : "编辑";
+        var edit = Button(action, () => OpenStep(key, pointerNavigation, focus: true));
         edit.MinHeight = 36;
         edit.Margin = new Thickness(0, 0, 6, 0);
         edit.SetResourceReference(StyleProperty, "QuietButtonStyle");
-        AutomationProperties.SetName(edit, $"编辑{title}");
+        AutomationProperties.SetName(edit, key == "prison_management" ? $"查看{title}详情" : $"编辑{title}");
         var up = FlowIconButton("\uE74A", $"上移{title}", () => MoveStep(key, -1));
         var down = FlowIconButton("\uE74B", $"下移{title}", () => MoveStep(key, 1));
         var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };

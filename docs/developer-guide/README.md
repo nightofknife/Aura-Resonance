@@ -19,6 +19,7 @@ This section is for maintaining the Resonance plan, GUI and release package.
 - [Resonance Development](./resonance-development.md)
 - [每日作战执行](./resonance-pc-daily-battle.md)
 - [整顿中心经营任务与参数](./resonance-pc-prison-management.md)
+- [整顿中心全自动经营开发方案](./resonance-pc-prison-auto-plan.md) · [等级、配方、订单与离线试算](./resonance-pc-prison-data.html) · [P0～P6 实现及验证](./resonance-pc-prison-acceptance.md)
 - [整顿中心成品仓取出到车厢方案](./resonance-pc-product-warehouse-transfer-design.md)
 - [领取成品并取货（PC）](./resonance-pc-collect-and-withdraw-products.md)
 - [当前可见监狱成品刷新（PC）](./resonance-pc-visible-prison-products.md)

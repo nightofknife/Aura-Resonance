@@ -12,7 +12,7 @@ from packages.aura_core.observability.runtime_trace import current_activity_id, 
 
 def _read_only(op, args):
     return op in {"status", "deep_dive_board", "combat_snapshot", "island_inventory",
-                  "warehouse_inventory", "player_characters", "recruit_history",
+                  "warehouse_inventory", "player_characters", "recruit_history", "prison_snapshot",
                   "bstower_snapshot", "witches_snapshot"} or (
         op == "island_placement" and args.get("command") == "status"
     ) or (
@@ -29,8 +29,12 @@ def _outcome(op, result):
         omit.add("capabilities")  # Advertised by the handshake.
     if op == "recruit_history":
         omit.add("recruit")
+    if op in {"prison_snapshot", "prison_action"}:
+        omit.add("prison")
     # Some callers consume fields from the returned snapshot in place.
     fields = redact_protocol_fields({k: v for k, v in result.items() if k not in omit})
+    if op in {"prison_snapshot", "prison_action"} and isinstance(result.get("prison"), dict):
+        fields["prison"] = {k: result["prison"][k] for k in ("section", "status", "reason") if k in result["prison"]}
     for key in ("combat", "witches"):
         if isinstance(fields.get(key), dict):
             fields[key].pop("battle_frame", None)
@@ -102,6 +106,9 @@ class BridgeRequestLog:
         context = (current_cid(), current_root_cid())
         parameters = redact_protocol_fields({k: request[k] for k in
             ("args", "viewport", "timeout_ms", "host_instance", "process_created") if k in request})
+        if op == "prison_action":
+            # Character IDs, employee lists, cart contents and journal tokens belong only to user-data.
+            parameters["args"] = {k: args[k] for k in ("command", "panel") if k in args}
         encoded = json.dumps(parameters, sort_keys=True, separators=(",", ":"))
         if len(encoded) > self.max_message_bytes:
             parameters = {"oversized_request_bytes": len(encoded)}

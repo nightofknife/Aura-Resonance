@@ -18,13 +18,14 @@ from packages.aura_core.observability.logging.coordinator import get_session_des
 
 from packages.resonance_desktop.config_repository import TRADE_PREVIEW_REQUEST_KEYS
 from packages.resonance_desktop.battle_progress import BattleExecutionProgress
-from .tasks import TOOLS_BY_REF
+from .tasks import AUTO_PRISON_PROGRESS, TOOLS_BY_REF
 from packages.resonance_desktop.logic import (
     DEEP_DIVE_LOOP_PROGRESS_EVENT,
     PC_CONSCIOUSNESS_DEEP_DIVE_LOOP_TASK_REF,
     PC_CONSCIOUSNESS_DEEP_DIVE_PLANNED_RUN_TASK_REF,
     PC_BATTLE_TASK_REF,
     PC_BSTOWER_TASK_REF,
+    PC_AUTO_PRISON_MANAGEMENT_TASK_REF,
     PC_GAME_NAME,
     PC_TRADE_PREVIEW_TASK_REF,
     PC_TRADE_TASK_REF,
@@ -406,6 +407,13 @@ class RunnerBridge:
             self._consume_events(events)
             read = getattr(runner, "get_run_for_poll", None) or runner.get_run
             run = normalize_run_payload(read(self._current_cid))
+            if (self.current_task_ref == PC_AUTO_PRISON_MANAGEMENT_TASK_REF
+                    and (extract_status(run) in TERMINAL_STATUSES or extract_run_id(run))
+                    and (extract_run_id(run) != self._current_cid
+                         or run.get("task_ref") not in (None, self.current_task_ref))):
+                # Do not relabel a stale visit with the active route's CID or
+                # release this worker's input lock on another task's receipt.
+                raise RuntimeError("整顿中心经营回执与当前任务不匹配。")
             if extract_status(run) in TERMINAL_STATUSES and not run.get("execution_pending"):
                 # The worker can finish between poll_events and get_run. Drain its final
                 # progress before publishing the result or allowing the next workflow step.
@@ -543,7 +551,14 @@ class RunnerBridge:
                 )
             logger.info("[TaskDispatch] phase=request game=%s task=%s input_fields=%s",
                         item["game_name"], item["task_ref"], sorted(item["inputs"]))
-            raw_dispatch = self._task_runner_instance().run_task(
+            runner = self._task_runner_instance()
+            if item["task_ref"] == PC_AUTO_PRISON_MANAGEMENT_TASK_REF:
+                if dispatch_inputs:
+                    raise ValueError("整顿中心自动经营不接受任务参数。")
+                if (not self._use_input_bridge or not self._runner_input_bridge
+                        or isinstance(runner, SubprocessGameRunner) and runner.env_overrides.get("AURA_GUI_INPUT_BRIDGE") != "1"):
+                    raise ValueError("整顿中心自动经营需要使用桥接输入器，当前执行端未启用桥接。")
+            raw_dispatch = runner.run_task(
                 game_name=item["game_name"],
                 task_ref=item["task_ref"],
                 inputs=dispatch_inputs,
@@ -583,6 +598,8 @@ class RunnerBridge:
     def _consume_events(self, events: list[dict[str, Any]]) -> None:
         tool = TOOLS_BY_REF.get(self.current_task_ref)
         stream = tool.progress if tool else None
+        if self.current_task_ref == PC_AUTO_PRISON_MANAGEMENT_TASK_REF:
+            stream = AUTO_PRISON_PROGRESS
         is_battle = (self._current_item or {}).get("task_ref") == PC_BATTLE_TASK_REF and bool(self._current_cid)
         if is_battle and self._battle_execution.cid != self._current_cid:
             self._battle_execution = BattleExecutionProgress(self._current_cid)
@@ -615,6 +632,12 @@ class RunnerBridge:
                         or payload.get("schema") != stream.schema
                         or type(sequence) is not int or sequence <= previous):
                     continue
+                if stream is AUTO_PRISON_PROGRESS:
+                    if not isinstance(payload.get("message"), str) or not payload["message"].strip():
+                        continue
+                    event = {"name": name, "payload": {
+                        key: payload[key] for key in ("schema", "cid", "sequence", "message")
+                    }}
                 self._tool_sequence = sequence
                 self._emit(stream.signal, dict(event))
                 continue

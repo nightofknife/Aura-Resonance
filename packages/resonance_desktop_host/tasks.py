@@ -15,6 +15,9 @@ from packages.resonance_desktop.config_repository import (
     normalize_target_executable_path,
 )
 from packages.resonance_desktop.run_failure import present_run_failure
+from packages.resonance_desktop.workflow_results import (
+    auto_prison_continuation_detail, auto_prison_failure_detail, auto_prison_report,
+)
 from packages.resonance_shared.freight_parameters import (
     jiaozi_planning_cities, validate_fixed_end_city, validate_freight_recovery_thresholds,
 )
@@ -64,6 +67,10 @@ SCUFFLE_PROGRESS = ProgressStream(
 AFFIX_PROGRESS = ProgressStream(
     logic.AFFIX_REFRESH_PROGRESS_EVENT, logic.AFFIX_REFRESH_PROGRESS_SCHEMA, "affixRefreshProgress",
 )
+AUTO_PRISON_PROGRESS = ProgressStream(
+    "task.resonance_pc_auto_prison_management_progress", "resonance_pc.auto_prison_management_progress.v1",
+    "autoPrisonProgress",
+)
 
 
 @dataclass(frozen=True)
@@ -79,7 +86,7 @@ class Tool:
 
 
 TOOLS = (
-    Tool("prison_management", "run", "tasks:run_prison_management_pc.yaml:run_prison_management_pc", "整顿中心经营"),
+    Tool("prison_management", "run", logic.PC_PRISON_MANAGEMENT_TASK_REF, "整顿中心经营"),
     Tool("island_decoration", "restock", "tasks:island_decoration_pc.yaml:restock_island_decoration_pc", "蜃息岛补货并铺设"),
     Tool("island_decoration", "recycle", "tasks:island_decoration_pc.yaml:recycle_island_decoration_pc", "蜃息岛一键回收"),
     Tool("player_data_refresh", "refresh", logic.PC_PLAYER_DATA_REFRESH_TASK_REF, "刷新用户数据", True, "player_data"),
@@ -217,6 +224,12 @@ def _lifecycle_inputs(
     return result
 
 
+def require_auto_prison(settings: Settings, inputs: dict[str, Any]) -> None:
+    if inputs:
+        raise ValueError("自动经营不接受任务参数。请在独立工具中运行日常目标或自定义环节。")
+    settings.require_auto_prison()
+
+
 def prepare_workflow(
     settings: Settings, rows: Any, options: dict[str, Any], *, target_executable_path: str = "",
 ) -> tuple[list[RunRequest], bool]:
@@ -266,9 +279,10 @@ def prepare_workflow(
                     raise ValueError("请至少勾选一个奖励领取环节。")
                 requests.append(RunRequest(logic.PC_REWARD_COLLECTION_TASK_REF, label, rewards, step=step))
             elif step == "prison_management":
-                from packages.resonance_shared.prison_management import prison_workflow_inputs
-                requests.append(RunRequest(logic.PC_PRISON_MANAGEMENT_TASK_REF, label,
-                                           prison_workflow_inputs(inputs, workflow), step=step))
+                if item.keys() - {"id", "inputs"}:
+                    raise ValueError("自动经营不接受其他步骤选项。")
+                require_auto_prison(settings, inputs)
+                requests.append(RunRequest(logic.PC_AUTO_PRISON_MANAGEMENT_TASK_REF, label, step=step))
         except (ValueError, OSError) as exc:
             raise ValueError(f"{label}：{exc}") from exc
     return requests, close_on_failure
@@ -395,6 +409,42 @@ def failure_fields(payload: dict[str, Any], label: str = "") -> dict[str, Any]:
                                                        "next_step": failure.next_step}}
 
 
+def present_auto_prison(data: dict[str, Any], public: dict[str, Any]) -> None:
+    """Present partial work as such. Internal diagnostics never authorize handoff."""
+    receipt = logic.prison_business_result(data, public)
+    data["business"] = receipt
+    status = logic.extract_status(data)
+    if data.get("gui_timeout_cancelled"):
+        message = "整顿中心经营已超时，已停止后续步骤。"
+    elif status == "cancelled" or data.get("gui_soft_stop_requested"):
+        message = "整顿中心经营已取消。"
+        data["prison_state"] = "cancelled"
+    elif data.get("execution_pending"):
+        message = "整顿中心仍在收尾，尚未确认经营结果。"
+    elif status != "success":
+        message = auto_prison_failure_detail(receipt, data.get("failure_text") or "未取得经营回执。")
+    else:
+        try:
+            state, detail = auto_prison_continuation_detail(public)
+        except ValueError as exc:
+            message = auto_prison_failure_detail(receipt, str(exc))
+        else:
+            # The generic presenter classifies success=false as failure, but a
+            # safe partial receipt is an expected outcome of this workflow.
+            data.pop("failure", None)
+            data.pop("failure_text", None)
+            data.update(prison_state=state, prison_summary=detail, result_text=auto_prison_report(receipt, detail))
+            return
+    if receipt.get("pending_action") is not None and "核对" not in message:
+        message += "有未确认的操作，请先核对回执。"
+    if data.get("prison_state") == "cancelled" and receipt.get("pending_action") is None:
+        data.pop("failure", None)
+        data.pop("failure_text", None)
+        data.update(prison_summary=message, result_text=auto_prison_report(receipt, message))
+        return
+    data.update(failure_text=message, prison_summary=message, result_text=auto_prison_report(receipt, message))
+
+
 def history_row(raw: dict[str, Any]) -> dict[str, Any]:
     row = logic.normalize_run_payload(raw)
     identity = " ".join(str(row.get(key) or "") for key in ("task_name", "task_ref", "task_id")).lower()
@@ -406,4 +456,11 @@ def history_row(raw: dict[str, Any]) -> dict[str, Any]:
               "result_text": failure.get("failure_text") or logic.render_result_text(row)}
     if kind in {"trade", "trade_preview"}:
         result["trade_summary"] = logic.trade_result_summary(row)
+    run = row.get("run")
+    identities = (row, row.get("gui_item"), row.get("summary"), run.get("summary") if isinstance(run, dict) else None)
+    if logic.extract_status(row) in logic.TERMINAL_STATUSES and any(
+        "auto_prison_management_pc" in str(source.get(key) or "")
+        for source in identities if isinstance(source, dict) for key in ("task_name", "task_ref", "task_id")
+    ):
+        present_auto_prison(result, logic.extract_final_result(row))
     return result

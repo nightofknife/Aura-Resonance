@@ -67,7 +67,7 @@ public partial class WorkflowView : UserControl
     private static readonly Dictionary<string, string> Titles = new()
     {
         ["startup"] = "进入主界面", ["trade"] = "货运", ["battle"] = "自动战斗",
-        ["rewards"] = "奖励领取", ["prison_management"] = "整顿中心经营", ["close"] = "关闭游戏"
+        ["rewards"] = "奖励领取", ["prison_management"] = "整顿中心自动经营", ["close"] = "关闭游戏"
     };
 
     internal Func<Func<bool>?>? CaptureStartNavigation { get; set; }
@@ -228,7 +228,10 @@ public partial class WorkflowView : UserControl
         if (!selectionRequested) selected = order[0];
         var enabled = config.ContainsKey("enabled") ? Keys(config["enabled"]).ToHashSet() :
             new[] { "startup", "trade", "battle", "close" }.ToHashSet();
-        ApplyPrisonWorkflow(config);
+        // A legacy "enabled" list may only have authorized collection.
+        if (config["auto_prison_enabled"] is not JsonValue consent ||
+            !consent.TryGetValue<bool>(out var approved) || !approved)
+            enabled.Remove("prison_management");
         savedTaskOrder = order.ToArray();
         savedEnabledSteps = order.Where(enabled.Contains).ToHashSet();
         applyingWorkflowConfig = true;
@@ -395,7 +398,11 @@ public partial class WorkflowView : UserControl
 
             var patch = new JsonObject();
             if (orderChanged) patch["task_order"] = Array(taskOrder);
-            if (enabledChanged) patch["enabled"] = Array(enabled);
+            if (enabledChanged)
+            {
+                patch["enabled"] = Array(enabled);
+                patch["auto_prison_enabled"] = enabled.Contains("prison_management");
+            }
             try { await Save(session, "workflow", patch); }
             catch
             {
@@ -487,7 +494,7 @@ public partial class WorkflowView : UserControl
                     await battle.SaveAsync();
                     break;
                 case "rewards": await SaveRewards(Rewards()); break;
-                case "prison_management": await SavePrisonWorkflow(CollectPrisonDrafts()); break;
+                case "prison_management": return;
                 default:
                     var patch = task == "startup" ? Startup() : CloseGame();
                     patch.Remove("round_interval_sec");
@@ -625,7 +632,6 @@ public partial class WorkflowView : UserControl
             var steps = new JsonArray();
             JsonObject? trade = null;
             JsonObject? battleInputs = null;
-            JsonObject? prison = null;
             foreach (var key in keys)
             {
                 validationTask = key;
@@ -652,10 +658,7 @@ public partial class WorkflowView : UserControl
                         }
                         break;
                     case "close": inputs = CloseGame(); break;
-                    case "prison_management":
-                        prison = CollectPrisonDrafts();
-                        inputs = PrisonWorkflowInputs(prison);
-                        break;
+                    case "prison_management": inputs = new JsonObject(); break;
                     default:
                         inputs = Rewards();
                         if (!inputs.Any(x => Flag(x.Value)))
@@ -669,7 +672,6 @@ public partial class WorkflowView : UserControl
             validation = "保存设置";
             if (trade != null) await freight.SaveAsync();
             if (keys.Contains("battle")) await battle.SaveAsync();
-            if (prison != null) await SavePrisonWorkflow(prison);
             await PersistWorkflowOrder();
             if (hostBusy || workflowActive || shuttingDown || session.IsShuttingDown) return;
             orderSaveError = "";
@@ -782,10 +784,6 @@ public partial class WorkflowView : UserControl
         RefreshOverview(canEdit, steps.Length);
         autoLaunch.IsEnabled = forceClose.IsEnabled = canEdit;
         foreach (var option in rewardOptions) option.Check.IsEnabled = canEdit;
-        foreach (var toggle in prisonGoals.Values) toggle.IsEnabled = canEdit;
-        prisonStock.IsEnabled = canEdit;
-        prisonMode.IsEnabled = prisonStages.IsEnabled = canEdit;
-        prisonLimit.IsReadOnly = !canEdit;
         windowTimeout.IsReadOnly = settleRounds.IsReadOnly = gracefulTimeout.IsReadOnly = !canEdit;
         freight.SetEditingEnabled(canEdit);
         battle.SetEditingEnabled(canEdit);
@@ -802,8 +800,9 @@ public partial class WorkflowView : UserControl
         Visible(RetryParameters, loadFailed);
         RetryParameters.IsEnabled = retryingParameters.Length == 0;
         Visible(RetryConfig, !session.ConnectionFailed && !loadedConfig && configError.Length > 0);
+        Visible(SaveParameters, selected != "prison_management");
         SaveParameters.IsEnabled = canEdit && dirty && !autoSaving;
-        var editState = !ready ? "" : workflowActive ? "流程运行中 · 参数只读" :
+        var editState = !ready || selected == "prison_management" ? "" : workflowActive ? "流程运行中 · 参数只读" :
             savingParameters || autoSaving ? "正在保存…" : dirty ? "有未保存修改" : "已保存";
         Visible(EditState, editState.Length > 0);
         Announce(EditState, editState);
@@ -831,14 +830,15 @@ public partial class WorkflowView : UserControl
         steps.Contains("trade") && freight.IsSaving ? "正在保存货运参数。" :
         steps.Contains("trade") && freightError.Length > 0 ? $"货运参数需修正：{freightError}" :
         steps.Contains("rewards") && !Rewards().Any(x => Flag(x.Value)) ? "请选择至少一种奖励。" :
-        steps.Contains("prison_management") ? PrisonValidationError() : "";
+        steps.Contains("prison_management") && !Flag(game["use_input_bridge"])
+            ? "整顿中心自动经营需要在「设置 → 游戏与启动」中开启「使用桥接输入器」。" : "";
 
     private bool ParametersDirty(string task) => task switch
     {
         "trade" => freight.HasUnsavedChanges,
         "battle" => battle.HasUnsavedChanges,
         "rewards" => !JsonNode.DeepEquals(savedRewards, Rewards()),
-        "prison_management" => PrisonDirty(),
+        "prison_management" => false,
         "startup" => autoLaunch.IsChecked != Flag(game["launch_if_not_running"], true) ||
             DifferentNumber(windowTimeout, game["window_timeout_sec"], 90) ||
             DifferentNumber(settleRounds, game["max_settle_rounds"], 300),

@@ -636,7 +636,39 @@ class ResonancePcInputBridgeService:
             if (not isinstance(data, dict) or data.get("schema") != f"resonance_pc.{op}.v1"
                     or data.get("status") not in ("waiting", "ready")):
                 raise TargetRuntimeError(f"{op}_invalid", f"桥接器返回了无效的{label}数据。")
+            if op == "prison_snapshot":
+                data["session_generation"] = self._session_generation
             return data
+
+    def read_prison_snapshot(self, section: str = "summary") -> dict:
+        """Bounded data from the current player's reforming center, never a visitor."""
+        if section not in ("summary", "production", "people", "supply", "panel"):
+            raise TargetRuntimeError("input_parameter_invalid", "未知的整顿中心数据类别。")
+        return self._read_player_snapshot("prison_snapshot", {"section": section}, "prison", "整顿中心")
+
+    def execute_prison_action(self, snapshot: dict, command: str, request_id: str, **params) -> dict:
+        """Dispatch a named UI operation once, bound to this player, panel and session."""
+        if (not self.enabled or not isinstance(snapshot, dict)
+                or snapshot.get("schema") != "resonance_pc.prison_snapshot.v1"
+                or snapshot.get("status") != "ready" or not snapshot.get("panel")
+                or type(snapshot.get("generation")) is not int or not command
+                or len(request_id) != 32 or any(c not in "0123456789abcdef" for c in request_id)):
+            raise TargetRuntimeError("prison_action_invalid", "整顿中心操作缺少已确认的桥接快照。")
+        with target_operation_guard(self.target_runtime), self._lock:
+            self._ready()
+            if not self._capabilities.get("prison_action"):
+                raise TargetRuntimeError("prison_action_unsupported", "请更新整顿中心桥接宿主。")
+            if snapshot.get("session_generation") != self._session_generation:
+                raise TargetRuntimeError("prison_session_changed", "整顿中心桥接会话已变化。")
+            args = dict(params, command=command, request_id=request_id,
+                        panel=snapshot["panel"], generation=snapshot["generation"])
+            reply = self._client.request("prison_action", args, viewport=self._viewport, timeout=5.0)
+            result = reply["result"].get("prison")
+            if (not isinstance(result, dict) or result.get("schema") != "resonance_pc.prison_action.v1"
+                    or result.get("status") not in ("sent", "blocked")
+                    or result.get("request_id") != request_id):
+                raise TargetRuntimeError("prison_action_unknown", "整顿中心操作回执不明，禁止重发。")
+            return result
 
     def read_warehouse_inventory(self, *, items: bool = False, materials: bool = False, equipment: bool = False) -> dict:
         """Read selected Depot categories together while the warehouse is open."""

@@ -1,0 +1,14 @@
+auto_prison_management_pc:
+  meta:
+    role: orchestration
+    domain: 整顿中心
+    title: 整顿中心自动经营
+    description: 仅使用桥接。从列车主界面开始，核对账号进度、规划升级或满级净收益，执行后保存。会消耗铁盟币、工票、疲劳、澄明度和逮捕令。
+    entry_point: true
+    concurrency: exclusive
+    inputs: []
+  steps:
+    visit:
+      action: resonance_pc.auto_prison_management
+      timeout: -1
+  returns: "{{ nodes.visit.output }}"

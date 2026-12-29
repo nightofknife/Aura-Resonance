@@ -133,3 +133,21 @@ def test_inflight_gesture_can_be_correlated_with_concurrent_cancel(records):
     assert not worker.is_alive()
     assert [(r["seq"], r["phase"]) for r in records()] == [
         (1, "send"), (2, "send"), (2, "reply"), (1, "reply")]
+
+
+def test_prison_logs_keep_status_without_ids_or_inventory(records):
+    def respond(request):
+        return {"result": {"prison": {"status": "blocked" if request["op"] == "prison_action" else "ready",
+                                      "reason": "patient_changed", "account_id": "998812345",
+                                      "people": [{"uid": "character-42"}], "coins": 2500000}}}
+    client = client_with(respond)
+    client.process_created = "42"
+    client.request("prison_snapshot", {"section": "people"})
+    client.request("prison_action", {"command": "medical", "panel": "UI/Prison/test", "uids": ["character-42"],
+                                      "request_id": "a"*32, "confirm_token": "b"*32})
+    read, send, reply = records()
+    assert read["result"]["prison"]["status"] == "ready"
+    assert send["args"] == {"command": "medical", "panel": "UI/Prison/test"}
+    assert reply["result"]["prison"] == {"status": "blocked", "reason": "patient_changed"}
+    for value in ("998812345", "character-42", "2500000", "a"*32, "b"*32):
+        assert value not in json.dumps([read, send, reply])

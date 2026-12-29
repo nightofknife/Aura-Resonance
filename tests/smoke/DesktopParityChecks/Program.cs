@@ -95,8 +95,9 @@ internal static partial class Program
             await CheckWorkflow(window, session, workflow, tools);
             await CheckTools(window, session, workflow, tools);
             await CheckWitches(window, session);
+            await CheckPrisonWorkflow(window, session, workflow);
             Require(errors.Count == 0, string.Join(Environment.NewLine, errors));
-            Console.WriteLine("WPF settings, freight startup options, workflow ordering, freight preview, tools, cancellation and busy locks passed.");
+            Console.WriteLine("WPF settings, freight startup options, workflow ordering, freight preview, tools, cancellation, busy locks and prison migration passed.");
         }
         finally
         {
