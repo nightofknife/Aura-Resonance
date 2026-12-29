@@ -149,6 +149,12 @@ def reset_release_runtime_data(release_root: Path, *, check_only: bool = False) 
     logs = resolved / "logs"
     logs.mkdir(exist_ok=True)
     files = list(iter_files(logs))
+    # Some Windows CLI smoke runs leave a zero-byte redirection file next to run.ps1.
+    redirect = resolved / "null"
+    if redirect.is_symlink() or redirect.exists():
+        if redirect.is_symlink() or not redirect.is_file() or redirect.stat().st_size:
+            raise ValueError(f"Unexpected release payload at {redirect}")
+        files.append(redirect)
     total_bytes = sum(_filesystem_path(path).stat().st_size for path in files)
     if check_only and files:
         sample = ", ".join(str(path.relative_to(resolved)) for path in files[:5])

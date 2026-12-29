@@ -75,6 +75,19 @@ def test_release_runtime_cleanup_preserves_user_data_and_removes_logs(tmp_path: 
     reset_release_runtime_data(release, check_only=True)
 
 
+def test_release_cleanup_only_removes_an_empty_root_redirect(tmp_path: Path) -> None:
+    redirect = tmp_path / "null"
+    redirect.touch()
+    with pytest.raises(ValueError, match="generated runtime files"):
+        reset_release_runtime_data(tmp_path, check_only=True)
+    assert reset_release_runtime_data(tmp_path)["removed_files"] == 1
+    assert not redirect.exists()
+    redirect.write_bytes(b"unrecognized")
+    with pytest.raises(ValueError, match="Unexpected release payload"):
+        reset_release_runtime_data(tmp_path)
+    assert redirect.read_bytes() == b"unrecognized"
+
+
 def test_release_contract_forbids_user_data() -> None:
     contract = json.loads((Path(__file__).resolve().parents[2] / "packaging/release-contract.json").read_text(encoding="utf-8"))
     assert "user-data" in contract["full_release"]["forbidden_paths"]

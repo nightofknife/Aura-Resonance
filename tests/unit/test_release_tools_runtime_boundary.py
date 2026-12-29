@@ -54,11 +54,24 @@ def test_other_builds_exclude_legacy_launcher_path(tmp_path, profile, label):
         validate_release.validate_launcher_alias(tmp_path, profile=profile, label=label, contract=contract)
 
 
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-8", "cp936"])
+def test_smoke_reads_chinese_output_in_utf8_or_the_windows_code_page(tmp_path, monkeypatch, encoding):
+    output = '[{"title":"办理入住"}]'
+    monkeypatch.setattr(validate_release.locale, "getencoding", lambda: "cp936")
+    def run(args, **kwargs):
+        assert not kwargs.get("text")
+        return validate_release.subprocess.CompletedProcess(args, 0, output.encode(encoding), b"")
+    monkeypatch.setattr(validate_release.subprocess, "run", run)
+    assert validate_release._run_checked(["probe"], cwd=tmp_path, env={}) == output
+
+
 def test_release_smoke_queries_pc_without_executing_game_operations(tmp_path, monkeypatch):
     commands = []
     monkeypatch.setattr(validate_release, "_resolve_powershell_executable", lambda: "pwsh")
     def invoke(command, **kwargs):
         commands.append(command)
+        if "tasks" in command:
+            return '[{"game_name": "resonance_pc", "task_ref": "tasks:bstower_pc.yaml:bstower_pc"}]'
         return '[{"game_name": "resonance_pc"}]' if "games" in command else "ok"
     monkeypatch.setattr(validate_release, "_run_checked", invoke)
     alias = tmp_path / "release/runtime/AuraResonanceRuntime.exe"

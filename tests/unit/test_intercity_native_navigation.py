@@ -77,7 +77,10 @@ def test_long_native_route_finishes_entire_blind_batch_before_first_capture(scen
     assert result["screen_scale"] == pytest.approx(2 / 3)
     assert result["total_drag_count"] == 4 and result["ocr_count"] == 1
     assert [record["step"] for record in result["attempt_trace"]] == [1, 2, 3, 4]
-    assert [line.split()[0] for line in info] == ["[IntercityNativeBatch]", "[IntercitySelectHit]"]
+    assert [line.split()[0] for line in info] == [
+        "[IntercityNativeBatch]", "[IntercityFirstDrag]", "[IntercitySelectHit]",
+    ]
+    assert info[1].endswith("retries=0")
 
 
 def test_bridge_drag_failure_retains_ordered_successes(scene):

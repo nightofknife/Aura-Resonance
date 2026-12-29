@@ -72,9 +72,11 @@ def test_cache_default_or_false_blocks_before_planning_and_trade(harness, monkey
     assert final["success"] is False and final["bento_consumption"]["triggered"] is False
     spec = yaml.safe_load((ROOT / "plans/resonance_pc/tasks/auto_cycle_trade_pc.yaml").read_text("utf-8"))["auto_cycle_trade_pc"]
     env = NativeEnvironment(undefined=StrictUndefined)
+    ok, inputs = InputValidator(None).validate_inputs_against_meta(spec["meta"]["inputs"], {"trade_mode": mode})
+    assert ok, inputs
     nodes = {"preflight": {"output": {"carriage_snapshot": None}}, "finish": {"output": final}}
     for field, template in spec["returns"].items():
-        value = env.from_string(template).render(nodes=nodes)
+        value = env.from_string(template).render(nodes=nodes, inputs=inputs)
         assert not isinstance(value, Undefined), field
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import locale
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -209,12 +210,20 @@ def validate_overlay_tree(overlay_root: Path, *, label: str, contract: dict) -> 
     return info
 
 
+def _decode_output(data: bytes) -> str:
+    # Frozen Windows executables can use the system code page even under PYTHONUTF8.
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode(locale.getencoding())
+
+
 def _run_checked(args: list[str], *, cwd: Path, env: dict[str, str], timeout: int = 180) -> str:
-    completed = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
-    output = (completed.stdout or "") + (completed.stderr or "")
+    completed = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=timeout)
     if completed.returncode:
+        output = _decode_output(completed.stdout) + _decode_output(completed.stderr)
         raise ValueError(f"Packaged smoke command failed ({completed.returncode}): {' '.join(args)}\n{output}")
-    return output
+    return _decode_output(completed.stdout)
 
 
 def _resolve_powershell_executable() -> str:
@@ -247,7 +256,13 @@ def run_runtime_smoke(release_root: Path) -> None:
         raise ValueError("Packaged CLI stdout is not clean JSON; diagnostics leaked into the protocol") from exc
     if not isinstance(game_rows, list) or not any(row.get("game_name") == "resonance_pc" for row in game_rows):
         raise ValueError("Packaged CLI did not discover the Resonance PC plan.")
-    _run_checked([powershell, "-NoProfile", "-File", run_script, "tasks", "resonance_pc"], cwd=repo_root, env=env)
+    tasks = _run_checked([powershell, "-NoProfile", "-File", run_script, "tasks", "resonance_pc"], cwd=repo_root, env=env)
+    task_rows = json.loads(tasks)
+    if not isinstance(task_rows, list) or not any(
+        isinstance(row, dict) and row.get("game_name") == "resonance_pc" and row.get("task_ref")
+        for row in task_rows
+    ):
+        raise ValueError("Packaged CLI did not discover any Resonance PC tasks.")
     _run_checked(
         [powershell, "-NoProfile", "-File", run_script, "doctor", "--ocr", "--ocr-provider", "cpu"],
         cwd=repo_root,
