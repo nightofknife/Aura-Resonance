@@ -4,8 +4,6 @@
 
 ```powershell
 .\scripts\setup_dev_environment.ps1 -VisionProvider cpu
-.\scripts\run_cli.ps1 tasks resonance
-.\scripts\run_cli.ps1 tasks resonance_pc
 .\scripts\run_cli.ps1 gui resonance
 ```
 
@@ -17,12 +15,11 @@ Python runtime and test dependencies, and runs the development preflight. Instal
 ## CLI Examples
 
 ```powershell
-.\scripts\run_cli.ps1 tasks resonance
-.\scripts\run_cli.ps1 run resonance tasks:market_data.yaml:market_data_get_latest --timeout-sec 120
-.\scripts\run_cli.ps1 run resonance tasks:auto_battle_input_preview.yaml:auto_battle_input_preview --inputs '{"jobs":[{"route_id":"gp.action_summary.global_supply.savior","difficulty":1}],"stop_on_failure":true}'
+.\scripts\run_cli.ps1 games --all
+.\scripts\run_cli.ps1 tasks resonance_pc
 ```
 
-E.10 起，请将指向 `runtime/AuraResonanceRuntime.exe` 的旧快捷方式改为安装目录下的 `AuraResonanceGui.exe`。E.8 及更早版本首次检查更新会收到 E.9，启动 E.9 后再检查一次即可继续升级。
+日常启动请使用根目录的 `AuraResonanceGui.exe`。v1.12.2 用户可以运行原安装目录中的 `更新.exe`，选择「正式版」直接升级到 v1.13.0。正式版 CPU 包在 `runtime/AuraResonanceRuntime.exe` 保留同一启动器的副本，供旧更新器校验和旧快捷方式启动 WPF。测试版请使用根目录入口。
 
 ## Release Layout
 

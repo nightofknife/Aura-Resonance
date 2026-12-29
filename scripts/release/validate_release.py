@@ -96,6 +96,15 @@ def validate_logging_defaults(config: str) -> None:
             raise ValueError(f"Release observability.runs.{name} must be {expected}")
 
 
+def validate_launcher_alias(release_root: Path, *, profile: str, label: str, contract: dict) -> None:
+    alias = release_root / contract["full_release"]["stable_cpu_launcher_alias"]
+    if profile == "cpu" and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", label):
+        if not alias.is_file() or file_sha256(alias) != file_sha256(release_root / "AuraResonanceGui.exe"):
+            raise ValueError(f"Stable CPU release requires an identical WPF launcher at {alias}")
+    elif alias.exists():
+        raise ValueError(f"Release contains forbidden path: {alias}")
+
+
 def validate_full_release(release_root: Path, *, profile: str, label: str, contract: dict) -> dict:
     if profile not in {"cpu", "gpu"}:
         raise ValueError(f"Full release validation does not support profile {profile!r}")
@@ -116,6 +125,7 @@ def validate_full_release(release_root: Path, *, profile: str, label: str, contr
         if candidate.exists():
             raise ValueError(f"Release contains forbidden path: {relative}")
 
+    validate_launcher_alias(release_root, profile=profile, label=label, contract=contract)
     runtime = release_root / "runtime"
     prune_files(runtime, classify_runtime_file, check_only=True)
     reset_release_runtime_data(release_root, check_only=True)
@@ -245,6 +255,9 @@ def run_runtime_smoke(release_root: Path) -> None:
     )
     _run_checked([str(release_root / "AuraResonanceGui.exe"), "--self-check"], cwd=repo_root, env=env)
     _run_checked([str(release_root / "AuraResonanceGui.exe"), "--runtime-self-check"], cwd=repo_root, env=env)
+    legacy = release_root / "runtime" / "AuraResonanceRuntime.exe"
+    if legacy.is_file():
+        _run_checked([str(legacy), "--self-check"], cwd=repo_root, env=env)
     _run_checked([str(release_root / "更新.exe"), "--self-check"], cwd=repo_root, env=env)
 
 

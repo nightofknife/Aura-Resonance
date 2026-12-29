@@ -2,8 +2,10 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from scripts.release import validate_release, write_build_info
-from scripts.release.release_contract import parse_hashed_lock
+from scripts.release.release_contract import load_contract, parse_hashed_lock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +29,31 @@ def test_build_information_uses_only_current_asset_fingerprints(tmp_path, monkey
     assert json.loads(path.read_text("utf-8")) == information
 
 
+def test_stable_cpu_requires_exact_copy_of_wpf_launcher_for_old_updaters(tmp_path):
+    contract = load_contract()
+    alias = tmp_path / "runtime/AuraResonanceRuntime.exe"
+    alias.parent.mkdir()
+    (tmp_path / "AuraResonanceGui.exe").write_bytes(b"wpf")
+    for content in (None, b"old runtime"):
+        if content is not None:
+            alias.write_bytes(content)
+        with pytest.raises(ValueError, match="identical WPF launcher"):
+            validate_release.validate_launcher_alias(tmp_path, profile="cpu", label="v1.13.0", contract=contract)
+    alias.write_bytes(b"wpf")
+    validate_release.validate_launcher_alias(tmp_path, profile="cpu", label="v1.13.0", contract=contract)
+
+
+@pytest.mark.parametrize("profile,label", [("cpu", "v1.13.0-E.1"), ("cpu", "local"), ("gpu", "v1.13.0")])
+def test_other_builds_exclude_legacy_launcher_path(tmp_path, profile, label):
+    contract = load_contract()
+    validate_release.validate_launcher_alias(tmp_path, profile=profile, label=label, contract=contract)
+    alias = tmp_path / "runtime/AuraResonanceRuntime.exe"
+    alias.parent.mkdir()
+    alias.write_bytes(b"legacy")
+    with pytest.raises(ValueError, match="forbidden path"):
+        validate_release.validate_launcher_alias(tmp_path, profile=profile, label=label, contract=contract)
+
+
 def test_release_smoke_queries_pc_without_executing_game_operations(tmp_path, monkeypatch):
     commands = []
     monkeypatch.setattr(validate_release, "_resolve_powershell_executable", lambda: "pwsh")
@@ -34,11 +61,15 @@ def test_release_smoke_queries_pc_without_executing_game_operations(tmp_path, mo
         commands.append(command)
         return '[{"game_name": "resonance_pc"}]' if "games" in command else "ok"
     monkeypatch.setattr(validate_release, "_run_checked", invoke)
+    alias = tmp_path / "release/runtime/AuraResonanceRuntime.exe"
+    alias.parent.mkdir(parents=True)
+    alias.touch()
     validate_release.run_runtime_smoke(tmp_path / "release")
     task_queries = [command for command in commands if "tasks" in command]
     assert len(task_queries) == 1
     assert task_queries[0][-1] == "resonance_pc"
     assert [str((tmp_path / "release/AuraResonanceGui.exe").resolve()), "--runtime-self-check"] in commands
+    assert [str(alias.resolve()), "--self-check"] in commands
     assert all("run" not in command for command in commands)
     assert not any("aura_benchmark" in command or "resonance" in command for command in commands)
 

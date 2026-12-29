@@ -28,6 +28,9 @@ internal static class Launcher
     {
         var location = Assembly.GetExecutingAssembly().Location;
         var root = Path.GetDirectoryName(location);
+        // The v1.12.2 updater requires the historical path in the incoming package.
+        if (string.Equals(Path.GetFileName(location), "AuraResonanceRuntime.exe", StringComparison.OrdinalIgnoreCase))
+            root = Directory.GetParent(root).FullName;
         var executable = Path.Combine(root, "runtime", "wpf", "Aura.Wpf.exe");
         var forwarded = new List<string>();
         bool check = false;

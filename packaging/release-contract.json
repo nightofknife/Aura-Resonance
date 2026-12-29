@@ -57,6 +57,7 @@
     }
   },
   "full_release": {
+    "stable_cpu_launcher_alias": "runtime/AuraResonanceRuntime.exe",
     "required_paths": [
       "AuraResonanceGui.exe",
       "更新.exe",
@@ -98,7 +99,6 @@
       "BUILD-INFO.json"
     ],
     "forbidden_paths": [
-      "runtime/AuraResonanceRuntime.exe",
       "runtime/_internal/PySide6",
       "runtime/_internal/shiboken6",
       "runtime/_internal/paddle",
@@ -135,6 +135,7 @@
       "BUILD-INFO.json",
       "config.yaml",
       "runtime/aura.exe",
+      "runtime/AuraResonanceRuntime.exe",
       "runtime/AuraActionWorker.exe",
       "runtime/AuraDesktopHost.exe",
       "runtime/wpf/**",

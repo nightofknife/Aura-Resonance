@@ -3,9 +3,8 @@
 ## Plan Validation
 
 ```powershell
-python -m packages.aura_core.cli.package_cli check plans/resonance
-python -m packages.aura_core.cli.package_cli validate plans/resonance
-python tools\plan_doctor.py --plan resonance
+python -m packages.aura_core.cli.package_cli check plans/aura_base
+python -m packages.aura_core.cli.package_cli validate plans/aura_base
 
 python -m packages.aura_core.cli.package_cli check plans/resonance_pc
 python -m packages.aura_core.cli.package_cli validate plans/resonance_pc
@@ -45,13 +44,12 @@ $env:TMPDIR = $testTemp
 
 ```powershell
 .\scripts\run_cli.ps1 games --all
-.\scripts\run_cli.ps1 tasks resonance
 .\scripts\run_cli.ps1 tasks resonance_pc
 ```
 
 ## 发布版本号
 
-本轮包含 WPF、货运求解器与增量更新的 CPU 包全部通过测试版通道发布。编号及升级步骤见[CPU 客户端分步升级](integrated-upgrade-rollout.md)。
+从 v1.13.0 起，正式版 CPU 包使用 WPF 桌面，并保留一份与根启动器内容相同的 `runtime/AuraResonanceRuntime.exe`，以通过 v1.12.2 更新器的安装前校验。测试版、GPU 包及本地非版本构建不携带此副本。此前的测试版迁移过程见 [CPU 客户端分步升级](integrated-upgrade-rollout.md)。
 
 - 源码中的应用版本使用 `vX.X.X`，例如 `v1.12.1`。同一基础版本的测试包沿用该源码版本。
 - 正式包、Git 标签和 GitHub Release 标题使用 `vX.X.X`。测试包使用 `vX.X.X-E.N`，其中 `N` 是不带前导零的正整数。
@@ -104,11 +102,10 @@ ZIP 可以用 HTTP `Range` 和 `If-Range` 下载指定字节段或断点续传�
 
 ```powershell
 pwsh -NoProfile -File <release>\run.ps1 games --all
-pwsh -NoProfile -File <release>\run.ps1 tasks resonance
 pwsh -NoProfile -File <release>\run.ps1 tasks resonance_pc
 pwsh -NoProfile -File <release>\run.ps1 doctor --ocr --ocr-provider cpu
-& <release>\runtime\AuraResonanceRuntime.exe --self-check
+& <release>\AuraResonanceGui.exe --self-check
 & <release>\更新.exe --self-check
 ```
 
-The root launcher opens `runtime\wpf\Aura.Wpf.exe`. The historical `runtime\AuraResonanceRuntime.exe` path forwards to the same desktop for older updaters.
+The root launcher opens `runtime\wpf\Aura.Wpf.exe`. The stable CPU package also runs the self-check through the historical launcher path.

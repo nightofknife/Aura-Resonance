@@ -216,6 +216,11 @@ try {
                 -Dotnet $Dotnet
             if ($LASTEXITCODE -ne 0) { throw "Release build failed for $selectedProfile." }
             $releaseRoot = Join-Path $runtimeRoot "release\$releaseName"
+            # Old stable updaters validate this path before installing the new updater.
+            if ($selectedProfile -eq "cpu" -and $safeLabel -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+                Copy-Item -LiteralPath (Join-Path $releaseRoot "AuraResonanceGui.exe") `
+                    -Destination (Join-Path $releaseRoot $contract.full_release.stable_cpu_launcher_alias)
+            }
         }
 
         $infoArgs = @(
