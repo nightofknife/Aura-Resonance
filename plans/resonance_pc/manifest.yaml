@@ -103,6 +103,14 @@ exports:
       type: Any
       required: false
       default: null
+  - name: resonance_pc.auto_prison_management
+    module: plans.resonance_pc.src.actions.auto_prison_management_pc_actions
+    function: auto_prison_management
+    public: true
+    read_only: false
+    timeout: null
+    description: 只用桥接按角色进度自主升级整顿中心，满级后在当前疲劳内优化净收益。
+    parameters: []
   - name: resonance_pc.group_battle_jobs
     module: plans.resonance_pc.src.actions.battle_dispatch_pc_actions
     function: resonance_pc_group_battle_jobs
@@ -4347,6 +4355,12 @@ exports:
       each settled segment.
     role: user_task
     domain: 商贸运输
+  - id: auto_prison_management_pc/auto_prison_management_pc
+    title: 整顿中心自动经营
+    source: tasks/auto_prison_management_pc.yaml
+    description: 仅使用桥接。从列车主界面开始，核对账号进度、规划升级或满级净收益，执行后保存。会消耗铁盟币、工票、疲劳、澄明度和逮捕令。
+    role: orchestration
+    domain: 整顿中心
   - id: bento_consumption_pc/bento_consumption_pc
     title: Consume Bentos (PC)
     source: tasks/bento_consumption_pc.yaml
@@ -4771,4 +4785,4 @@ exports:
     domain: 整顿中心
 metadata:
   generated_by: ManifestGenerator
-  generated_at: '2026-12-23T11:24:38Z'
+  generated_at: '2026-12-29T14:52:03Z'

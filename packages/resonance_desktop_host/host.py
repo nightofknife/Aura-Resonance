@@ -18,6 +18,7 @@ from packages.aura_core.observability.logging.core_logger import logger
 from packages.aura_core.observability.logging.log_session import get_log_session, resolve_log_root
 from packages.aura_game.executable_locator import find_registry_executables, validate_executable_path
 from packages.resonance_desktop import logic
+from packages.resonance_desktop.workflow_results import auto_prison_continuation_detail
 from .bridge import RunnerBridge
 from packages.resonance_desktop.independent_progress_controller import IndependentProgressController
 from packages.resonance_desktop.update_checker import find_available_update
@@ -26,8 +27,8 @@ from packages.resonance_shared.freight_startup import startup_profile_summary
 
 from .settings import GAME_EXECUTABLE, GAME_NAME, Settings, object_value
 from .tasks import (
-    TOOL_PROGRESS_SIGNALS, TOOLS_BY_MODE, TOOLS_BY_REF, RunRequest, failure_fields, history_row,
-    prepare_tool, prepare_workflow, successful_result,
+    AUTO_PRISON_PROGRESS, TOOL_PROGRESS_SIGNALS, TOOLS_BY_MODE, TOOLS_BY_REF, RunRequest, failure_fields, history_row,
+    prepare_tool, prepare_workflow, present_auto_prison, require_auto_prison, successful_result,
 )
 
 _RUN_COMMANDS = frozenset({"run_workflow", "run_tool", "run_trade", "run_battle", "preview_trade"})
@@ -96,7 +97,7 @@ class DesktopHost:
         self._bridge.on("closeCompleted", self._bridge_closed)
         self._bridge.on("closeFailed", self._bridge_close_failed)
         for event in ("battleProgress", "tradeProgress", "deepDiveLoopProgress", "deepDivePlannedRunProgress",
-                      *TOOL_PROGRESS_SIGNALS):
+                      AUTO_PRISON_PROGRESS.signal, *TOOL_PROGRESS_SIGNALS):
             self._bridge.on(event, self._backend_progress)
         self._commands = {
             "get_state": self._get_state, "get_config": self._get_config, "save_config": self._save_config,
@@ -454,6 +455,10 @@ class DesktopHost:
                 self._busy_changed(False)
 
     def _dispatch_request(self, request: RunRequest) -> None:
+        if request.task_ref == logic.PC_AUTO_PRISON_MANAGEMENT_TASK_REF:
+            if request.step != "prison_management" or not self._workflow_active:
+                raise ValueError("整顿中心自动经营只能从工作流启动。")
+            require_auto_prison(self._settings, request.inputs)
         self._bridge.set_input_bridge_enabled(self._settings.input_bridge_enabled())
         if request.task_id and request.mode not in {"cache", "scan", "plan"}:
             shown_inputs = request.inputs.get("config", request.inputs) if request.task_id == "affix_refresh" else request.inputs
@@ -627,6 +632,10 @@ class DesktopHost:
             self._log_event(message)
             return
         if active and stage == "run_task":
+            if active.task_ref == logic.PC_AUTO_PRISON_MANAGEMENT_TASK_REF:
+                error = str(payload.get("error") or "")
+                if any(word in error for word in ("桥接输入器", "自动经营", "勾选")):
+                    message = data["failure_text"] = error
             if active.task_id:
                 self._progress.finish(active.task_id, {"reason": message}, "failed")
             if self._workflow_active:
@@ -647,7 +656,9 @@ class DesktopHost:
         failure = failure_fields(payload, active.label)
         data = {**payload, **self._route(), **failure, "business": final,
                 "result_text": failure.get("failure_text") or logic.render_result_text(payload)}
-        if active.task_ref == logic.PC_PRISON_MANAGEMENT_TASK_REF:
+        if active.task_ref == logic.PC_AUTO_PRISON_MANAGEMENT_TASK_REF:
+            present_auto_prison(data, final)
+        elif active.task_ref == logic.PC_PRISON_MANAGEMENT_TASK_REF:
             data["business"] = logic.prison_business_result(payload, final)
             if (logic.extract_status(payload) == "failed" and not payload.get("gui_timeout_cancelled")
                     and not payload.get("gui_soft_stop_requested")):
@@ -764,7 +775,10 @@ class DesktopHost:
 
     def _complete_workflow_step(self, request: RunRequest, payload: dict[str, Any], result: dict[str, Any]) -> None:
         if self._stopping or self._shutdown:
-            self._mark_current("cancelled", "执行端已确认任务结束", payload)
+            detail = "执行端已确认任务结束"
+            if request.step == "prison_management" and payload.get("prison_state") == "cancelled":
+                detail = payload["prison_summary"]
+            self._mark_current("cancelled", detail, payload)
             return
         try:
             item = payload.get("gui_item")
@@ -776,10 +790,11 @@ class DesktopHost:
                     raise ValueError(payload.get("failure_text") or "作战执行异常或被取消。")
                 state, detail = logic.battle_continuation_detail(result)
             elif request.step == "prison_management":
-                if (logic.extract_status(payload) != "success" or payload.get("gui_timeout_cancelled")
-                        or payload.get("gui_soft_stop_requested")):
-                    raise ValueError(payload.get("failure_text") or "整顿中心经营被取消或执行异常。")
-                state, detail = logic.prison_continuation_detail(result)
+                if (request.task_ref != logic.PC_AUTO_PRISON_MANAGEMENT_TASK_REF
+                        or logic.extract_status(payload) != "success" or payload.get("gui_timeout_cancelled")
+                        or payload.get("gui_soft_stop_requested") or payload.get("execution_pending")):
+                    raise ValueError(payload.get("failure_text") or "整顿中心自动经营被取消或执行异常。")
+                state, detail = auto_prison_continuation_detail(result)
             elif not successful_result(payload, result):
                 raise ValueError(payload.get("failure_text") or f"{request.label}未成功完成。")
             elif request.step == "refresh_recovery":
@@ -806,7 +821,11 @@ class DesktopHost:
             self._workflow_error = message
             self._workflow_error_payload = payload
         self._mark_current("failed", message, payload)
-        self._pending = deque(row for row in self._pending if self._close_on_failure and row.step == "close")
+        # A failed automatic visit can mean a changed target, broken bridge or
+        # unresolved payment. Even a configured close action must not follow it.
+        allow_close = self._close_on_failure and not (
+            self._active and self._active.task_ref == logic.PC_AUTO_PRISON_MANAGEMENT_TASK_REF)
+        self._pending = deque(row for row in self._pending if allow_close and row.step == "close")
         if self._pending:
             self._log("流程失败，按设置继续执行关闭游戏。")
 
@@ -815,6 +834,8 @@ class DesktopHost:
             status, message = "failed", self._workflow_error
         elif self._stopping or self._shutdown:
             status, message = "cancelled", "流程已停止。"
+        elif (prison := self._workflow_steps.get("prison_management", {})).get("state") in {"success", "partial"}:
+            status, message = "success", f"本轮流程已结束。{prison['detail']}"
         else:
             status, message = "success", "全部启用任务已完成。"
         trade_summary = self._workflow_results.get("trade", {}).get("trade_summary", {})

@@ -79,6 +79,7 @@ PC_DAILY_MISSION_REWARDS_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_daily_m
 PC_BATTLE_PASS_REWARDS_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_battle_pass_rewards_pc"
 PC_REWARD_COLLECTION_TASK_REF = "tasks:daily_rewards_pc.yaml:collect_rewards_pc"
 PC_PRISON_MANAGEMENT_TASK_REF = "tasks:run_prison_management_pc.yaml:run_prison_management_pc"
+PC_AUTO_PRISON_MANAGEMENT_TASK_REF = "tasks:auto_prison_management_pc.yaml:auto_prison_management_pc"
 
 
 AFFIX_REFRESH_PROGRESS_EVENT = "task.resonance_pc_affix_refresh_progress"

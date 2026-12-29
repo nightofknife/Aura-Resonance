@@ -40,7 +40,7 @@ ADDED = {"affix_refresh_pc", "affix_refresh_read_pc", "withdraw_product_warehous
          "collect_rewards_pc", "consciousness_deep_dive_read_board_pc", "calculation_recording_pc",
          "open_from_station_main_pc", "enter_city_shop_pc",
          "read_train_carriage_counts_pc", "replace_train_carriage_pc",
-         "run_prison_management_pc", "resume_product_collection_pc", "inspect_prison_admission_pc",
+         "run_prison_management_pc", "auto_prison_management_pc", "resume_product_collection_pc", "inspect_prison_admission_pc",
          "confirm_prison_admission_receipt_pc", "inspect_prison_production_receipts_pc",
          "resolve_reforming_order_delivery_pc", "prison_visit_enter_pc", "prison_visit_exit_pc", "prison_visit_inventory_pc",
          "capture_prisoners_visual_pc", "capture_prisoners_at_stage_visual_pc", "collect_prison_raw_pc",
@@ -79,11 +79,11 @@ def test_all_source_definitions_accounted_without_retired_aliases():
     assert archived == {task: {task} for task in ARCHIVED.values()}
     assert archived.keys().isdisjoint(current)
     assert set(current) == (original - REMOVED.keys() - RETIRED - ARCHIVED.keys()) | ADDED
-    assert len(current) == 89
+    assert len(current) == 90
     assert all(replacement in current for replacement in REMOVED.values())
     assert all(spec["meta"]["domain"] for spec in current.values())
     assert Counter(task_role(spec["meta"]) for spec in current.values()) == {
-        "lifecycle": 2, "orchestration": 2, "user_task": 20, "user_tool": 8,
+        "lifecycle": 2, "orchestration": 3, "user_task": 20, "user_tool": 8,
         "developer": 3, "internal": 54,
     }
 
@@ -120,8 +120,12 @@ def test_user_discovery_uses_roles_and_keeps_internal_tasks_resolvable():
     rows = [{"plan_name": "resonance_pc", "full_task_id": key, "task_ref": key, "meta": spec["meta"]}
             for key, spec in tasks.items()]
     selected = select_tasks(rows)
-    assert len(selected) == 32
+    assert len(selected) == 33
     selected_refs = {row["task_ref"] for row in selected}
+    assert {"auto_prison_management_pc", "run_prison_management_pc"} <= selected_refs
+    automatic = tasks["auto_prison_management_pc"]["meta"]
+    assert task_role(automatic) == "orchestration" and automatic["inputs"] == []
+    assert automatic["entry_point"] and automatic["concurrency"] == "exclusive"
     assert "read_train_carriage_counts_pc" in selected_refs
     assert "witches_pc" in selected_refs
     assert task_role(tasks["witches_pc"]["meta"]) == "user_task"

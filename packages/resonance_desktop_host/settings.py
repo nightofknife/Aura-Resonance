@@ -25,7 +25,7 @@ GAME_NAME = "雷索纳斯"
 GAME_EXECUTABLE = f"{GAME_NAME}.exe"
 WORKFLOW_LABELS = {
     "startup": "进入主界面", "trade": "货运", "battle": "自动战斗",
-    "rewards": "奖励领取", "prison_management": "整顿中心经营", "close": "关闭游戏",
+    "rewards": "奖励领取", "prison_management": "整顿中心自动经营", "close": "关闭游戏",
 }
 GAME_DEFAULTS = {
     "executable_path": "", "launch_if_not_running": True,
@@ -42,6 +42,7 @@ DEEP_DIVE_RUN_LIMITS = {
     "safety_round_limit": (100, 1, 100, "单局回合上限"),
 }
 TOOL_KEYS = {
+    "prison_management": ("workflow/prison_mode", "workflow/prison_management", "workflow/prison_stages"),
     "player_data": ("player_data/inputs_json", "player_data/inputs_schema_version"),
     "affix_refresh": ("affix_refresh/inputs_json",),
     "eternal_scuffle": ("eternal_scuffle/coins_per_run", "eternal_scuffle/run_count", config.SCUFFLE_PRIORITIES_KEY),
@@ -185,12 +186,33 @@ class Settings:
     def input_bridge_enabled(self) -> bool:
         return bool_setting(self.storage.value("game/use_input_bridge", False))
 
+    def auto_prison_enabled(self) -> bool:
+        # Legacy workflow/enabled could authorize a collection-only visit. Only
+        # the new switch authorizes spending, including after a downgrade.
+        value = self.storage.value("workflow/auto_prison_enabled", False)
+        return value is True or value == "true"
+
+    def require_auto_prison(self) -> None:
+        # A queued visit may start much later. An external save may revoke
+        # consent, but must never switch this host's target or grant consent.
+        current = Settings(Path(self.storage.fileName()).parent)
+        if not self.auto_prison_enabled() or not current.auto_prison_enabled():
+            raise ValueError("请先在工作流中勾选「整顿中心自动经营」。旧版经营设置仅供手动工具使用。")
+        if not self.input_bridge_enabled() or not current.input_bridge_enabled():
+            raise ValueError("请先在「设置 → 游戏与启动」中开启「使用桥接输入器」。")
+        if self.target_executable_path() != current.target_executable_path():
+            raise ValueError("自动经营的游戏连接目标已变化，请重新核对设置。")
+
     def preferences(self) -> config.GuiPreferences:
         return self.repository.load_preferences()
 
     def _workflow(self, game: dict[str, Any] | None = None) -> dict[str, Any]:
         order = workflow_order(self.storage.value("workflow/task_order", ",".join(WORKFLOW_LABELS)))
-        enabled = csv_ids(self.storage.value("workflow/enabled", "startup,trade,battle,close"))
+        enabled = set(csv_ids(self.storage.value("workflow/enabled", "startup,trade,battle,close")))
+        enabled.discard("prison_management")
+        auto_prison = self.auto_prison_enabled()
+        if auto_prison:
+            enabled.add("prison_management")
         rewards = selected_reward_components(self.storage.value("workflow/disabled_reward_components"),
                                              self.storage.value("workflow/reward_components"))
         if game is None:
@@ -198,7 +220,7 @@ class Settings:
         return {
             "task_order": ",".join(order),
             "enabled": ",".join(task_id for task_id in order if task_id in enabled),
-            **self.repository.load_prison_workflow(),
+            "auto_prison_enabled": auto_prison,
             "reward_components": ",".join(key for key in REWARD_COMPONENT_LABELS if key in rewards),
             "close_on_failure": game["close_on_failure"],
             "inspector_mode": str(self.storage.value("workflow/inspector_mode", "auto")),
@@ -233,6 +255,16 @@ class Settings:
 
     def _tool(self, task_id: str) -> dict[str, Any]:
         task_id = TOOL_ALIASES.get(task_id, task_id)
+        if task_id == "prison_management":
+            # Keep the original INI keys and both drafts. Reading or upgrading
+            # never modifies them, and a damaged draft only affects this tool.
+            try:
+                draft = self.repository.load_prison_workflow()
+                if not isinstance(draft["prison_stages"], list):
+                    raise ValueError("自定义经营环节必须是列表。")
+                return draft
+            except (ValueError, TypeError, OSError) as exc:
+                return {"load_error": f"整顿中心手动配置无法读取，原配置已保留。{exc}"}
         if task_id == "calculation_recording":
             return {"target_progress": self.repository.load_calculation_recording_target()}
         if task_id == "island_decoration":
@@ -325,13 +357,25 @@ class Settings:
 
     def _save_workflow(self, patch: dict[str, Any]) -> None:
         updates: dict[str, Any] = {}
+        if "auto_prison_enabled" in patch:
+            if type(patch["auto_prison_enabled"]) is not bool:
+                raise ValueError("整顿中心自动经营开关必须为布尔值。")
+            updates["auto_prison_enabled"] = patch["auto_prison_enabled"]
         if patch.keys() & {"prison_management", "prison_mode", "prison_stages"}:
+            # Accept old desktop configuration imports as manual drafts only.
+            if "auto_prison_enabled" in patch:
+                raise ValueError("手动经营配置和自动经营开关不能同时保存。")
             updates.update(self.repository.prison_workflow_updates(patch))
         if "task_order" in patch:
             updates["task_order"] = ",".join(workflow_order(patch["task_order"]))
         if "enabled" in patch:
             enabled = csv_ids(patch["enabled"])
-            updates["enabled"] = ",".join(key for key in enabled if key in WORKFLOW_LABELS)
+            if "auto_prison_enabled" in patch and patch["auto_prison_enabled"] != ("prison_management" in enabled):
+                raise ValueError("整顿中心自动经营开关与工作流选择不一致。")
+            updates["auto_prison_enabled"] = patch.get("auto_prison_enabled", False)
+            # Older versions must not read the new authorization as an
+            # instruction to run the legacy manual draft.
+            updates["enabled"] = ",".join(key for key in enabled if key in WORKFLOW_LABELS and key != "prison_management")
         if "reward_components" in patch:
             values = patch["reward_components"]
             selected = [key for key, checked in values.items() if checked] if isinstance(values, dict) else csv_ids(values)
@@ -402,7 +446,11 @@ class Settings:
         for key, value in patch.items():
             canonical = TOOL_ALIASES.get(key, key)
             saved, patch_values = self._tool(canonical), object_value(value, key)
-            if canonical == "witches":
+            if canonical == "prison_management":
+                # The two drafts are independent. An edit must not replace a
+                # dormant draft or validate it against a different game build.
+                changes[canonical] = patch_values
+            elif canonical == "witches":
                 strategy = dict(patch_values)
                 saved_count = saved.pop("run_count", 1)
                 count = validate_witches_run_count(strategy.pop("run_count", saved_count))
@@ -414,7 +462,12 @@ class Settings:
                 self._save_tool(task_id, value)
 
     def _save_tool(self, task_id: str, value: dict[str, Any]) -> None:
-        if task_id == "calculation_recording":
+        if task_id == "prison_management":
+            if value.keys() - {"prison_management", "prison_mode", "prison_stages"}:
+                raise ValueError("手动经营只接受日常目标或自定义环节。")
+            for key, item in self.repository.prison_workflow_updates(value).items():
+                self.storage.setValue(f"workflow/{key}", item)
+        elif task_id == "calculation_recording":
             target = value["target_progress"]
             if type(target) is not int or target not in CALCULATION_RECORDING_TARGETS:
                 raise ValueError("虚演刻录目标进度必须为 20、40、60、80 或 100。")

@@ -255,6 +255,8 @@ public partial class WorkflowView
         if (previous == "stopping" && !IsWorkflowTerminal(state) && state != "stopping") return;
         if (!BindWorkflowStepCid(id, Text(data["cid"]), data)) return;
         var step = runtimeState.ApplyStep(id, state, message);
+        if (id == "prison_management" && message.Length > 0 && state is not ("waiting" or "skipped"))
+            Announce(prisonActivity, First(Text((data["result"] as JsonObject)?["result_text"]), message));
         if (id == "refresh_recovery" && parent == "trade" && freightProgress.ObserveWorkflowProfile(state, message))
             runtimeFreightRevision++;
         if (id == "battle" && (state != "waiting" || battleProgress is not null))
@@ -349,6 +351,15 @@ public partial class WorkflowView
             }
         }
         if (phase == "dispatched") BindWorkflowStepCid(step, Text(data["cid"]), data);
+        if (step == "prison_management" && phase == "event" && Text(data["name"]) == AutoPrisonProgress && !stopping)
+        {
+            var message = Text((data["payload"] as JsonObject)?["message"]);
+            if (message.Length == 0 || message == OperationMessage) return changed;
+            OperationMessage = message;
+            Announce(prisonActivity, message);
+            if (!restore) AppendLog(message);
+            return true;
+        }
         if (step == "battle" || task == BattleRef)
         {
             battleProgress ??= battle.CreateProgress();
@@ -521,6 +532,8 @@ public partial class WorkflowView
             (true, _) => ($"运行中{active}", "AccentBrush"),
             (_, "failed") => ("流程失败", "ErrorBrush"),
             (_, "cancelled" or "stopped") => ("流程已停止", "WarningBrush"),
+            (_, "success" or "completed") when runtimeState.StateOf("prison_management") == "partial"
+                => ("流程已结束 · 整顿中心部分完成", "WarningBrush"),
             (_, "success" or "completed") => ("流程已完成", "SuccessBrush"),
             _ when submitting => ("正在准备流程…", "AccentBrush"),
             _ when hostBusy => ("其他任务执行中", "CaptionBrush"),

@@ -349,6 +349,9 @@ class ResonancePcTargetRuntimeService(TargetRuntimeService):
                 "input": {"backend": "bridge", "capabilities": dict(self.bridge._capabilities)}}
 
     def _capture_failure_png(self, request):
+        if "auto_prison_management_pc" in str(request.get("task") or "") and (
+                request.get("plan") != "resonance_pc" or self.bridge._mode != "bridge"):
+            raise TargetRuntimeError("diagnostic_unsupported", "Prison management requires bridge capture.")
         if request.get("plan") != "resonance_pc" or self.bridge._mode != "bridge":
             return super()._capture_failure_png(request)
         stream = self.bridge.active_frame_stream(request.get("root_cid") or current_root_cid())

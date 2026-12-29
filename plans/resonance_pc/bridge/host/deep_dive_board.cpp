@@ -15,6 +15,7 @@
 #include "island_layout.hpp"
 #include "island_shop.hpp"
 #include "player_characters.hpp"
+#include "prison.hpp"
 #include "recruit_history.hpp"
 #include "warehouse_inventory.hpp"
 #include "witches.hpp"
@@ -1232,6 +1233,25 @@ nlohmann::json read_recruit_history(const Json &args) {
 nlohmann::json read_player_characters() {
   return execute_panel_script(Json::object(), player_characters_script, "AuraResonance.Characters.v1",
                               "player_characters_unavailable", "player_characters_failed");
+}
+
+nlohmann::json read_prison_snapshot(const Json &args) {
+  auto section = args.value("section", "summary");
+  if (section != "summary" && section != "production" && section != "people" &&
+      section != "supply" && section != "panel")
+    throw Error("prison_snapshot_invalid", "Unrecognized reforming center section");
+  return execute_panel_script({{"section", section}}, prison_snapshot_script.c_str(),
+                              "AuraResonance.Prison.v1", "prison_snapshot_unavailable",
+                              "prison_snapshot_failed");
+}
+
+nlohmann::json execute_prison_action(const Json &args) {
+  auto key = args.value("request_id", "");
+  if (key.size() != 32 || key.find_first_not_of("0123456789abcdef") != std::string::npos ||
+      args.value("command", "").empty() || args.dump().size() > 4096)
+    throw Error("prison_action_invalid", "Invalid reforming center UI request");
+  return execute_panel_script(args, prison_action_script.c_str(), "AuraResonance.Prison.v1",
+                              "prison_action_unavailable", "prison_action_failed");
 }
 
 nlohmann::json read_warehouse_inventory(bool items, bool materials, bool equipment) {

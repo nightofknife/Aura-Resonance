@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from collections import Counter
+from datetime import datetime
 from typing import Any, Mapping
 
 from packages.resonance_shared.battle_schedule import BATTLE_PROGRESS_SCHEMA
@@ -107,7 +109,226 @@ def battle_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
     raise ValueError("作战返回了未约定的结束状态。")
 
 
+_PRISON_REASONS = {
+    "waiting": "等待在途事项完成",
+    "waiting_construction": "等待建设结束",
+    "waiting_production": "等待生产结束",
+    "no_feasible_action": "当前没有可安全执行的经营动作",
+    "budget_exhausted": "本轮可用资源不足",
+    "warehouse_capacity_blocked": "成品仓容量不足，已保留待领批次",
+    "warehouse_full": "仓库已满，已保留待领批次",
+    "bridge_required": "请开启桥接输入器并确认游戏连接",
+    "bridge_lost": "桥接已断开，已停止输入",
+    "account_changed": "登录角色已切换，请核对账号",
+    "account_unknown": "未能确认当前登录角色",
+    "prison_account_mismatch": "当前角色与经营记录不匹配",
+    "prison_account_unknown": "未能确认当前登录角色",
+    "prison_ledger_busy": "当前角色已有经营任务正在运行",
+    "prison_ledger_invalid": "经营记录无法读取，请保留原文件并检查备份",
+    "prison_ledger_schema_unsupported": "经营记录版本不兼容，已保留原文件",
+    "prison_ledger_revision_conflict": "经营记录已发生变化，请重新核对",
+    "prison_reconciliation_mismatch": "经营账本与实际余额不符，请先核对收支",
+    "prison_payment_unverified": "未能核实实际付款金额",
+    "prison_stock_mismatch": "仓库实物变化与预计不符",
+    "prison_budget_insufficient": "现有资源不足以执行该项经营",
+    "normal_delivery_pending": "有普通订单交付未确认，请先核对交单记录",
+    "prison_pending_review": "有未确认的经营操作，请先核对回执",
+    "pending_action": "上次操作结果未确认，请先核对回执",
+    "unavailable": "暂时无法核实经营条件",
+    "cancelled": "已取消",
+}
+_PRISON_TIMERS = {
+    "room": "建设完工", "production": "生产完成", "procurement": "采购到货",
+    "transfers": "转运到达", "weekly": "周单截止", "order": "普通订单刷新", "fleet_return": "车队返回",
+}
+_PRISON_COSTS = {
+    "external_stock_cost_unknown": "外来库存成本", "consumed_stock_cost_unknown": "已耗用库存成本",
+    "outstanding_cost_unknown": "剩余库存及在途成本", "guarantee_change_unverified": "保证金变动",
+    "daily_fees_unverified": "人员日费", "raw_production_cost_unknown": "原料生产成本",
+    "pending_action": "未决操作的收支", "prison_reconciliation_mismatch": "账本与余额差额",
+}
+_PRISON_ACTIONS = {
+    "claim_task": "领取事项奖励", "claim_level": "领取等级奖励", "upgrade": "升级设施",
+    "upgrade_machine": "升级缝纫机", "upgrade_train": "升级车载设备", "expand": "扩充仓库",
+    "unlock_recipe": "兑换图纸", "unlock_line": "解锁生产线", "top_up": "补充保证金",
+    "admit": "办理入住", "capture": "抓捕", "staff": "安排上岗", "schedule": "车间排产",
+    "maintain_raw": "安排原料生产", "collect_raw": "领取原料", "collect_products": "领取成品",
+    "procurement_start": "开启采购", "procurement_claim": "领取采购原料", "manufacture": "车载制造",
+    "deliver": "交付普通订单", "weekly_accept": "接取周单", "weekly_deliver": "交付周单",
+    "weekly_claim": "领取周单奖励", "deposit": "存货", "withdraw": "取货", "transfer": "转运",
+    "buy": "购货", "sell": "售货", "travel": "行车", "station_load": "站点装货",
+    "staff_raw": "原料车间补岗", "prepay_raw": "预存生产费", "weekly_bonus": "领取周单额外奖励",
+    "work_area": "扩建工作区", "living_area": "扩建生活区", "new_workshop": "扩建车间",
+    "new_dormitory": "扩建宿舍", "fleet": "新增转运车队",
+    "dispatch": "派出车队", "receive": "接收转运货物", "parole": "办理假释", "loss": "核对库存损耗",
+    "medical": "送医", "resolve_event": "处理停工事件",
+}
+
+
+def _prison_time(value: Any) -> str:
+    if type(value) in (int, float) and value > 0:
+        try:
+            return datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return ""
+
+
+def auto_prison_report(result: Mapping[str, Any], summary: str) -> str:
+    """A readable history record. Never serialize account, action IDs or raw observations."""
+    lines = [summary]
+    operations = Counter()
+    if isinstance(result.get("results"), list):
+        for row in result["results"]:
+            if isinstance(row, Mapping) and row.get("status") in ("completed", "building"):
+                operation = row.get("operation")
+                if isinstance(operation, str) and operation in _PRISON_ACTIONS:
+                    operations[_PRISON_ACTIONS[operation]] += 1
+    if operations:
+        lines.append("已核实  " + " · ".join(f"{name} × {count}" for name, count in operations.items()))
+    pending = result.get("pending_action")
+    if isinstance(pending, Mapping):
+        operation = pending.get("operation")
+        if isinstance(operation, str) and operation in _PRISON_ACTIONS:
+            lines.append(f"待复核操作  {_PRISON_ACTIONS[operation]}")
+    ledger = result.get("ledger")
+    if not isinstance(ledger, Mapping):
+        ledger = result
+    entries = []
+    for key, label in (("income", "收入"), ("cost_of_goods", "已耗货物成本"), ("investments", "建设及解锁"),
+                       ("expenses", "经营支出"), ("daily_fees", "日费"), ("losses", "库存损耗"),
+                       ("wallet_delta", "钱包变化")):
+        amount = ledger.get(key)
+        if type(amount) is int and amount:
+            entries.append(f"{label} {amount:,}")
+    if entries:
+        lines.append("本轮账目（铁盟币）  " + " · ".join(entries))
+    # Deposits can move money out of the wallet without reducing total funds.
+    funds, wallet = ledger.get("funds_delta"), ledger.get("wallet_delta")
+    if type(funds) is int and type(wallet) is int and funds != wallet:
+        lines.append(f"资金合计变化（含保证金及预存款）  {funds:,} 铁盟币")
+    for key, label in (("unsettled_admission_fees", "入住费用"), ("unsettled_daily_fees", "人员日费")):
+        due = ledger.get(key)
+        if type(due) is int and due > 0:
+            lines.append(f"尚未结算的{label}  {due:,} 铁盟币")
+    changes = []
+    for key, label in (("tickets_delta", "工票"), ("warrants_delta", "逮捕令"), ("clarity_delta", "澄明度")):
+        amount = ledger.get(key)
+        if type(amount) is int and amount:
+            changes.append(f"{label} {amount:+,}")
+    if changes:
+        lines.append("资源变化  " + " · ".join(changes))
+    costs = result.get("unverified_costs")
+    if isinstance(costs, list):
+        labels = [_PRISON_COSTS[key] for key in costs if isinstance(key, str) and key in _PRISON_COSTS]
+        if labels:
+            lines.append("待核实  " + "、".join(dict.fromkeys(labels)))
+    timers = result.get("commitments")
+    if isinstance(timers, list):
+        grouped = Counter()
+        for timer in timers:
+            if not isinstance(timer, Mapping):
+                continue
+            when = _prison_time(timer.get("finish_at"))
+            kind = timer.get("kind")
+            if when and isinstance(kind, str) and kind in _PRISON_TIMERS:
+                grouped[when, _PRISON_TIMERS[kind]] += 1
+        for (when, title), count in sorted(grouped.items()):
+            lines.append(f"{when}  {title}" + (f" × {count}" if count > 1 else ""))
+    return "\n".join(lines)
+
+
+def _auto_prison_facts(result: Mapping[str, Any]) -> str:
+    """Show confirmed amounts and outstanding work without dumping account or intent records."""
+    facts = []
+    phase = result.get("phase")
+    if phase in ("leveling", "profit"):
+        facts.append("优先升级" if phase == "leveling" else "满级经营")
+    before, after = result.get("level_before"), result.get("level_after")
+    if type(after) is int:
+        levels = f"{before} → {after}" if type(before) is int and before != after else str(after)
+        facts.append(f"整顿中心 {levels} 级")
+    xp, fatigue, net = (result.get(key) for key in ("xp_delta", "fatigue_used", "realized_net"))
+    if type(xp) is int:
+        facts.append(f"经验 {xp:+,}")
+    if type(fatigue) is int:
+        facts.append(f"消耗疲劳 {fatigue:,}")
+    costs = result.get("unverified_costs")
+    if type(net) is int and result.get("pending_action") is None:
+        facts.append(f"已核实净额 {net:+,} 铁盟币")
+    elif "realized_net" in result:
+        facts.append("净额待核实")
+    if isinstance(costs, list) and costs:
+        facts.append(f"{len(costs)} 项成本待核实")
+    commitments = result.get("commitments")
+    if isinstance(commitments, list) and commitments:
+        facts.append(f"在途 {len(commitments)} 项")
+    next_check = result.get("next_check_at")
+    if next_check is not None:
+        when = _prison_time(next_check)
+        facts.append(f"建议下次检查 {when}" if when else "下次检查时间待核实")
+    return " · ".join(facts)
+
+
+def _auto_prison_reason(result: Mapping[str, Any]) -> str:
+    reason = result.get("blocked_reason") or result.get("reason")
+    if not isinstance(reason, str):
+        return ""
+    if reason == "waiting" and isinstance(timers := result.get("commitments"), list) and timers:
+        if isinstance(timers[0], Mapping):
+            if timers[0].get("kind") == "room":
+                return _PRISON_REASONS["waiting_construction"]
+            if timers[0].get("kind") == "production":
+                return _PRISON_REASONS["waiting_production"]
+    return _PRISON_REASONS.get(reason, reason.strip().rstrip("。"))
+
+
+def auto_prison_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
+    """Require an explicit, safe handoff from the automatic (never the legacy) task."""
+    reason = _auto_prison_reason(result)
+    if result.get("pending_action") is not None:
+        raise ValueError(_PRISON_REASONS["pending_action"])
+    if result.get("blocked_reason") or result.get("reason") in (
+        "pending_action", "prison_pending_review", "normal_delivery_pending", "prison_reconciliation_mismatch",
+        "bridge_lost", "bridge_required", "account_changed", "account_unknown", "prison_account_mismatch",
+        "prison_account_unknown", "cancelled",
+    ):
+        raise ValueError(reason or "存在未决的经营风险，请先核对回执。")
+    if ("pending_action" not in result or result.get("phase") not in ("leveling", "profit")
+            or not isinstance(result.get("results"), list)
+            or result.get("continue_workflow") is not True or result.get("returned_to_start") is not True
+            or result.get("page_after") != "main"):
+        raise ValueError(reason or "未确认整顿中心已安全返回列车主界面，后续步骤已暂停。")
+    if result.get("status") == "completed" and result.get("success") is True:
+        state, label = "success", "本轮完成"
+    elif result.get("status") == "partial" and result.get("success") is False:
+        state, label = "partial", "本轮部分完成"
+    else:
+        raise ValueError(reason or "未取得有效的整顿中心经营回执。")
+    if not reason and result.get("next_check_at"):
+        reason = _PRISON_REASONS["waiting"]
+    if reason:
+        label += f"，{reason}"
+    facts = _auto_prison_facts(result)
+    return state, f"整顿中心{label}，已返回主界面。" + facts
+
+
+def auto_prison_failure_detail(result: Mapping[str, Any], fallback: str) -> str:
+    stage = result.get("stopped_at")
+    reason = _auto_prison_reason(result) or fallback
+    if result.get("pending_action") is not None and "核对" not in reason:
+        reason = f"{_PRISON_REASONS['pending_action']}。{reason}"
+    title = "整顿中心自动经营已暂停"
+    if isinstance(stage, str) and stage:
+        title += f"（{_PRISON_ACTIONS.get(stage, stage)}）"
+    elif type(stage) is int and stage > 0:
+        title += f"（第 {stage} 项）"
+    return "。".join(part for part in (title, reason.rstrip("。"), _auto_prison_facts(result)) if part)
+
+
 def prison_continuation_detail(result: Mapping[str, Any]) -> tuple[str, str]:
+    if "phase" in result or "pending_action" in result:
+        return auto_prison_continuation_detail(result)
     reason = str(result.get("reason") or "")
     if (result.get("continue_workflow") is not True or result.get("returned_to_start") is not True
             or result.get("page_after") != "main" or not isinstance(result.get("results"), list)):

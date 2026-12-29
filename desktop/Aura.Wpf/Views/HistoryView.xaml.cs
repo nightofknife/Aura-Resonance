@@ -291,8 +291,9 @@ public partial class HistoryView : UserControl
         DetailTitle.ToolTip = DetailTitle.Text;
         DetailMetadata.Text = row.Duration == "--" ? row.TimestampLabel : $"{row.TimestampLabel}  ·  用时 {row.Duration}";
         DetailMetadata.ToolTip = DetailMetadata.Text;
-        DetailSummary.Text = row.Subtitle;
-        DetailSummary.Visibility = row.Subtitle.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DetailSummary.Text = row.Payload.ContainsKey("prison_summary")
+            ? ShellJson.First(ShellJson.Text(row.Payload, "result_text"), row.Subtitle) : row.Subtitle;
+        DetailSummary.Visibility = DetailSummary.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         DetailsButton.Visibility = FailureText(row.Payload).Length > 0 || row.Tone == "Error" ? Visibility.Visible : Visibility.Collapsed;
         if (TechnicalDetails.IsExpanded && !JsonNode.DeepEquals(previous?.Payload, row.Payload))
             ShowTechnicalDetails(row);
@@ -343,6 +344,7 @@ public partial class HistoryView : UserControl
     private static string CompleteResult(JsonObject payload)
     {
         var result = ShellJson.Text(payload, "result_text");
+        if (payload.ContainsKey("prison_summary") && result.Length > 0) return result;
         return result.Length == 0 || result == FailureText(payload) ? Render(payload) : result;
     }
 
@@ -405,7 +407,7 @@ public partial class HistoryView : UserControl
     private static string StatusLabel(string status) => status switch
     {
         "queued" or "pending" => "排队中", "running" => "运行中", "stopping" => "正在停止", "success" => "成功",
-        "failed" => "失败", "error" => "错误", "timeout" or "timed_out" => "超时", "blocked" => "受阻",
+        "failed" => "失败", "error" => "错误", "timeout" or "timed_out" => "超时", "blocked" => "受阻", "partial" => "部分完成",
         "canceled" or "cancelled" => "已取消", "stopped" => "已停止", _ => "未知"
     };
 
@@ -413,7 +415,7 @@ public partial class HistoryView : UserControl
     {
         "queued" or "pending" or "running" or "stopping" => "Active", "success" => "Success",
         "failed" or "error" or "timeout" or "timed_out" or "blocked" => "Error",
-        "canceled" or "cancelled" or "stopped" => "Warning", _ => ""
+        "canceled" or "cancelled" or "stopped" or "partial" => "Warning", _ => ""
     };
 
     internal static string FailureText(JsonObject payload) => ShellJson.First(
@@ -514,6 +516,8 @@ public partial class HistoryView : UserControl
         "auto_cycle_trade_pc" => "自动跑商",
         "preview_trade_plan_pc" => "跑商试算",
         "auto_battle_dispatch_pc" => "自动战斗",
+        "auto_prison_management_pc" => "整顿中心自动经营",
+        "run_prison_management_pc" => "整顿中心经营",
         "collect_rewards_pc" => "领取奖励",
         "collect_daily_mission_rewards_pc" => "领取每日任务奖励",
         "collect_battle_pass_rewards_pc" => "领取通行证奖励",
@@ -590,7 +594,7 @@ public partial class HistoryView : UserControl
             var result = FinalResult(row);
             var tower = result["bstower"] as JsonObject;
             var routeLabel = "";
-            var resultText = ShellJson.First(ShellJson.Text(tower, "message"), ShellJson.Text(result, "reason"));
+            var resultText = ShellJson.First(ShellJson.Text(row, "prison_summary"), ShellJson.Text(tower, "message"), ShellJson.Text(result, "reason"));
             switch (kind)
             {
                 case "passenger":
@@ -630,7 +634,11 @@ public partial class HistoryView : UserControl
             var startTime = ParseStartTime(started);
             var rawStatus = RunStatus(row);
             var status = rawStatus;
-            if (ShellJson.Text(tower, "status") == "blocked" && (rawStatus is "" or "success"))
+            if (ShellJson.Text(row, "prison_state") is "cancelled")
+                status = "cancelled";
+            else if (ShellJson.Text(row, "prison_state") == "partial" && rawStatus == "success")
+                status = "partial";
+            else if (ShellJson.Text(tower, "status") == "blocked" && (rawStatus is "" or "success"))
                 status = "blocked";
             else if (failure.Length > 0 && (rawStatus is "" or "success"))
             {
