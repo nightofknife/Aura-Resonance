@@ -41,13 +41,17 @@ public partial class FreightEditor : UserControl
     private readonly TextBlock endHint = Label();
     private readonly TextBlock arrivalHint = Label();
     private readonly TextBlock fixedPassengerHint = Label("固定线路暂不支持附加客运。");
+    private readonly RadioButton freeMode = new() { Content = "不定线路", MinHeight = 32, Margin = new Thickness(0, 0, 18, 0), IsChecked = true };
+    private readonly RadioButton fixedRouteMode = new() { Content = "固定线路", MinHeight = 32, Margin = new Thickness(0, 0, 18, 0) };
+    private readonly RadioButton jiaoziMode = new() { Content = "交子模式", MinHeight = 32 };
+    private const string WulinHint = "武林源直接使用行情中的铁盟币报价。请确认活动开放，买货时需自备交子。";
     private readonly StackPanel freePanel = new();
     private readonly StackPanel fixedPanel = new();
     private readonly StackPanel jiaoziPanel = new();
     private readonly TextBlock returnHint = Label();
-    private readonly RadioButton allowEmptyReturn = new() { Content = "允许空货舱返程", MinHeight = 30, IsChecked = true };
-    private readonly RadioButton requireReturnGoods = new() { Content = "不允许空货舱返程", MinHeight = 30 };
-    private readonly TextBlock investmentHint = Label("交子优先期间暂停蜃息岛操作、交易品投资和黑月本地采购。");
+    private readonly RadioButton emptyReturn = new() { Content = "空返", MinHeight = 30, IsChecked = true };
+    private readonly RadioButton normalCalculation = new() { Content = "正常计算", MinHeight = 30 };
+    private readonly TextBlock investmentHint = Label("交子模式期间暂停蜃息岛操作、交易品投资和黑月本地采购。");
     private readonly StackPanel passengerPanel = new();
     private readonly StackPanel waterPanel = new();
     private readonly StackPanel bentoPanel = new();
@@ -66,6 +70,8 @@ public partial class FreightEditor : UserControl
     private JsonObject draft = new();
     private JsonObject savedDraft = new();
     private JsonObject market = new();
+    private JsonObject freightCatalog = new();
+    private bool PassengerAvailable => Flag(freightCatalog["passenger_available"]);
     private JsonObject passenger = new();
     private JsonObject medicines = new();
     private bool ready;
@@ -95,17 +101,17 @@ public partial class FreightEditor : UserControl
     ];
     private static readonly string[] JiaoziKeys =
     [
-        "allow_empty_return", "target_jiaozi", "iron_purchase_limit", "opening_jiaozi_allowance", "book_min_jiaozi_gain"
+        "allow_empty_return", "book_min_jiaozi_gain"
     ];
     private static readonly HashSet<string> PreviewKeys = new(
     [
         "auto_passenger", "passenger_options", "carriage_pool", "start_city_id", "fatigue_budget", "cargo_capacity",
         "book_budget", "book_limit_per_stop", "trade_mode", "book_policy", "negotiation_policy", "negotiation_max_attempts",
-        "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route", "target_profit", "book_profit_threshold",
+        "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route", "book_profit_threshold",
         "book_waste_limit", "bargain_success_rates_bps", "bargain_step_bps", "raise_success_rates_bps",
         "raise_step_bps", "available_city_ids", "required_end_city_ids", "required_arrivals",
         "ignore_unmet_arrivals", "require_rubbish_recycling", "plan_sparkling_water", "city_prestige", "city_tax_rates_bps",
-        "product_unlocks", "profit_objective", .. JiaoziKeys, .. MarketKeys
+        "product_unlocks", .. JiaoziKeys, .. MarketKeys
     ]);
     private static readonly Choice[] Cities =
     [
@@ -224,8 +230,10 @@ public partial class FreightEditor : UserControl
         {
             var config = preview ? Config(session, Section) : session.ReadInitialConfigAsync(Section);
             var proxy = Config(session, "market_proxy");
+            var catalog = Config(session, "freight_catalog");
+            await Task.WhenAll(config, proxy, catalog);
+            freightCatalog = await catalog;
             BuildParameterSections();
-            await Task.WhenAll(config, proxy);
             draft = Clone(await config);
             startupRefresh.Clear();
             startupRefresh.UnionWith(Keys(draft["startup_refresh"]));
@@ -237,6 +245,13 @@ public partial class FreightEditor : UserControl
                 ? (Flag(draft["books_unlimited"], draft["book_budget"] == null) ? "unlimited" : "finite")
                 : "none";
             applying = true;
+            var routeMode = Text(draft["trade_mode"]) switch
+            {
+                "fixed" => fixedRouteMode,
+                "jiaozi" => jiaoziMode,
+                _ => freeMode
+            };
+            routeMode.IsChecked = true;
             foreach (var (key, binding) in bindings)
             {
                 JsonNode? node;
@@ -305,18 +320,16 @@ public partial class FreightEditor : UserControl
         var values = CollectDraft();
         var proxy = CollectMarket();
         bool fixedMode = Text(values["trade_mode"]) == "fixed";
-        bool jiaozi = !fixedMode && Text(values["profit_objective"]) == "jiaozi";
+        bool jiaozi = Text(values["trade_mode"]) == "jiaozi";
         List<string> cities = Keys(values[fixedMode ? "fixed_route_city_ids" : "available_city_ids"]).ToList();
         var end = Keys(values["required_end_city_ids"]).ToArray();
         var start = Text(values["start_city_id"]);
         if (jiaozi)
         {
             if (!cities.Contains("21")) cities.Add("21");
-            if (!cities.Any(id => id != "21")) throw new InvalidOperationException("交子优先至少需要选择一座普通供货城。");
-            if (preview && start == "21" && !Flag(values["allow_empty_return"], true) && Int(values["opening_jiaozi_allowance"]) == 0)
-                throw new InvalidOperationException("从武林源出发且须带货返程，请填写可用开局交子，或允许空货舱返程。");
+            if (!cities.Any(id => id != "21")) throw new InvalidOperationException("交子模式至少需要选择一座普通供货城。");
             values["available_city_ids"] = Array(cities);
-            values.Remove("book_profit_threshold");
+            if (Flag(values["allow_empty_return"], true)) Remove(values, "book_profit_threshold", "required_end_city_ids");
             if (!preview)
             {
                 values["auto_cape_island_investment"] = false;
@@ -324,15 +337,7 @@ public partial class FreightEditor : UserControl
                 values["auto_black_moon_local_purchase"] = false;
             }
         }
-        else
-        {
-            Remove(values, JiaoziKeys);
-            values.Remove("profit_objective");
-            if (cities.Contains("21") || (!fixedMode && end.Contains("21")) || start == "21")
-                throw new InvalidOperationException("武林源仅支持「不定线路」中的「交子优先」。请切换收益偏好或移除武林源。");
-            if (values["passenger_options"] is JsonObject options && options["recruitment_city_ids"] is JsonArray stations)
-                options["recruitment_city_ids"] = Array(Keys(stations).Where(id => id != "21"));
-        }
+        else Remove(values, JiaoziKeys);
         if (cities.Count < 2)
             throw new InvalidOperationException(fixedMode ? "固定线路至少需要两个城市。" : "参与规划城市至少需要两个。");
         if (preview && (start.Length == 0 || (!fixedMode && !cities.Contains(start))))
@@ -343,7 +348,7 @@ public partial class FreightEditor : UserControl
                 throw new InvalidOperationException("固定线路不能连续选择相同城市。");
             if (values["fixed_end_city_id"] != null && !cities.Contains(Text(values["fixed_end_city_id"])))
                 throw new InvalidOperationException("固定线路终点必须从线路中已有的城市选择。");
-            Remove(values, "available_city_ids", "required_end_city_ids", "target_profit",
+            Remove(values, "available_city_ids", "required_end_city_ids",
                 "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling");
             values["auto_passenger"] = false;
         }
@@ -356,20 +361,22 @@ public partial class FreightEditor : UserControl
                 throw new InvalidOperationException("最低到达次数中的城市未参与规划，请修改城市或次数。");
             if (arrivals.Count == 0) Remove(values, "required_arrivals", "ignore_unmet_arrivals");
             if (!Flag(values["require_rubbish_recycling"])) values.Remove("require_rubbish_recycling");
-            if (jiaozi || !Flag(values["target_profit_enabled"])) values.Remove("target_profit");
-            else if (Int(values["target_profit"]) <= 0)
-                throw new InvalidOperationException("请填写正的预计收益目标。");
             Remove(values, "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route");
         }
 
         if (values["book_budget"] != null && Int(values["book_budget"]) == 0)
-            Remove(values, "book_policy", "book_profit_threshold", "book_waste_limit", "book_limit_per_stop");
-        else if (Text(values["book_policy"]) == "fill") values.Remove("book_profit_threshold");
+            Remove(values, "book_policy", "book_profit_threshold", "book_min_jiaozi_gain", "book_waste_limit", "book_limit_per_stop");
+        else if (Text(values["book_policy"]) == "fill") Remove(values, "book_profit_threshold", "book_min_jiaozi_gain");
         else values.Remove("book_waste_limit");
         if (Int(values["book_limit_per_stop"]) == 0) values.Remove("book_limit_per_stop");
         if (Text(values["negotiation_policy"]) == "disabled") values.Remove("negotiation_max_attempts");
 
-        Remove(values, "books_enabled", "books_unlimited", "finite_book_budget", "target_profit_enabled");
+        Remove(values, "books_enabled", "books_unlimited", "finite_book_budget");
+        if (!PassengerAvailable || jiaozi)
+        {
+            values["auto_passenger"] = false;
+            values.Remove("passenger_options");
+        }
         if (!preview)
         {
             values.Remove("start_city_id");
@@ -394,7 +401,10 @@ public partial class FreightEditor : UserControl
     private JsonObject CollectDraft()
     {
         if (!ready) throw new InvalidOperationException("货运参数尚未加载。");
-        var values = new JsonObject();
+        var values = new JsonObject
+        {
+            ["trade_mode"] = Fixed ? "fixed" : Jiaozi ? "jiaozi" : "free"
+        };
         foreach (var (key, binding) in bindings)
         {
             if (key == "book_usage" || MarketKeys.Contains(key) || key.StartsWith("passenger.") || key.StartsWith("medicine."))
@@ -402,12 +412,12 @@ public partial class FreightEditor : UserControl
             try { values[key] = binding.Collect(); }
             catch (InvalidOperationException) when (
                 (!Jiaozi && JiaoziKeys.Contains(key)) ||
-                (Jiaozi && key is ("target_profit" or "book_profit_threshold")) ||
-                (key == "book_min_jiaozi_gain" && Selection("book_usage") == "none"))
+                (key == "book_profit_threshold" && (EmptyReturn || !UsesBookThresholds)) ||
+                (key == "book_min_jiaozi_gain" && !UsesBookThresholds))
             {
-                // A hidden amount left mid-edit must not block another objective.
+                // A hidden amount left mid-edit must not block another mode.
                 values[key] = (savedDraft[key] ?? draft[key])?.DeepClone();
-                if (values[key] == null && key is ("opening_jiaozi_allowance" or "book_min_jiaozi_gain"))
+                if (values[key] == null && key == "book_min_jiaozi_gain")
                     values[key] = 0;
             }
         }
@@ -415,6 +425,8 @@ public partial class FreightEditor : UserControl
                      "city_prestige", "city_tax_rates_bps", "product_unlocks" })
             values[key] = draft[key]?.DeepClone();
         values["carriage_pool"] = Object(draft["carriage_pool"]).DeepClone();
+        // Preserve the saved preference while passenger controls are unavailable.
+        if (!PassengerAvailable) values["auto_passenger"] = Flag(draft["auto_passenger"]);
         values["passenger_options"] = CollectPassengerOptions();
         values["fixed_route_city_ids"] = Array(fixedRoute.Select(x => x.Key));
         if (preview) values["start_city_id"] = startCity.SelectedValue as string ?? "";
@@ -423,7 +435,6 @@ public partial class FreightEditor : UserControl
         values["books_unlimited"] = usage == "unlimited";
         values["book_budget"] = usage == "unlimited" ? null :
             usage == "finite" ? values["finite_book_budget"]?.DeepClone() : JsonValue.Create(0);
-        if (Int(values["target_profit"]) == 0) values["target_profit"] = null;
         if (!preview)
         {
             values["startup_refresh"] = StartupSelection();
@@ -536,25 +547,18 @@ public partial class FreightEditor : UserControl
         routeSummary.FontWeight = FontWeights.SemiBold;
         routeSummary.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
         routeLead.Children.Add(routeSummary);
-        var modes = new StackPanel { Orientation = Orientation.Horizontal };
-        var free = new RadioButton { Content = "不定线路", MinHeight = 32, Margin = new Thickness(0, 0, 18, 0), IsChecked = true };
-        var fixedMode = new RadioButton { Content = "固定线路", MinHeight = 32 };
-        modes.Children.Add(free);
-        modes.Children.Add(fixedMode);
-        routeLead.Children.Add(modes);
-        free.Checked += (_, _) => ModeChanged();
-        fixedMode.Checked += (_, _) => ModeChanged();
-        bindings["trade_mode"] = new(n =>
+        var modes = new WrapPanel();
+        foreach (var mode in new[] { freeMode, fixedRouteMode, jiaoziMode })
         {
-            if (Text(n) == "fixed") fixedMode.IsChecked = true;
-            else free.IsChecked = true;
-        }, () => JsonValue.Create(fixedMode.IsChecked == true ? "fixed" : "free"));
+            modes.Children.Add(mode);
+            mode.Checked += (_, _) => ModeChanged();
+        }
+        routeLead.Children.Add(modes);
         modeHint.SetResourceReference(StyleProperty, "CaptionStyle");
         routeLead.Children.Add(modeHint);
         var lead = new Border { Child = routeLead, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 2, 0, 2) };
         lead.SetResourceReference(StyleProperty, "InsetStyle");
         panel.Children.Add(lead);
-        Select(panel, "profit_objective", "收益偏好", ("profit", "常规收益"), ("jiaozi", "交子优先"));
         panel.Children.Add(jiaoziPanel);
         BuildJiaoziOptions();
         panel.Children.Add(Label("货运预算", true));
@@ -578,16 +582,13 @@ public partial class FreightEditor : UserControl
         Row(freePanel, "参与城市与次数", PopupButton("编辑城市与到达次数", EditArrivals));
         freePanel.Children.Add(cityHint);
         freePanel.Children.Add(arrivalHint);
-        Row(freePanel, "终点城市", PopupButton("设置终点", EditEndCities));
+        rows["required_end_city_ids"] = Row(freePanel, "终点城市", PopupButton("设置终点", EditEndCities));
         freePanel.Children.Add(endHint);
         Toggle(freePanel, "ignore_unmet_arrivals", "无法满足时，忽略最低到达次数");
         Toggle(freePanel, "require_rubbish_recycling", "倒一次垃圾");
-        Toggle(freePanel, "target_profit_enabled", "预计净收益目标");
-        switches["target_profit_enabled"].ToolTip = "开启附加客运时，目标计入货运税后净收益与预计客运收入。";
-        Number(freePanel, "target_profit", "目标净收益（万）", 0, 100000000, 0, 4, 10000);
 
         fixedPanel.Children.Add(Label("线路顺序", true));
-        var picker = Combo(Cities.Where(city => city.Key != "21").ToArray());
+        var picker = Combo(Cities);
         AutomationProperties.SetName(picker, "选择要添加的城市");
         AutomationProperties.SetName(routeList, "固定线路的城市顺序");
         ScrollViewer.SetHorizontalScrollBarVisibility(routeList, ScrollBarVisibility.Disabled);
@@ -660,28 +661,19 @@ public partial class FreightEditor : UserControl
     private void BuildJiaoziOptions()
     {
         var returns = new WrapPanel();
-        allowEmptyReturn.Margin = new Thickness(0, 0, 16, 0);
-        returns.Children.Add(allowEmptyReturn);
-        returns.Children.Add(requireReturnGoods);
-        Row(jiaoziPanel, "返程方式", returns);
+        emptyReturn.Margin = new Thickness(0, 0, 16, 0);
+        returns.Children.Add(emptyReturn);
+        returns.Children.Add(normalCalculation);
+        Row(jiaoziPanel, "交子策略", returns);
         bindings["allow_empty_return"] = new(n =>
         {
-            if (Flag(n, true)) allowEmptyReturn.IsChecked = true;
-            else requireReturnGoods.IsChecked = true;
-        }, () => JsonValue.Create(allowEmptyReturn.IsChecked == true));
-        allowEmptyReturn.Checked += (_, _) => Edited();
-        requireReturnGoods.Checked += (_, _) => Edited();
+            if (Flag(n, true)) emptyReturn.IsChecked = true;
+            else normalCalculation.IsChecked = true;
+        }, () => JsonValue.Create(emptyReturn.IsChecked == true));
+        emptyReturn.Checked += (_, _) => Edited();
+        normalCalculation.Checked += (_, _) => Edited();
         returnHint.SetResourceReference(StyleProperty, "CaptionStyle");
         jiaoziPanel.Children.Add(returnHint);
-        Number(jiaoziPanel, "target_jiaozi", "目标净增交子", 1, long.MaxValue, null);
-        Number(jiaoziPanel, "iron_purchase_limit", "铁盟币采购预算", 1, long.MaxValue, null);
-        Number(jiaoziPanel, "opening_jiaozi_allowance", "可用开局交子", 0, long.MaxValue, 0);
-        entries["target_jiaozi"].ToolTip = "填本趟想增加的交子数，扣除返程采购。留空时按所选返程方式规划。";
-        entries["iron_purchase_limit"].ToolTip = "本趟累计含税采购预算，返程卖货不返还额度。留空不限。";
-        entries["opening_jiaozi_allowance"].ToolTip = "可用于返程采购的已有交子。若从武林源出发且必须带货，请填写可用额度。";
-        var help = Label("目标和预算留空不限。开局交子填 0 时，按本趟赚取的交子规划返程采购。金额均为估算，实际支出可能超出预算。");
-        help.SetResourceReference(StyleProperty, "CaptionStyle");
-        jiaoziPanel.Children.Add(help);
     }
 
     private void BuildTrade(StackPanel panel)
@@ -691,8 +683,8 @@ public partial class FreightEditor : UserControl
         Number(panel, "finite_book_budget", "有限书数", 0, 100000, 0);
         Number(panel, "book_limit_per_stop", "单站用书上限（0 不限）", 0, int.MaxValue, 0);
         Select(panel, "book_policy", "用书策略", ("profit", "收益优先"), ("fill", "优先满仓"));
-        Number(panel, "book_profit_threshold", "单本收益阈值（万）", 0, 1000000000, 50, 4, 10000);
-        Number(panel, "book_min_jiaozi_gain", "每本最低增量（交子）", 0, long.MaxValue, 0);
+        Number(panel, "book_min_jiaozi_gain", "去程单本下限（交子）", 0, long.MaxValue, 0);
+        Number(panel, "book_profit_threshold", "单本收益下限（万铁盟币）", 0, 1000000000, 50, 4, 10000);
         Number(panel, "book_waste_limit", "浪费上限", 0, int.MaxValue, 0);
         panel.Children.Add(Label("协商", true));
         Select(panel, "negotiation_policy", "协商策略", ("auto", "程序决定"), ("required", "每次买卖都协商"), ("disabled", "不协商"));
@@ -771,6 +763,14 @@ public partial class FreightEditor : UserControl
     private void BuildPassenger(StackPanel panel)
     {
         panel.Children.Add(Label("客运", true));
+        if (!PassengerAvailable)
+        {
+            var check = Check("附加客运");
+            check.IsEnabled = false;
+            panel.Children.Add(check);
+            panel.Children.Add(Label("附加客运暂时关闭，原有设置已保留。"));
+            return;
+        }
         Toggle(panel, "auto_passenger", "附加客运");
         switches["auto_passenger"].ToolTip = "货运开始时读取客运信息。客舱为空时才安排本趟揽客。";
         panel.Children.Add(fixedPassengerHint);
@@ -818,8 +818,9 @@ public partial class FreightEditor : UserControl
         if (preview) return;
         bool water = Checked("auto_sparkling_water") || Checked("plan_sparkling_water");
         bool bento = Checked("auto_bento");
-        bool passengerEnabled = !fixedMode && Checked("auto_passenger");
-        bool skipsRecruitment = (int.TryParse(entries["passenger.max_flyers"].Text, out var flyers) && flyers == 0) ||
+        bool passengerEnabled = PassengerAvailable && !fixedMode && !Jiaozi && Checked("auto_passenger");
+        bool skipsRecruitment = !passengerEnabled ||
+            (int.TryParse(entries["passenger.max_flyers"].Text, out var flyers) && flyers == 0) ||
             (passenger["recruitment_city_ids"] is JsonArray && !RecruitmentCities().Any());
         var required = new Dictionary<string, bool>
         {
@@ -831,6 +832,13 @@ public partial class FreightEditor : UserControl
         };
         foreach (var (key, check) in startupRefreshChecks)
         {
+            if (key == "passenger" && Jiaozi)
+            {
+                check.IsChecked = false;
+                check.IsEnabled = false;
+                check.ToolTip = "交子模式暂不读取客运信息。";
+                continue;
+            }
             bool locked = required.GetValueOrDefault(key);
             check.IsChecked = startupRefresh.Contains(key) || locked;
             check.IsEnabled = !locked;
@@ -913,13 +921,15 @@ public partial class FreightEditor : UserControl
         if (applying || !ready) return;
         UpdateStartCities();
         Edited();
-        if (pointerNavigation) SurfaceMotion.Reveal(Fixed ? fixedPanel : freePanel);
+        if (pointerNavigation) SurfaceMotion.Reveal(Fixed ? fixedPanel : Jiaozi ? jiaoziPanel : freePanel);
     }
 
     private string Selection(string key) => combos[key].SelectedValue as string ?? "";
     private bool Checked(string key) => switches.TryGetValue(key, out var control) && control.IsChecked == true;
-    private bool Fixed => Text(bindings["trade_mode"].Collect()) == "fixed";
-    private bool Jiaozi => !Fixed && Selection("profit_objective") == "jiaozi";
+    private bool Fixed => fixedRouteMode.IsChecked == true;
+    private bool Jiaozi => jiaoziMode.IsChecked == true;
+    private bool EmptyReturn => Jiaozi && emptyReturn.IsChecked == true;
+    private bool UsesBookThresholds => Selection("book_usage") != "none" && Selection("book_policy") == "profit";
 
     private HashSet<string> PlanningCities()
     {
@@ -929,7 +939,7 @@ public partial class FreightEditor : UserControl
     }
 
     private IEnumerable<string> RecruitmentCities() =>
-        Keys(passenger["recruitment_city_ids"]).Where(id => Jiaozi || id != "21");
+        Keys(passenger["recruitment_city_ids"]);
 
     private void UpdateStartCities(string? current = null)
     {
@@ -937,7 +947,7 @@ public partial class FreightEditor : UserControl
         current ??= startCity.SelectedValue as string ?? "";
         var selected = PlanningCities();
         var options = new List<Choice> { new("", "请选择起始城市") };
-        options.AddRange(Cities.Where(x => Fixed ? x.Key != "21" : selected.Contains(x.Key)));
+        options.AddRange(Cities.Where(x => Fixed || selected.Contains(x.Key)));
         if (options.All(x => x.Key != current) && Cities.FirstOrDefault(x => x.Key == current) is { } previous)
             options.Add(previous with { Label = previous.Label + "（未参与规划）" });
         startCity.ItemsSource = options;
@@ -967,7 +977,6 @@ public partial class FreightEditor : UserControl
 
     private void Edited(string key)
     {
-        if (!applying && ready && key == "profit_objective") UpdateStartCities();
         if (!applying && ready && MarketKeys.Contains(key))
         {
             marketTimer.Stop();
@@ -980,16 +989,16 @@ public partial class FreightEditor : UserControl
     {
         bool fixedMode = Fixed;
         bool jiaozi = Jiaozi;
-        ShowRow("profit_objective", !fixedMode);
         Visible(jiaoziPanel, jiaozi);
-        returnHint.Text = allowEmptyReturn.IsChecked == true
-            ? "可空返或带货返程，优先保留交子。"
-            : "每次离开武林源都须带货，优先选折算后净利润最高的货单。无盈利货单时不发车。";
+        returnHint.Text = EmptyReturn
+            ? "优先选择税后交子收入最高的路线。只在还有下一趟货时空车返回普通城，最后在武林源卖完货就停。"
+            : "往返按铁盟币行情选货，优先选择整趟净收益最高的路线。最后一段必须盈利。在武林源买货需自备交子。";
         Visible(freePanel, !fixedMode);
         Visible(fixedPanel, fixedMode);
         modeHint.Text = fixedMode ? "按指定站序逐段规划。" : jiaozi
-            ? "普通城进货，在武林源卖出。返程花费的交子会从本趟收益中扣除。"
-            : "每段结束后，根据剩余疲劳和传单重新选路。";
+            ? "在武林源与所选普通城市之间交替往返。"
+            : Checked("auto_passenger") ? "每段结束后，根据剩余疲劳和传单重新选路。"
+            : "每段结束后，根据剩余疲劳重新选路。";
         var pool = Object(draft["carriage_pool"]);
         var limits = pool.Select(item => item.Value is JsonObject split
             ? (Name: item.Key, Unload: Int(split["mounted"]), Install: Int(split["reserve"]))
@@ -1012,9 +1021,12 @@ public partial class FreightEditor : UserControl
             : fixedRoute.Count < 2 ? "至少选择两个城市。" : fixedRoute[0] == fixedRoute[^1]
                 ? "闭环，可循环；允许最后部分圈，末站清仓。" : "开放线路，走完结束；不自动追加返程。";
         var cities = PlanningCities();
+        if (!jiaozi && (fixedMode ? fixedRoute.Any(city => city.Key == "21") : cities.Contains("21")))
+            modeHint.Text += " " + WulinHint;
         cityHint.Text = jiaozi ? $"武林源已加入 · 已选 {cities.Count - 1} 座供货城" :
-            $"已选 {cities.Count} / {Cities.Count(city => city.Key != "21")} 城";
-        endHint.Text = draft["required_end_city_ids"] == null ? (jiaozi ? "默认留在武林源。如需最后一程返程，请指定普通城。" : "由程序自动选择") :
+            $"已选 {cities.Count} / {Cities.Length} 城";
+        ShowRow("required_end_city_ids", !EmptyReturn);
+        endHint.Text = EmptyReturn ? "终点为武林源" : draft["required_end_city_ids"] == null ? "由程序自动选择终点" :
             string.Join("、", Keys(draft["required_end_city_ids"]).Select(CityName).DefaultIfEmpty("请选择终点"));
         var arrivals = Object(draft["required_arrivals"]);
         arrivalHint.Text = arrivals.Count == 0 ? "最低到达次数不限" :
@@ -1024,20 +1036,26 @@ public partial class FreightEditor : UserControl
             arrivalHint.Text += $" · {string.Join("、", conflicts)}未参与规划";
         arrivalHint.SetResourceReference(TextBlock.ForegroundProperty, conflicts.Length > 0 ? "WarningBrush" : "CaptionBrush");
         Visible(switches["ignore_unmet_arrivals"], arrivals.Count > 0);
-        Visible(switches["target_profit_enabled"], !jiaozi);
-        ShowRow("target_profit", !jiaozi && Checked("target_profit_enabled"));
         var usage = Selection("book_usage");
         ShowRow("finite_book_budget", usage == "finite");
         ShowRow("book_policy", usage != "none");
         ShowRow("book_limit_per_stop", usage != "none");
-        ShowRow("book_profit_threshold", !jiaozi && usage != "none" && Selection("book_policy") == "profit");
-        ShowRow("book_min_jiaozi_gain", jiaozi && usage != "none");
+        ShowRow("book_profit_threshold", !EmptyReturn && UsesBookThresholds);
+        ShowRow("book_min_jiaozi_gain", jiaozi && UsesBookThresholds);
+        if (AutomationProperties.GetLabeledBy(entries["book_profit_threshold"]) is TextBlock ironLabel)
+            ironLabel.Text = jiaozi ? "返程单本下限（万铁盟币）" : "单本收益下限（万铁盟币）";
+        entries["book_min_jiaozi_gain"].ToolTip = EmptyReturn
+            ? "每多用一本书，在武林源卖货时至少增加多少税后交子收入。"
+            : "每多用一本书，去程新增净利润折成交子后需达到此值。";
+        entries["book_profit_threshold"].ToolTip = jiaozi
+            ? "从武林源返程时，每多用一本书至少增加多少万铁盟币净利润。"
+            : "每多用一本书至少增加多少万铁盟币净利润。";
         ShowRow("book_waste_limit", usage != "none" && Selection("book_policy") == "fill");
         ShowRow("negotiation_max_attempts", Selection("negotiation_policy") != "disabled");
         entries["market_proxy_port"].IsEnabled = Selection("market_proxy_mode") == "manual";
-        switches["auto_passenger"].IsEnabled = !fixedMode;
+        if (PassengerAvailable) switches["auto_passenger"].IsEnabled = !fixedMode && !jiaozi;
         Visible(fixedPassengerHint, fixedMode);
-        Visible(passengerPanel, !fixedMode && Checked("auto_passenger"));
+        Visible(passengerPanel, PassengerAvailable && !fixedMode && !jiaozi && Checked("auto_passenger"));
         SyncStartupRefresh(fixedMode);
         if (recruitButton != null)
             recruitButton.Content = passenger["recruitment_city_ids"] == null ? "全部站点" : $"已选 {RecruitmentCities().Count()} 站";
@@ -1082,13 +1100,13 @@ public partial class FreightEditor : UserControl
                 _ => $"{fixedRoute[0].Label} → {fixedRoute[1].Label} → … → {fixedRoute[^1].Label}（{fixedRoute.Count} 站）"
             };
         }
-        else if (Jiaozi) path = $"交子优先 · {PlanningCities().Count - 1} 城供货 · {(allowEmptyReturn.IsChecked == true ? "允许空返" : "须带货返程")}";
+        else if (Jiaozi) path = $"交子模式 · {(EmptyReturn ? "空返" : "正常计算")} · {PlanningCities().Count - 1} 城供货";
         else path = $"{Keys(draft["available_city_ids"]).Count()} 城参与规划";
         string budget;
         try { budget = $"疲劳预算 {Int(bindings["fatigue_budget"].Collect()):N0}"; }
         catch (InvalidOperationException) { budget = "疲劳预算待修正"; }
-        var mode = includeMode ? (Fixed ? "固定线路 · " : "不定线路 · ") : "";
-        var passengerNote = includeMode && !Fixed && Checked("auto_passenger") ? " · 附加客运" : "";
+        var mode = includeMode && !Jiaozi ? (Fixed ? "固定线路 · " : "不定线路 · ") : "";
+        var passengerNote = includeMode && PassengerAvailable && !Fixed && !Jiaozi && Checked("auto_passenger") ? " · 附加客运" : "";
         var islandNote = "";
         if (includeMode && !preview && !Jiaozi && Checked("auto_cape_island_investment"))
         {

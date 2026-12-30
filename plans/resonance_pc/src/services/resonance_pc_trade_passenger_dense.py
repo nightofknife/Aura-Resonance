@@ -146,4 +146,4 @@ def try_joint_dense(prepared, market):
                                (cities[start], *(leg.to_city_id for leg in route)), route,
                                "joint_passenger_dense", {"state_cells": cells})
     progress.emit(budget, force=True, state_cells=cells)
-    return result, Fraction(income, denominator), Fraction(income, denominator)
+    return result, Fraction(income, denominator)

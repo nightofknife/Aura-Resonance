@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Mapping
 
-from .passenger_parameters import DEFAULT_PASSENGER_SETTINGS
+from .passenger_parameters import DEFAULT_PASSENGER_SETTINGS, PASSENGER_AVAILABLE
 
 
 PROFILE_DETAIL_LABELS = {
@@ -49,7 +49,8 @@ def passenger_startup_skip_reason(settings: Mapping[str, Any]) -> str | None:
 def required_startup_refresh(inputs: Mapping[str, Any]) -> set[str]:
     water = inputs.get("auto_sparkling_water") or inputs.get("plan_sparkling_water")
     bento = inputs.get("auto_bento")
-    passenger = inputs.get("trade_mode", "free") == "free" and inputs.get("auto_passenger")
+    passenger = (PASSENGER_AVAILABLE and inputs.get("trade_mode", "free") == "free"
+                 and inputs.get("auto_passenger"))
     return {
         field for field, required in (
             ("fatigue", water or bento or inputs.get("use_fatigue_medicine")),

@@ -93,7 +93,7 @@ from ._freight_contract import (
     fixed_start_stop, integer, normalize_planning_inputs, plan_view, planning_event_data, start_mismatch,
 )
 from ._freight_trailer_policy import FreightTrailerPlan, validate_trailer_options
-from packages.resonance_shared.passenger_parameters import normalize_passenger_settings, resolve_flyer_target
+from packages.resonance_shared.passenger_parameters import PASSENGER_AVAILABLE, normalize_passenger_settings, resolve_flyer_target
 from packages.resonance_shared.carriage_parameters import normalize_carriage_pool
 from ._freight_passenger_session import FreightPassengerSession
 from ._passenger_startup import read_passenger_startup
@@ -135,10 +135,10 @@ def _attached_passenger_settings(enabled: bool, options: Optional[Dict[str, Any]
                                  trade_mode: str) -> Optional[Dict[str, Any]]:
     if type(enabled) is not bool:
         raise ValueError("auto_passenger must be a boolean")
-    if not enabled:
+    if not PASSENGER_AVAILABLE or not enabled or trade_mode == "jiaozi":
         return None
     if trade_mode != "free":
-        raise ValueError("附加客运目前仅支持不定线路（free）货运")
+        raise ValueError("附加客运目前仅支持不定线路。")
     return normalize_passenger_settings(options)
 
 
@@ -173,8 +173,7 @@ def _log_freight_plan(plan: dict, request: dict, *, kind: str) -> None:
         "planning_status", "snapshot_id", "expected_profit_exact", "expected_passenger_revenue",
         "expected_combined_profit", "expected_fatigue_used_exact",
         "remaining_expected_fatigue_exact", "books_used", "remaining_books", "stop_reason",
-        "book_limit_per_stop", "profit_objective", "expected_jiaozi_net", "expected_iron_net",
-        "expected_jiaozi_spent", "expected_iron_spent", "jiaozi_target_gap",
+        "book_limit_per_stop", "trade_mode", "allow_empty_return", "expected_jiaozi_net", "expected_iron_net",
     )}
     summary["leg_count"] = len(route)
     logger.info("[FreightPlan] phase=completed kind=%s summary=%s", kind,
@@ -3466,7 +3465,6 @@ async def _preview_trade_plan_from_start_city(
     negotiation_policy: str = "auto",
     fixed_route_city_ids: Optional[List[str]] = None,
     reposition_to_route: bool = False,
-    target_profit: Optional[int] = None,
     book_profit_threshold: int = 500000,
     bargain_success_rates_bps: Optional[List[Any]] = [5000],
     bargain_step_bps: Optional[Any] = 1000,
@@ -3493,15 +3491,12 @@ async def _preview_trade_plan_from_start_city(
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
     fixed_end_city_id: Optional[str] = None,
-    profit_objective: str = "profit",
     allow_empty_return: bool = True,
-    target_jiaozi: Optional[int] = None,
-    iron_purchase_limit: Optional[int] = None,
-    opening_jiaozi_allowance: int = 0,
     book_min_jiaozi_gain: int = 0,
 ) -> Dict[str, Any]:
     carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
+    auto_passenger = passenger_settings is not None
     request = normalize_planning_inputs(locals())
     normalized_start_city_id = str(start_city_id or "").strip()
     if not normalized_start_city_id:
@@ -3666,7 +3661,6 @@ async def resonance_pc_preview_trade_plan_flow(
     negotiation_policy: str = "auto",
     fixed_route_city_ids: Optional[List[str]] = None,
     reposition_to_route: bool = False,
-    target_profit: Optional[int] = None,
     book_profit_threshold: int = 500000,
     bargain_success_rates_bps: Optional[List[Any]] = [5000],
     bargain_step_bps: Optional[Any] = 1000,
@@ -3697,11 +3691,7 @@ async def resonance_pc_preview_trade_plan_flow(
     resonance_pc_city_shop_data: ResonancePcCityShopDataService | None = None,
     persistent_data: PersistentDataService | None = None,
     fixed_end_city_id: Optional[str] = None,
-    profit_objective: str = "profit",
     allow_empty_return: bool = True,
-    target_jiaozi: Optional[int] = None,
-    iron_purchase_limit: Optional[int] = None,
-    opening_jiaozi_allowance: int = 0,
     book_min_jiaozi_gain: int = 0,
 ) -> Dict[str, Any]:
     del event_bus, context
@@ -3722,10 +3712,8 @@ async def resonance_pc_preview_trade_plan_flow(
         fixed_route_city_ids=fixed_route_city_ids,
         fixed_end_city_id=fixed_end_city_id,
         reposition_to_route=reposition_to_route,
-        target_profit=target_profit,
-        profit_objective=profit_objective, allow_empty_return=allow_empty_return,
-        target_jiaozi=target_jiaozi, iron_purchase_limit=iron_purchase_limit,
-        opening_jiaozi_allowance=opening_jiaozi_allowance, book_min_jiaozi_gain=book_min_jiaozi_gain,
+        allow_empty_return=allow_empty_return,
+        book_min_jiaozi_gain=book_min_jiaozi_gain,
         book_profit_threshold=book_profit_threshold,
         bargain_success_rates_bps=bargain_success_rates_bps,
         bargain_step_bps=bargain_step_bps,
@@ -3819,7 +3807,6 @@ async def resonance_pc_auto_cycle_trade_flow(
     negotiation_policy: str = "auto",
     fixed_route_city_ids: Optional[List[str]] = None,
     reposition_to_route: bool = False,
-    target_profit: Optional[int] = None,
     book_profit_threshold: int = 500000,
     negotiation_max_attempts: int = 5,
     bargain_success_rates_bps: Optional[List[Any]] = [5000],
@@ -3887,11 +3874,7 @@ async def resonance_pc_auto_cycle_trade_flow(
     cape_island_actions: list[str] | None = None,
     startup_refresh: list[str] | None = None,
     fixed_end_city_id: Optional[str] = None,
-    profit_objective: str = "profit",
     allow_empty_return: bool = True,
-    target_jiaozi: Optional[int] = None,
-    iron_purchase_limit: Optional[int] = None,
-    opening_jiaozi_allowance: int = 0,
     book_min_jiaozi_gain: int = 0,
 ) -> Dict[str, Any]:
     del event_bus
@@ -3902,7 +3885,10 @@ async def resonance_pc_auto_cycle_trade_flow(
     reporter = _ACTIVE_PROGRESS_REPORTER.get()
     carriage_pool = normalize_carriage_pool(carriage_pool)
     passenger_settings = _attached_passenger_settings(auto_passenger, passenger_options, trade_mode)
+    auto_passenger = passenger_settings is not None
     selected_startup = normalize_startup_refresh(startup_refresh)
+    if trade_mode == "jiaozi" and "passenger" in selected_startup:
+        selected_startup.remove("passenger")
     request = normalize_planning_inputs(locals())
     validate_trailer_options(auto_trailer, trailer_daily_first_n, trailer_payment)
     auto_pickup_interval_sec = _normalize_pickup_interval(auto_pickup_interval_sec)
@@ -3915,8 +3901,8 @@ async def resonance_pc_auto_cycle_trade_flow(
                         ("auto_black_moon_local_purchase", auto_black_moon_local_purchase)):
         if type(value) is not bool:
             raise ValueError(f"{name} must be a boolean")
-    if request.get("profit_objective") == "jiaozi":
-        # Neither wallet models investment or local-store debits. Leave the saved preset intact.
+    if request["trade_mode"] == "jiaozi":
+        # Keep outside purchases out of the freight run without changing the saved preset.
         auto_trade_goods_investment = auto_black_moon_local_purchase = False
         auto_cape_island_investment = False
     auto_rubbish_recycling = auto_rubbish_recycling or request.get("require_rubbish_recycling", False)
@@ -4639,16 +4625,12 @@ async def resonance_pc_auto_cycle_trade_flow(
                 actual[destination] += 1
         result["arrival_requirements"] = {**arrivals, "actual": actual}
     result_warnings = list(result.get("warnings") or [])
-    if result.get("profit_objective") == "jiaozi":
+    if result.get("trade_mode") == "jiaozi" and result.get("allow_empty_return"):
         if any(((entry.get("city_trade") or {}).get("buy") or {}).get("buy_result") == "partial"
                for entry in execution.get("leg_results") or []):
             result_warnings.append("部分商品未选齐或数量未确认，交子和铁盟币收支仍按计划估算，请以游戏结算为准。")
         if result.get("expected_profit_estimate_status") == "incomplete":
             result_warnings.append("货物交易未完整确认，预计收支只计已确认部分，请核对货舱和两种货币余额。")
-        if not success and result.get("target_jiaozi") is not None:
-            result["jiaozi_target_reached"] = False
-        elif success and result.get("jiaozi_target_reached") is False and result.get("jiaozi_target_gap") is not None:
-            result_warnings.append(f"行程已结束，预计交子净增距目标还差 {result['jiaozi_target_gap']:,}。")
     result_warnings.extend(negotiation_execution["warnings"])
     for leg_result in execution.get("leg_results") or []:
         buy = ((leg_result.get("city_trade") or {}).get("buy") or {})

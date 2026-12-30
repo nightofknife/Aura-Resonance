@@ -39,8 +39,9 @@ struct Input {
     Progress progress;
     Result result;
 };
+// ABI 4 keeps config slot 11 and numeric slot 1 reserved.
 enum Config { Cities, Forms, StartCity, StartForm, NumEdges, NumOffers, FixedCount, Offset,
-              BookBudget, NegotiationBudget, HasGoal, PreferGoalProfit, NeedsRecycling, Width, Buckets, FirstSegmentOnly };
+              BookBudget, NegotiationBudget, RequireProfitableFinish, Reserved11, NeedsRecycling, Width, Buckets, FirstSegmentOnly };
 
 template<class N> struct Edge {
     int form, from, to;
@@ -142,8 +143,8 @@ template<class N> class Search {
     using Choices = std::vector<std::pair<int,Int>>;
     const Input& in;
     const int nc, nf, width, buckets;
-    const bool fixed, closed, goal_mode, plain_target;
-    N budget, goal, unit;
+    const bool fixed, closed;
+    N budget, unit;
     N minimum_cost{}, maximum_freight{}, maximum_fare{};
     std::vector<N> leg_costs;
     Visits visits;
@@ -174,7 +175,7 @@ template<class N> class Search {
     // Entries share a key only after their entire first segment is known.
     // An unfinished first passenger batch belongs to the null group.
     std::map<const Node*,std::map<N,size_t>> first_bounds;
-    Link best, goal_best;
+    Link best;
     N maximum{};
     Int operations = 0;
     N latest_departure{};
@@ -186,8 +187,8 @@ public:
     bool suffix_optimal = true;
     Search(const Input& input) : in(input), nc(int(in.config[Cities])), nf(int(in.config[Forms])),
         width(int(in.config[Width])), buckets(int(in.config[Buckets])), fixed(in.config[FixedCount] > 0),
-        closed(fixed && in.fixed[0] == in.fixed[in.config[FixedCount]-1]), goal_mode(in.config[HasGoal] != 0),
-        plain_target(goal_mode && !in.config[PreferGoalProfit]), budget(number(0)), goal(number(1)),
+        closed(fixed && in.fixed[0] == in.fixed[in.config[FixedCount]-1]),
+        budget(number(0)),
         unit(!fixed && buckets ? number(2) : N{}), visits(in.cities,nc,in.config[NeedsRecycling] != 0),
         outgoing(size_t(nf)*nc) {
         load_graph();
@@ -215,7 +216,7 @@ public:
     }
 private:
     N number(size_t i) const { return read_number<N>(in.numbers + i*width, width); }
-    bool certify_first() const { return in.config[FirstSegmentOnly] && !fixed && !goal_mode; }
+    bool certify_first() const { return in.config[FirstSegmentOnly] && !fixed; }
     void enqueue(const Link& n) {
         pending.push(n);
         // Discarded labels still occupy heap entries until dequeued.
@@ -437,30 +438,24 @@ private:
     }
     bool dominates_same_time(const Node& a, const Node& b) const {
         if (a.score < b.score) return false;
-        if (!plain_target && b.score < a.score) return true;
+        if (b.score < a.score) return true;
         return !tie_less(b,a);
     }
     bool might_improve(const Node& n) const {
         if constexpr (std::is_same_v<N, Int>) {
-            if (time_price_bound.enabled() && best && !goal_mode && !certify_first() && n.ceiling == maximum) {
+            if (time_price_bound.enabled() && best && !certify_first() && n.ceiling == maximum) {
                 // An equal-profit finish must arrive by the incumbent's time.
                 if (best->ticks < n.ticks) return false;
                 if (best->ticks < budget && time_price_bound.tighten(best->ticks - n.ticks, n.state.city,
                     n.state.spent, n.state.loaded, n.state.form, n.score, maximum) < maximum) return false;
             }
         }
-        if (!best || !(n.ceiling < maximum)) return true;
-        return goal_mode && !(n.ceiling < goal) && (!goal_best || !(goal_best->ticks < n.ticks));
+        return !best || !(n.ceiling < maximum);
     }
-    bool better(const Node& n, const Node& old, bool compare_goal) const {
-        if (compare_goal) {
-            if (n.ticks != old.ticks) return n.ticks < old.ticks;
-            if (!plain_target && n.score != old.score) return old.score < n.score;
-        } else {
-            if (fixed && n.ticks != old.ticks) return old.ticks < n.ticks;
-            if (n.score != old.score) return old.score < n.score;
-            if (n.ticks != old.ticks) return n.ticks < old.ticks;
-        }
+    bool better(const Node& n, const Node& old) const {
+        if (fixed && n.ticks != old.ticks) return old.ticks < n.ticks;
+        if (n.score != old.score) return old.score < n.score;
+        if (n.ticks != old.ticks) return n.ticks < old.ticks;
         return tie_less(n,old);
     }
     void insert(Node candidate) {
@@ -571,7 +566,8 @@ private:
             Node next;
             next.state = {e.to, formation, remaining_load, visits.arrive(n.state.arrivals,e.to),
                           next_position, spent, in.config[BookBudget]<0 ? 0 : books,
-                          in.config[NegotiationBudget]<0 ? 0 : negotiations, !fixed || e.buys};
+                          in.config[NegotiationBudget]<0 ? 0 : negotiations,
+                          (!fixed || e.buys) && (!in.config[RequireProfitableFinish] || N{} < e.profit)};
             next.ticks=std::move(ticks); next.score=starting_score+e.profit;
             next.books=books; next.negotiations=negotiations; next.swaps=n.swaps+swaps; next.length=n.length+1;
             next.edge=index; next.offer=offer_id; next.parent=parent;
@@ -585,10 +581,9 @@ private:
     void terminal(const Link& n) {
         if (!n->length || n->state.loaded >= 0 || !n->state.can_finish ||
             !in.cities[3*n->state.city] || n->state.arrivals != visits.complete) return;
-        if (!(N{} < n->score) && !(goal_mode && goal == N{} && n->score == N{})) return;
+        if (!(N{} < n->score)) return;
         maximum = std::max(maximum,n->score);
-        if (!best || better(*n,*best,false)) best=n;
-        if (goal_mode && !(n->score < goal) && (!goal_best || better(*n,*goal_best,true))) goal_best=n;
+        if (!best || better(*n,*best)) best=n;
     }
 public:
     void run(uint32_t* max_out) {
@@ -619,7 +614,7 @@ public:
         const Node* last_checked = nullptr;
         uint64_t iterations = 0;
         while (!pending.empty()) {
-            if (!fixed && !goal_mode && best && pending.top()->ceiling < maximum) break;
+            if (!fixed && best && pending.top()->ceiling < maximum) break;
             if (certify_first() && best && (last_checked != best.get() || (++iterations % 256) == 0)) {
                 last_checked = best.get();
                 if (first_decided()) {
@@ -644,10 +639,9 @@ public:
             }
         }
         store_number(maximum,max_out,width);
-        auto chosen = goal_mode ? goal_best : best;
         std::vector<Int> result;
-        if (chosen) {
-            for (auto p : path(*chosen)) {
+        if (best) {
+            for (auto p : path(*best)) {
                 result.push_back(p->edge); result.push_back(p->offer);
             }
         }
@@ -656,7 +650,7 @@ public:
 };
 } // namespace
 
-API int aura_freight_abi() { return 3; }
+API int aura_freight_abi() { return 4; }
 API int aura_freight_solve(const Int* config, const Int* edges, const Int* offers,
                           const uint32_t* numbers, const Int* cities, const Int* fixed, Rows rows,
                           Progress progress, Result result, uint32_t* max_out, Int* expanded,

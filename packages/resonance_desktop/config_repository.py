@@ -30,7 +30,7 @@ from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS, nor
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     DEFAULT_CAPE_ISLAND_ACTION, normalize_cape_island_actions, validate_book_limit_per_stop,
-    JIAOZI_DEFAULTS, WULIN_CITY_ID, validate_freight_objective,
+    FREIGHT_MODES, JIAOZI_DEFAULTS, WULIN_CITY_ID, validate_jiaozi_options,
 )
 from packages.resonance_shared.market_proxy import (
     DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
@@ -104,8 +104,6 @@ DEFAULT_TRADE_INPUTS: dict[str, Any] = {
     "fixed_route_city_ids": [],
     "fixed_end_city_id": None,
     "reposition_to_route": False,
-    "target_profit": None,
-    "target_profit_enabled": False,
     "book_profit_threshold": 500000,
     "book_waste_limit": 0,
     "negotiation_max_attempts": 5,
@@ -169,8 +167,6 @@ TRADE_PREVIEW_INPUT_KEYS: tuple[str, ...] = (
     "fixed_route_city_ids",
     "fixed_end_city_id",
     "reposition_to_route",
-    "target_profit",
-    "target_profit_enabled",
     "book_profit_threshold",
     "book_waste_limit",
     "bargain_success_rates_bps",
@@ -369,7 +365,8 @@ class ResonanceConfigRepository:
                 # Invalid purchase settings must not silently reset all freight fields.
                 normalize_black_moon_settings(parsed)
                 validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
-                validate_freight_objective(parsed, draft=True)
+                _migrate_saved_trade_mode(parsed)
+                validate_jiaozi_options(parsed, draft=True)
                 validate_allow_stale_market(parsed.get("allow_stale_market", False))
                 normalize_cape_island_actions(
                     parsed.get("cape_island_actions"), parsed.get("cape_island_action", DEFAULT_CAPE_ISLAND_ACTION)
@@ -479,7 +476,8 @@ class ResonanceConfigRepository:
             parsed = None
         if isinstance(parsed, dict):
             validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
-            validate_freight_objective(parsed, draft=True)
+            _migrate_saved_trade_mode(parsed)
+            validate_jiaozi_options(parsed, draft=True)
             try:
                 return _merge_trade_preview_inputs(parsed)
             except (TypeError, ValueError):
@@ -642,6 +640,12 @@ def normalize_book_limit_preference(value: Any) -> int:
     return limit
 
 
+def _migrate_saved_trade_mode(values: dict[str, Any]) -> None:
+    """Read the old free-route preference only when loading a saved form."""
+    if values.pop("profit_objective", None) == "jiaozi" and values.get("trade_mode", "free") == "free":
+        values["trade_mode"] = "jiaozi"
+
+
 def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     merged = json.loads(json.dumps(DEFAULT_TRADE_INPUTS, ensure_ascii=False))
     for key in merged:
@@ -653,10 +657,9 @@ def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:
     merged["carriage_pool"] = normalize_carriage_pool(merged["carriage_pool"])
     merged["city_tax_rates_bps"] = validate_city_tax_rates_bps(merged["city_tax_rates_bps"])
     merged["allow_stale_market"] = validate_allow_stale_market(merged["allow_stale_market"])
-    if merged["trade_mode"] not in ("free", "fixed"):
-        raise ValueError("货运模式必须为 free 或 fixed。")
-    validate_freight_objective(merged, draft=True)
-    merged["target_profit_enabled"] = bool(values.get("target_profit_enabled", False))
+    if merged["trade_mode"] not in FREIGHT_MODES:
+        raise ValueError("请选择不定线路、固定线路或交子模式。")
+    validate_jiaozi_options(merged, draft=True)
     for key, minimum, maximum in (("fatigue_budget", 0, None), ("cargo_capacity", 1, None),
                                   ("book_waste_limit", 0, None),
                                   ("negotiation_max_attempts", 1, 6),

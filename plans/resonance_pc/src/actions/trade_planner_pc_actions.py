@@ -24,7 +24,7 @@ def _require_service(service: Optional[ResonancePcTradePlannerService]) -> Reson
     name="resonance_pc.trade_plan_optimal_route",
     public=True,
     read_only=True,
-    description="Plan one exact freight route using the selected trade objective and frozen market snapshot.",
+    description="Plan one exact freight route using the selected trade mode and frozen market snapshot.",
 )
 @requires_services(resonance_pc_trade_planner="resonance_pc_trade_planner")
 def resonance_pc_trade_plan_optimal_route(
@@ -37,7 +37,6 @@ def resonance_pc_trade_plan_optimal_route(
     negotiation_policy: str = "auto",
     fixed_route_city_ids: Optional[List[str]] = None,
     reposition_to_route: bool = False,
-    target_profit: Optional[int] = None,
     book_profit_threshold: Any = 500000,
     bargain_success_rates_bps: Optional[List[Any]] = [5000],
     bargain_step_bps: Optional[Any] = 1000,
@@ -66,24 +65,16 @@ def resonance_pc_trade_plan_optimal_route(
     formation_candidates: Optional[List[Dict[str, Any]]] = None,
     current_formation_id: Optional[str] = None,
     fixed_route_offset: int = 0,
-    remaining_target_profit_exact: Optional[str] = None,
     continuation_fill: bool = False,
     segmented: bool = True,
     fixed_end_city_id: Optional[str] = None,
-    profit_objective: str = "profit",
     allow_empty_return: bool = True,
-    target_jiaozi: Optional[int] = None,
-    iron_purchase_limit: Optional[int] = None,
-    opening_jiaozi_allowance: int = 0,
     book_min_jiaozi_gain: int = 0,
-    jiaozi_progress: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     request = normalize_planning_inputs(locals())
-    if jiaozi_progress is not None and request.get("profit_objective") == "jiaozi":
-        request["jiaozi_progress"] = jiaozi_progress
     if continuation_fill and book_budget == 0:
         request.update(book_policy="fill", book_waste_limit=book_waste_limit, book_profit_threshold=0)
-    if passenger_options is not None:
+    if passenger_options is not None and trade_mode != "jiaozi":
         request.update(passenger_options=passenger_options, passenger_inventory=passenger_inventory,
                        passenger_target=passenger_target, passenger_max_flyers=passenger_max_flyers,
                        passenger_min_trip_revenue=passenger_min_trip_revenue)
@@ -92,7 +83,6 @@ def resonance_pc_trade_plan_optimal_route(
         formation_candidates=formation_candidates,
         current_formation_id=current_formation_id,
         fixed_route_offset=fixed_route_offset,
-        remaining_target_profit_exact=remaining_target_profit_exact,
         continuation_fill=continuation_fill,
         segmented=segmented,
         negotiation_budget=None,

@@ -266,19 +266,7 @@ class EdgeBookCurve:
                 best_books, best_profit = books, profit
         return best_books
 
-    def minimum_books_for_profit(self, profit: Fraction, limit: int) -> Optional[int]:
-        if self.profit_at(limit) < profit:
-            return None
-        low, high = 0, limit
-        while low < high:
-            middle = (low + high) // 2
-            if self.profit_at(middle) >= profit:
-                high = middle
-            else:
-                low = middle + 1
-        return low
-
-    def option(self, books: int, *, budget: Optional[int], target: bool = False) -> TradeEdgeOption:
+    def option(self, books: int, *, budget: Optional[int]) -> TradeEdgeOption:
         if not 0 <= books <= self.legal_limit:
             raise ValueError("book count is outside the legal curve prefix")
         buys, settlement = self._load(books)
@@ -289,7 +277,7 @@ class EdgeBookCurve:
             loaded_quantity = sum(quantities)
         reason = self.limit_reason
         if books < self.legal_limit:
-            reason = "target_objective" if target else "global_book_allocation"
+            reason = "global_book_allocation"
             if budget is not None and books == budget:
                 reason = "total_book_budget"
         waste = 0

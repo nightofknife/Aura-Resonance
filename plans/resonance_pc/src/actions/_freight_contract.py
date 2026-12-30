@@ -41,10 +41,7 @@ def _city_ids(name: str, value: Any, *, minimum: int, ordered: bool = False) -> 
 def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
     source = effective_freight_inputs(source)
     result = {key: deepcopy(source[key]) for key in PLANNING_KEYS if key in source}
-    mode = result.get("trade_mode", "free")
-    if mode not in {"free", "fixed"}:
-        raise ValueError("trade_mode must be free or fixed")
-    result["trade_mode"] = mode
+    mode = result["trade_mode"]
     for key, default, minimum in (("fatigue_budget", 700, 0), ("cargo_capacity", 750, 1),
                                    ("book_profit_threshold", 500000, 0), ("book_waste_limit", 0, 0)):
         result[key] = integer(key, result.get(key, default), minimum=minimum)
@@ -57,7 +54,7 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
     if policy not in {"profit", "fill"} or negotiation not in {"auto", "required", "disabled"}:
         raise ValueError("Invalid book_policy or negotiation_policy")
     result["book_policy"] = policy
-    if policy == "fill" or result.get("profit_objective") == "jiaozi":
+    if policy == "fill" or (mode == "jiaozi" and result["allow_empty_return"]):
         result["book_profit_threshold"] = 0
     result["negotiation_policy"] = negotiation
     if negotiation != "disabled":
@@ -103,10 +100,6 @@ def normalize_planning_inputs(source: dict[str, Any]) -> dict[str, Any]:
             result["required_arrivals"] = normalize_required_arrivals(result["required_arrivals"])
             if type(result.get("ignore_unmet_arrivals", False)) is not bool:
                 raise ValueError("ignore_unmet_arrivals must be a boolean")
-    if mode == "free" and result.get("target_profit") is not None:
-        result["target_profit"] = integer("target_profit", result.get("target_profit"), minimum=1)
-    else:
-        result.pop("target_profit", None)
     prestige = result.get("city_prestige")
     prestige = {"default": 20, "overrides": {}} if prestige is None else prestige
     if not isinstance(prestige, dict) or not isinstance(prestige.get("overrides", {}), dict):
@@ -164,7 +157,7 @@ def plan_view(plan: dict[str, Any], request: dict[str, Any], *, kind: str,
                    book_limit_per_stop=request.get("book_limit_per_stop"),
                   book_policy=request["book_policy"], book_waste_limit=request["book_waste_limit"],
                   negotiation_policy=request["negotiation_policy"])
-    if request.get("profit_objective") == "jiaozi":
+    if request["trade_mode"] == "jiaozi":
         result.update({key: request.get(key, default) for key, default in JIAOZI_DEFAULTS.items()})
     elif planning_status == "no_plan":
         result["reason"] = "no_profitable_route"

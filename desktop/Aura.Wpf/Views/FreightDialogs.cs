@@ -28,9 +28,9 @@ public partial class FreightEditor
     {
         var allowed = PlanningCities();
         var prior = Keys(draft["required_end_city_ids"]).ToHashSet();
-        var automatic = Check(Jiaozi ? "默认留在武林源" : "由程序自动选择终点");
+        var automatic = Check("由程序自动选择终点");
         automatic.IsChecked = draft["required_end_city_ids"] == null;
-        var selected = ChooseList("设置终点", Jiaozi ? "若要求最后一程也返程卖货，请指定普通城并选择不允许空货舱返程。" :
+        var selected = ChooseList("设置终点", Jiaozi ? "只允许在最后一段有净利润的城市结束。指定终点后，若无盈利路线到达该城，将不安排空车前往。" :
             "指定一个或多个允许结束货运的城市。", Cities, prior,
             automatic: automatic, eligible: allowed);
         if (selected != null)
@@ -43,12 +43,12 @@ public partial class FreightEditor
 
     private async Task EditCarriagePool()
     {
-        var catalog = await Config(session, "freight_catalog");
-        var types = Keys(catalog["carriage_types"]).ToArray();
+        var types = Keys(freightCatalog["carriage_types"]).ToArray();
         if (types.Length == 0) throw new InvalidOperationException("无法读取可调度车型。");
         var current = Object(draft["carriage_pool"]);
         var panel = new StackPanel();
-        panel.Children.Add(Label("开启附加客运或勾选开局识别的「列车和车库」后，正式运行会盘点并使用以下限制。可按车型设置相对开局的可卸、可装上限。填 0 禁止该方向。"));
+        var trigger = PassengerAvailable ? "开启附加客运或勾选" : "勾选";
+        panel.Children.Add(Label($"{trigger}开局识别的「列车和车库」后，正式运行会盘点并使用以下限制。可按车型设置相对开局的可卸、可装上限。填 0 禁止该方向。"));
         var allowAll = Check("允许调度全部可调度车厢");
         allowAll.IsChecked = current.Count == 0;
         panel.Children.Add(allowAll);
@@ -117,9 +117,8 @@ public partial class FreightEditor
             check.IsChecked = selected.Contains(city.Key);
             if (city.Key == "21")
             {
-                check.IsChecked = Jiaozi;
-                check.IsEnabled = false;
-                check.ToolTip = Jiaozi ? "交子优先自动加入武林源" : "选择交子优先后自动加入武林源";
+                check.IsEnabled = !Jiaozi;
+                check.ToolTip = Jiaozi ? "交子模式自动加入武林源" : WulinHint;
             }
             else check.IsEnabled = Cities.Any(x => x.Key == city.Key);
             entry.Children.Add(check);
@@ -155,11 +154,13 @@ public partial class FreightEditor
             counts = result;
         }, "应用", scroll: false))
         {
+            // The locked checkbox in 交子模式 must not change the ordinary route's opt-in.
+            var keepWulin = !Jiaozi || Keys(draft["available_city_ids"]).Contains("21");
             await CommitPatch(new JsonObject
             {
                 ["required_arrivals"] = counts,
                 ["available_city_ids"] = Array(fields.Where(x => x.Include.IsChecked == true &&
-                    (!Jiaozi || x.City.Key != "21")).Select(x => x.City.Key)),
+                    (keepWulin || x.City.Key != "21")).Select(x => x.City.Key)),
                 ["ignore_unmet_arrivals"] = fallback.IsChecked == true
             });
             switches["ignore_unmet_arrivals"].IsChecked = fallback.IsChecked;
@@ -255,7 +256,7 @@ public partial class FreightEditor
         var all = groups.SelectMany(group => group.Items.Select(x => x.Key)).ToHashSet();
         var old = Object(draft["product_unlocks"]);
         var prior = Text(old["mode"]) == "only" ? Keys(old["product_ids"]) : all;
-        var result = ChooseGroups("设置商品解锁", Jiaozi ? "返程采购请按实际声望和任务进度选择已解锁商品。普通商品始终可用。" :
+        var result = ChooseGroups("设置商品解锁", Jiaozi && !EmptyReturn ? "返程采购请按实际声望和任务进度选择已解锁商品。普通商品始终可用。" :
             "普通商品始终可用。可按城市选择声望商品。",
             groups, prior, "全部解锁", "全部取消");
         if (result == null) return;
@@ -273,7 +274,7 @@ public partial class FreightEditor
     private async Task EditRecruitment()
     {
         var cities = Object(Catalog(session, "passenger_commerce_model.json")["cities"]);
-        var options = cities.Where(x => x.Value is JsonObject city && (x.Key == "21" ? Jiaozi : Flag(city["leaflet_enabled"])) &&
+        var options = cities.Where(x => x.Value is JsonObject city && Flag(city["leaflet_enabled"]) &&
             (city["spots"] as JsonArray)?.Count > 0).Select(x => new Choice(x.Key, Text(x.Value?["name"], x.Key))).ToArray();
         var old = passenger["recruitment_city_ids"];
         var prior = old == null ? options.Select(x => x.Key) : Keys(old);
@@ -355,7 +356,7 @@ public partial class FreightEditor
         void Refresh()
         {
             var count = items.Count(x => x.Check.IsChecked == true);
-            summary.Text = automatic?.IsChecked == true ? (Jiaozi ? "终点为武林源" : "终点由程序自动选择") :
+            summary.Text = automatic?.IsChecked == true ? "终点由程序自动选择" :
                 automatic != null ? $"已选 {count} 个终点，可多选" : $"已选 {count} / {items.Length}";
             foreach (var (choice, check) in items)
             {

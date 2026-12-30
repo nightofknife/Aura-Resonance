@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from packages.aura_core.api import service_info
-from packages.resonance_shared.passenger_parameters import normalize_passenger_options, resolve_flyer_target
+from packages.resonance_shared.passenger_parameters import PASSENGER_AVAILABLE, normalize_passenger_options, resolve_flyer_target
 from packages.resonance_shared.freight_parameters import (
-    DEFAULT_NEGOTIATION_MAX_ATTEMPTS, WULIN_CITY_ID, validate_book_limit_per_stop,
+    DEFAULT_NEGOTIATION_MAX_ATTEMPTS, FREIGHT_MODES, WULIN_CITY_ID, validate_book_limit_per_stop,
 )
 
 from ._buy_lot_normalization import (
@@ -79,7 +79,6 @@ class ResonancePcTradePlannerService:
         "16",
         "18",
         "20",
-        "21",
     ]
     DEFAULT_CITY_ID_TO_KEY = {
         "1": "shoggolith_city",
@@ -166,20 +165,14 @@ class ResonancePcTradePlannerService:
         book_budget: Optional[int] = 0,
         book_limit_per_stop: Optional[int] = None,
         trade_mode: str = "free",
-        profit_objective: str = "profit",
         allow_empty_return: bool = True,
-        target_jiaozi: Optional[int] = None,
-        iron_purchase_limit: Optional[int] = None,
-        opening_jiaozi_allowance: int = 0,
         book_min_jiaozi_gain: int = 0,
-        jiaozi_progress: Optional[Dict[str, Any]] = None,
         book_policy: str = "profit",
         book_waste_limit: int = 0,
         negotiation_policy: str = "auto",
         negotiation_max_attempts: int = DEFAULT_NEGOTIATION_MAX_ATTEMPTS,
         fixed_route_city_ids: Optional[List[str]] = None,
         reposition_to_route: bool = False,
-        target_profit: Any = None,
         book_profit_threshold: Any = DEFAULT_BOOK_PROFIT_THRESHOLD,
         negotiation_budget: Optional[int] = None,
         bargain_success_rates_bps: Optional[List[Any]] = None,
@@ -206,7 +199,6 @@ class ResonancePcTradePlannerService:
         formation_candidates: Optional[List[dict]] = None,
         current_formation_id: Optional[str] = None,
         fixed_route_offset: int = 0,
-        remaining_target_profit_exact: Optional[str] = None,
         continuation_fill: bool = False,
         segmented: bool = True,
         fixed_end_city_id: Optional[str] = None,
@@ -214,18 +206,14 @@ class ResonancePcTradePlannerService:
         """Plan a complete route for one frozen market snapshot."""
 
         mode = str(trade_mode).strip().lower()
-        if mode not in {"free", "fixed"}:
+        if mode not in FREIGHT_MODES:
             raise ResonancePcTradePlannerError(code="invalid_optimal_route_input",
-                                              message="trade_mode must be free or fixed")
-        if profit_objective not in ("profit", "jiaozi") or (profit_objective == "jiaozi" and mode != "free"):
-            raise ResonancePcTradePlannerError(code="invalid_optimal_route_input",
-                                              message="交子优先仅支持不定线路货运。")
-        jiaozi = profit_objective == "jiaozi"
+                                              message="trade_mode must be free, fixed or jiaozi")
+        jiaozi = mode == "jiaozi"
         if jiaozi:
-            target_profit = None
             if isinstance(available_city_ids, list):
                 available_city_ids = [*available_city_ids, WULIN_CITY_ID]
-            if required_end_city_ids is None:
+            if allow_empty_return:
                 required_end_city_ids = [WULIN_CITY_ID]
         city_tax_rates_bps = {} if city_tax_rates_bps is None else city_tax_rates_bps
         if (not isinstance(city_tax_rates_bps, dict)
@@ -249,14 +237,12 @@ class ResonancePcTradePlannerService:
             required_end_city_ids = None
         else:
             fixed_route_city_ids, reposition_to_route = None, False
-        if mode == "fixed":
-            target_profit = None
         try:
             book_limit_per_stop = validate_book_limit_per_stop(book_limit_per_stop)
-            counts = normalize_required_arrivals(required_arrivals) if mode == "free" else {}
+            counts = normalize_required_arrivals(required_arrivals) if mode != "fixed" else {}
             if counts and type(ignore_unmet_arrivals) is not bool:
                 raise ValueError("ignore_unmet_arrivals must be a boolean")
-            if mode == "free" and type(require_rubbish_recycling) is not bool:
+            if mode != "fixed" and type(require_rubbish_recycling) is not bool:
                 raise ValueError("require_rubbish_recycling must be a boolean")
         except ValueError as exc:
             raise ResonancePcTradePlannerError(code="invalid_optimal_route_input", message=str(exc)) from exc
@@ -299,11 +285,11 @@ class ResonancePcTradePlannerService:
             except ValueError as exc:
                 raise ResonancePcTradePlannerError(code="jiaozi_market_unavailable", message=str(exc)) from exc
             unsupported_currency_ids.discard(WULIN_CITY_ID)
-        explicit_cities = set(str(city) for city in (available_city_ids or []))
+        explicit_cities = {str(city).strip() for city in (available_city_ids or [])}
         unsupported_requested = sorted((explicit_cities | {resolved_city_id}) & unsupported_currency_ids)
         if unsupported_requested:
             raise ResonancePcTradePlannerError(code="unsupported_trade_currency",
-                message="武林源仅支持不定线路的交子优先模式，请切换收益偏好或移出线路。",
+                message="所选城市包含暂不支持计价的交易所，请移出线路。",
                 detail={"unsupported_city_ids": unsupported_requested})
         unknown_tax_cities = sorted(set(city_tax_rates_bps) - set(fatigue_payload.get("costs") or {}))
         if unknown_tax_cities:
@@ -316,7 +302,11 @@ class ResonancePcTradePlannerService:
             if str(city_id).strip()
         ]
         if available_city_ids is None:
-            default_available_city_ids = constraints["default_available_city_ids"]
+            default_available_city_ids = set(constraints["default_available_city_ids"])
+            if jiaozi:
+                default_available_city_ids.add(WULIN_CITY_ID)
+            else:
+                default_available_city_ids.discard(WULIN_CITY_ID)
             allowed_city_ids = [
                 city_id
                 for city_id in supported_city_ids
@@ -406,7 +396,7 @@ class ResonancePcTradePlannerService:
             "negotiation_policy": negotiation_policy,
             "fixed_route_city_ids": fixed_route_city_ids,
             "fixed_end_city_id": fixed_end_city_id if mode == "fixed" else None,
-            "reposition_to_route": reposition_to_route, "target_profit": target_profit,
+            "reposition_to_route": reposition_to_route,
             "book_profit_threshold": 0 if book_policy == "fill" else book_profit_threshold,
             "negotiation_budget": negotiation_budget,
             "negotiation_max_attempts": negotiation_max_attempts,
@@ -415,11 +405,11 @@ class ResonancePcTradePlannerService:
             "city_prestige": city_prestige, "city_tax_rates_bps": city_tax_rates_bps,
             "product_unlocks": product_unlocks,
         }
-        if passenger_options is not None:
+        if PASSENGER_AVAILABLE and not jiaozi and passenger_options is not None:
             try:
                 options = normalize_passenger_options(passenger_options)
                 resolved_target = resolve_flyer_target(options) if passenger_target is None else passenger_target
-                if mode != "free" or type(resolved_target) is not int or resolved_target < 0:
+                if mode == "fixed" or type(resolved_target) is not int or resolved_target < 0:
                     raise ValueError("passenger planning requires free freight and a nonnegative flyer target")
                 if passenger_max_flyers is not None and passenger_inventory is None:
                     raise ValueError("a flyer cap requires an observed passenger inventory")
@@ -432,7 +422,7 @@ class ResonancePcTradePlannerService:
                                    passenger_min_trip_revenue=passenger_min_trip_revenue)
         if counts:
             planning_inputs["required_arrivals"] = counts
-        if mode == "free" and require_rubbish_recycling:
+        if mode != "fixed" and require_rubbish_recycling:
             path = self.plan_root / RUBBISH_RECYCLING_CONFIG_PATH
             try:
                 recycling_cities = load_rubbish_recycling_cities(path)
@@ -442,12 +432,9 @@ class ResonancePcTradePlannerService:
                 ) from exc
             planning_inputs["rubbish_recycling_city_ids"] = sorted(recycling_cities.keys() & set(allowed_city_ids))
         if jiaozi:
-            planning_inputs.update(
-                profit_objective=profit_objective, allow_empty_return=allow_empty_return,
-                target_jiaozi=target_jiaozi, iron_purchase_limit=iron_purchase_limit,
-                opening_jiaozi_allowance=opening_jiaozi_allowance, book_min_jiaozi_gain=book_min_jiaozi_gain,
-                jiaozi_progress=jiaozi_progress or {}, continuation_fill=continuation_fill,
-            )
+            planning_inputs.update(allow_empty_return=allow_empty_return, book_min_jiaozi_gain=book_min_jiaozi_gain)
+            if allow_empty_return:
+                planning_inputs["book_profit_threshold"] = 0
         # Account, market and trade-policy changes invalidate cached load curves.
         # A new current city, flyer balance or remaining fatigue does not.
         pricing_keys = ("trade_mode", "book_limit_per_stop", "book_policy", "book_waste_limit",
@@ -456,8 +443,7 @@ class ResonancePcTradePlannerService:
                         "raise_step_bps", "fixed_route_city_ids", "city_prestige", "city_tax_rates_bps",
                         "product_unlocks")
         if jiaozi:
-            pricing_keys += ("profit_objective", "book_min_jiaozi_gain", "allow_empty_return", "book_budget",
-                             "target_jiaozi", "iron_purchase_limit", "negotiation_budget", "continuation_fill")
+            pricing_keys += ("book_min_jiaozi_gain", "allow_empty_return", "book_budget")
         economics_key = self._optimal_route_cache_key(
             snapshot=snapshot, fatigue_payload=fatigue_payload, buy_lot_payload=buy_lot_payload,
             product_unlocks_payload=product_unlocks_payload, trade_rules_payload=trade_rules_payload,
@@ -465,7 +451,6 @@ class ResonancePcTradePlannerService:
             planning_inputs={key: planning_inputs.get(key) for key in pricing_keys},
         )
         planning_inputs.update(segmented=segmented, fixed_route_offset=fixed_route_offset, continuation_fill=continuation_fill,
-                               remaining_target_profit_exact=remaining_target_profit_exact,
                                current_formation_id=current_formation_id)
         cache_key = economics_key + json.dumps(planning_inputs, sort_keys=True, default=str, ensure_ascii=False)
         # Formation transitions can be lazy and depend on the last confirmed edit.
@@ -491,7 +476,11 @@ class ResonancePcTradePlannerService:
                 return self._cached_curves(key, lambda: retained_curves[capacity])
             return self._cached_curves(key, build)
 
-        solver = ResonancePcExactTradeSolver(
+        solver_type = ResonancePcExactTradeSolver
+        if jiaozi:
+            from .resonance_pc_jiaozi_planner import JiaoziPlanner
+            solver_type = JiaoziPlanner
+        solver = solver_type(
             snapshot=snapshot,
             fatigue_payload=fatigue_payload,
             buy_lot=buy_lot_payload["city_product_buy_lot"],
@@ -501,9 +490,6 @@ class ResonancePcTradePlannerService:
             curve_cache=cached_curves,
         )
         solve = solver.solve
-        if jiaozi:
-            from .resonance_pc_jiaozi_planner import JiaoziPlanner
-            solve = JiaoziPlanner(solver, cached_curves).solve
         try:
             result = solve(**planning_inputs)
             arrivals = result.get("arrival_requirements")
@@ -616,8 +602,6 @@ class ResonancePcTradePlannerService:
                       f"{budget} 点疲劳预算内没有同时满足到达次数和终点的移动路线")
         elif code == "arrival_route_unreachable":
             reason = "所选城市之间的路线无法同时满足到达次数和终点"
-        elif code == "arrival_profit_target_unreachable":
-            reason = "当前预算内无法同时满足到达次数和指定收益"
         else:
             reason = "当前预算及交易设置下，没有满足到达次数和终点的盈利路线"
         return f"无法满足指定到达次数：{reason}"

@@ -38,48 +38,20 @@ preview_trade_plan_pc:
         type: string
         required: false
         default: free
-        enum: [free, fixed]
-      - name: profit_objective
-        type: string
-        required: false
-        default: profit
-        enum: [profit, jiaozi]
-        description: 不定线路收益偏好。交子优先按预计交子净增规划，铁盟币收支另计。
+        enum: [free, fixed, jiaozi]
+        description: 不定线路、固定线路或交子模式。交子模式每段往返于武林源与普通城市之间。
       - name: allow_empty_return
         type: boolean
         required: false
         default: true
-        description: 交子优先时允许从武林源空货舱返程。关闭后须买到返程货，载客不算带货。
-      - name: target_jiaozi
-        type: number
-        required: false
-        nullable: true
-        strict_integer: true
-        default: null
-        min: 1
-        description: 本趟预计净增交子目标，扣除返程买货支出。留空时尽量多赚交子。
-      - name: iron_purchase_limit
-        type: number
-        required: false
-        nullable: true
-        strict_integer: true
-        default: null
-        min: 1
-        description: 本趟预计累计采购支出上限（铁盟币，含买税）。仅用于规划，实际支出可能超出。
-      - name: opening_jiaozi_allowance
-        type: number
-        required: false
-        strict_integer: true
-        default: 0
-        min: 0
-        description: 预计可用于采购的开局交子额度，仅用于规划。
+        description: 交子模式下，开启空返只赚交子，从武林源出发不买货。关闭时正常计算，双向交易，最大化整趟净利润。
       - name: book_min_jiaozi_gain
         type: number
         required: false
         strict_integer: true
         default: 0
         min: 0
-        description: 交子优先时每本采买书的最低预计交子增量。
+        description: 去程单书下限（交子）。空返按新增税后交子收入，正常计算按新增净利润折成交子。
       - name: book_policy
         type: string
         required: false
@@ -107,13 +79,6 @@ preview_trade_plan_pc:
         type: boolean
         required: false
         default: false
-      - name: target_profit
-        type: number
-        nullable: true
-        default: null
-        strict_integer: true
-        required: false
-        min: 1
       - name: start_city_id
         type: string
         required: true
@@ -206,7 +171,7 @@ preview_trade_plan_pc:
         required: false
         default: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"]
         min: 1
-        description: 常规不定线路至少两城。交子优先至少选一座普通城，武林源自动加入。
+        description: 不定线路至少两城，武林源默认不选。交子模式至少选一座普通城，武林源自动加入。
         item:
           name: available_city_id
           type: string
@@ -363,7 +328,7 @@ preview_trade_plan_pc:
         type: boolean
         default: false
         required: false
-        description: 正式运行时识别实时客运数据。试算只计算货运路线。
+        description: 附加客运暂时关闭，试算只计算货运路线。
       - name: passenger_options
         type: dict
         required: false
@@ -425,11 +390,7 @@ preview_trade_plan_pc:
         auto_passenger: "{{ inputs.auto_passenger | default(false) }}"
         passenger_options: "{{ inputs.passenger_options | default({}) }}"
         trade_mode: "{{ inputs.trade_mode }}"
-        profit_objective: "{{ inputs.profit_objective }}"
         allow_empty_return: "{{ inputs.allow_empty_return }}"
-        target_jiaozi: "{{ inputs.target_jiaozi }}"
-        iron_purchase_limit: "{{ inputs.iron_purchase_limit }}"
-        opening_jiaozi_allowance: "{{ inputs.opening_jiaozi_allowance }}"
         book_min_jiaozi_gain: "{{ inputs.book_min_jiaozi_gain }}"
         book_policy: "{{ inputs.book_policy }}"
         negotiation_policy: "{{ inputs.negotiation_policy }}"
@@ -437,7 +398,6 @@ preview_trade_plan_pc:
         fixed_route_city_ids: "{{ inputs.fixed_route_city_ids }}"
         fixed_end_city_id: "{{ inputs.fixed_end_city_id | default(none) }}"
         reposition_to_route: "{{ inputs.reposition_to_route }}"
-        target_profit: "{{ inputs.target_profit }}"
         start_city_id: "{{ inputs.start_city_id }}"
         fatigue_budget: "{{ inputs.fatigue_budget | default(700) }}"
         cargo_capacity: "{{ inputs.cargo_capacity | default(750) }}"
@@ -469,23 +429,12 @@ preview_trade_plan_pc:
     loaded_destination: "{{ nodes.run.output.loaded_destination | default(none) }}"
     error: "{{ nodes.run.output.error | default(none) }}"
     trade_mode: "{{ nodes.run.output.trade_mode | default(none) }}"
-    profit_objective: "{{ inputs.profit_objective }}"
     allow_empty_return: "{{ inputs.allow_empty_return }}"
-    target_jiaozi: "{{ inputs.target_jiaozi }}"
-    iron_purchase_limit: "{{ inputs.iron_purchase_limit }}"
-    opening_jiaozi_allowance: "{{ inputs.opening_jiaozi_allowance }}"
     book_min_jiaozi_gain: "{{ inputs.book_min_jiaozi_gain }}"
     expected_jiaozi_net: "{{ nodes.run.output.expected_jiaozi_net | default(none) }}"
     expected_iron_net: "{{ nodes.run.output.expected_iron_net | default(none) }}"
-    expected_iron_spent: "{{ nodes.run.output.expected_iron_spent | default(none) }}"
-    expected_jiaozi_spent: "{{ nodes.run.output.expected_jiaozi_spent | default(none) }}"
-    jiaozi_target_reached: "{{ nodes.run.output.jiaozi_target_reached | default(none) }}"
-    jiaozi_target_gap: "{{ nodes.run.output.jiaozi_target_gap | default(none) }}"
     expected_jiaozi_net_exact: "{{ nodes.run.output.expected_jiaozi_net_exact | default(none) }}"
     expected_iron_net_exact: "{{ nodes.run.output.expected_iron_net_exact | default(none) }}"
-    expected_iron_spent_exact: "{{ nodes.run.output.expected_iron_spent_exact | default(none) }}"
-    expected_jiaozi_spent_exact: "{{ nodes.run.output.expected_jiaozi_spent_exact | default(none) }}"
-    jiaozi_target_gap_exact: "{{ nodes.run.output.jiaozi_target_gap_exact | default(none) }}"
     request_kind: "{{ nodes.run.output.request_kind | default(none) }}"
     input_snapshot: "{{ nodes.run.output.input_snapshot | default(none) }}"
     planning_status: "{{ nodes.run.output.planning_status | default(none) }}"
@@ -503,13 +452,6 @@ preview_trade_plan_pc:
     route_expected_fatigue_exact: "{{ nodes.run.output.route_expected_fatigue_exact | default(none) }}"
     total_expected_fatigue: "{{ nodes.run.output.total_expected_fatigue | default(none) }}"
     total_expected_fatigue_exact: "{{ nodes.run.output.total_expected_fatigue_exact | default(none) }}"
-    target_profit: "{{ nodes.run.output.target_profit | default(none) }}"
-    target_profit_exact: "{{ nodes.run.output.target_profit_exact | default(none) }}"
-    target_reached: "{{ nodes.run.output.target_reached | default(none) }}"
-    target_gap: "{{ nodes.run.output.target_gap | default(none) }}"
-    target_gap_exact: "{{ nodes.run.output.target_gap_exact | default(none) }}"
-    maximum_reachable_profit: "{{ nodes.run.output.maximum_reachable_profit | default(none) }}"
-    maximum_reachable_profit_exact: "{{ nodes.run.output.maximum_reachable_profit_exact | default(none) }}"
     fixed_route_city_ids: "{{ nodes.run.output.fixed_route_city_ids | default(none) }}"
     fixed_end_city_id: "{{ nodes.run.output.fixed_end_city_id | default(none) }}"
     fixed_route_closed: "{{ nodes.run.output.fixed_route_closed | default(none) }}"
@@ -551,11 +493,11 @@ preview_trade_plan_pc:
     expected_fatigue_used_exact: "{{ nodes.run.output.expected_fatigue_used_exact }}"
     remaining_expected_fatigue: "{{ nodes.run.output.remaining_expected_fatigue }}"
     remaining_expected_fatigue_exact: "{{ nodes.run.output.remaining_expected_fatigue_exact }}"
-    book_profit_threshold: "{{ nodes.run.output.book_profit_threshold }}"
-    book_incremental_profit: "{{ nodes.run.output.book_incremental_profit }}"
-    book_incremental_profit_exact: "{{ nodes.run.output.book_incremental_profit_exact }}"
-    average_book_profit: "{{ nodes.run.output.average_book_profit }}"
-    average_book_profit_exact: "{{ nodes.run.output.average_book_profit_exact }}"
+    book_profit_threshold: "{{ nodes.run.output.book_profit_threshold | default(none) }}"
+    book_incremental_profit: "{{ nodes.run.output.book_incremental_profit | default(none) }}"
+    book_incremental_profit_exact: "{{ nodes.run.output.book_incremental_profit_exact | default(none) }}"
+    average_book_profit: "{{ nodes.run.output.average_book_profit | default(none) }}"
+    average_book_profit_exact: "{{ nodes.run.output.average_book_profit_exact | default(none) }}"
     books_used: "{{ nodes.run.output.books_used }}"
     remaining_books: "{{ nodes.run.output.remaining_books }}"
     full_negotiation_used: "{{ nodes.run.output.full_negotiation_used }}"

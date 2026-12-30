@@ -49,8 +49,8 @@ def _freight_bound(rows, budget):
     return lambda city, left: table[city][left // unit]
 
 
-def solve_joint(prepared, market, seed, seed_revenue, *, target=None):
-    """Return the selected freight edges, selected combined income and maximum income."""
+def solve_joint(prepared, market, seed, seed_revenue):
+    """Return the selected freight edges and their combined income."""
     cities, edges = prepared.city_ids, prepared.edges
     ids = {city: index for index, city in enumerate(cities)}
     budget = prepared.scale.budget_ticks
@@ -96,7 +96,6 @@ def solve_joint(prepared, market, seed, seed_revenue, *, target=None):
 
     ends = prepared.required_end_indices
     arrivals = prepared.arrivals
-    goal = None if target is None else ceil(target * denom)
     edge_indices = {id(edge.option): index for index, edge in enumerate(edges)}
     origin = _Label(0, 0, 0, ())
     best = None
@@ -106,10 +105,6 @@ def solve_joint(prepared, market, seed, seed_revenue, *, target=None):
         best = _Label(int((seed.expected_profit + seed_revenue) * denom), seed.books_used,
                             seed.full_negotiation_used, tuple(edge_indices[id(option)] for option in seed.route))
         best_ticks = seed_ticks
-    earliest = None
-    earliest_ticks = budget
-    if goal is not None and best is not None and best.score >= goal:
-        earliest, earliest_ticks = best, best_ticks
 
     def tie(label):
         return (label.books, label.negotiations, len(label.route),
@@ -138,10 +133,6 @@ def solve_joint(prepared, market, seed, seed_revenue, *, target=None):
                 if (best is None or label.score > best.score or
                     (label.score == best.score and (ticks, tie(label)) < (best_ticks, tie(best)))):
                     best, best_ticks = label, ticks
-                if goal is not None and label.score >= goal and (
-                        earliest is None or ticks < earliest_ticks or
-                        (ticks == earliest_ticks and (-label.score, tie(label)) < (-earliest.score, tie(earliest)))):
-                    earliest, earliest_ticks = label, ticks
             left = budget - ticks
             if left < minimum:
                 continue
@@ -150,8 +141,7 @@ def solve_joint(prepared, market, seed, seed_revenue, *, target=None):
                 check_solver_cancelled()
             extra = min(passenger_bound(spent), (left // minimum) * maximum_fare)
             ceiling = label.score + freight_bound(city, left) + extra
-            can_improve_goal = (goal is not None and ticks < earliest_ticks and ceiling >= goal)
-            if best is not None and ceiling < best.score and not can_improve_goal:
+            if best is not None and ceiling < best.score:
                 continue
             boarding = offers(city, spent) if loaded == empty else ()
             for dest, used, fare in ((loaded, 0, 0), *boarding):
@@ -177,8 +167,7 @@ def solve_joint(prepared, market, seed, seed_revenue, *, target=None):
                     score = label.score + fare + freight
                     future = min(passenger_bound(next_spent), (remaining // minimum) * maximum_fare)
                     upper = score + freight_bound(next_city, remaining) + future
-                    if best is not None and upper < best.score and not (
-                            goal is not None and new_ticks <= earliest_ticks and upper >= goal):
+                    if best is not None and upper < best.score:
                         continue
                     state = (next_city, next_loaded, next_spent, 0 if prepared.unbounded_books else books,
                              0 if prepared.all_plan else negotiations, next_counts)
@@ -195,13 +184,11 @@ def solve_joint(prepared, market, seed, seed_revenue, *, target=None):
                         layers[new_ticks][state] = candidate
     check_solver_cancelled()
     progress.emit(budget, force=True, expanded_labels=expanded)
-    maximum = Fraction(best.score, denom) if best is not None else Fraction(0)
-    chosen, ticks = (best, best_ticks) if goal is None else (earliest, earliest_ticks)
-    if chosen is None:
-        return None, Fraction(0), maximum
-    route = tuple(edges[index].option for index in chosen.route)
+    if best is None:
+        return None, Fraction(0)
+    route = tuple(edges[index].option for index in best.route)
     result = ExactSearchResult(sum((opt.expected_profit for opt in route), Fraction(0)),
-                               prepared.scale.to_fraction(ticks), chosen.books, chosen.negotiations,
+                               prepared.scale.to_fraction(best_ticks), best.books, best.negotiations,
                                (cities[prepared.start_index], *(opt.to_city_id for opt in route)), route,
                                "joint_passenger_sparse", {"expanded_labels": expanded})
-    return result, Fraction(chosen.score, denom), maximum
+    return result, Fraction(best.score, denom)

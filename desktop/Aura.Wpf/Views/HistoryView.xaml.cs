@@ -611,14 +611,14 @@ public partial class HistoryView : UserControl
                     var cities = (trade["city_path"] as JsonArray)?.Select(ShellJson.Text) ?? [];
                     routeLabel = string.Join(" → ", cities.Where(city => city.Length > 0));
                     var profit = ShellJson.First(ShellJson.Text(trade, "actual_profit"), ShellJson.Text(trade, "actual_profit_exact"));
-                    if (FreightProgress.IsJiaozi(trade))
-                        resultText = FreightProgress.JiaoziBalance(trade);
+                    if (FreightProgress.IsEmptyReturn(trade))
+                        resultText = FreightProgress.JiaoziIncome(trade);
                     else if (profit.Length > 0)
                         resultText = $"实际收益 {profit}";
-                    else if (ShellJson.Text(trade, "expected_combined_profit") is { Length: > 0 } combined)
+                    else if (FreightProgress.IncludesPassenger(trade) && ShellJson.Text(trade, "expected_combined_profit") is { Length: > 0 } combined)
                         resultText = $"预计客货合计 {combined}";
-                    else if (kind == "trade_preview" && ShellJson.Text(trade, "expected_profit") is { Length: > 0 } previewProfit)
-                        resultText = $"试算收益 {previewProfit}";
+                    else if (ShellJson.Text(trade, "expected_profit") is { Length: > 0 } previewProfit)
+                        resultText = kind == "trade_preview" ? $"试算收益 {previewProfit}" : $"预计净收益 {previewProfit}";
                     if (FreightProgress.EstimateNote(trade) is { Length: > 0 } estimate)
                         resultText = string.Join(" · ", new[] { resultText, estimate }.Where(text => text.Length > 0));
                     break;

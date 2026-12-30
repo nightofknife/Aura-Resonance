@@ -1368,10 +1368,6 @@ exports:
       type: Any
       required: false
       default: false
-    - name: target_profit
-      type: Any
-      required: false
-      default: null
     - name: book_profit_threshold
       type: Any
       required: false
@@ -1470,26 +1466,10 @@ exports:
       type: Any
       required: false
       default: null
-    - name: profit_objective
-      type: Any
-      required: false
-      default: profit
     - name: allow_empty_return
       type: Any
       required: false
       default: true
-    - name: target_jiaozi
-      type: Any
-      required: false
-      default: null
-    - name: iron_purchase_limit
-      type: Any
-      required: false
-      default: null
-    - name: opening_jiaozi_allowance
-      type: Any
-      required: false
-      default: 0
     - name: book_min_jiaozi_gain
       type: Any
       required: false
@@ -1538,10 +1518,6 @@ exports:
       type: Any
       required: false
       default: false
-    - name: target_profit
-      type: Any
-      required: false
-      default: null
     - name: book_profit_threshold
       type: Any
       required: false
@@ -1764,26 +1740,10 @@ exports:
       type: Any
       required: false
       default: null
-    - name: profit_objective
-      type: Any
-      required: false
-      default: profit
     - name: allow_empty_return
       type: Any
       required: false
       default: true
-    - name: target_jiaozi
-      type: Any
-      required: false
-      default: null
-    - name: iron_purchase_limit
-      type: Any
-      required: false
-      default: null
-    - name: opening_jiaozi_allowance
-      type: Any
-      required: false
-      default: 0
     - name: book_min_jiaozi_gain
       type: Any
       required: false
@@ -3867,8 +3827,8 @@ exports:
     public: true
     read_only: true
     timeout: null
-    description: Plan one exact freight route using the selected trade objective and
-      frozen market snapshot.
+    description: Plan one exact freight route using the selected trade mode and frozen
+      market snapshot.
     parameters:
     - name: fatigue_budget
       type: Any
@@ -3906,10 +3866,6 @@ exports:
       type: Any
       required: false
       default: false
-    - name: target_profit
-      type: Any
-      required: false
-      default: null
     - name: book_profit_threshold
       type: Any
       required: false
@@ -4020,10 +3976,6 @@ exports:
       type: Any
       required: false
       default: 0
-    - name: remaining_target_profit_exact
-      type: Any
-      required: false
-      default: null
     - name: continuation_fill
       type: Any
       required: false
@@ -4036,34 +3988,14 @@ exports:
       type: Any
       required: false
       default: null
-    - name: profit_objective
-      type: Any
-      required: false
-      default: profit
     - name: allow_empty_return
       type: Any
       required: false
       default: true
-    - name: target_jiaozi
-      type: Any
-      required: false
-      default: null
-    - name: iron_purchase_limit
-      type: Any
-      required: false
-      default: null
-    - name: opening_jiaozi_allowance
-      type: Any
-      required: false
-      default: 0
     - name: book_min_jiaozi_gain
       type: Any
       required: false
       default: 0
-    - name: jiaozi_progress
-      type: Any
-      required: false
-      default: null
   - name: resonance_pc.trade_route_execution_init
     module: plans.resonance_pc.src.actions.trade_planner_pc_actions
     function: resonance_pc_trade_route_execution_init

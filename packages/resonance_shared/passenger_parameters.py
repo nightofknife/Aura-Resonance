@@ -8,6 +8,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 
+# Temporarily pause attached passenger service without changing saved freight settings.
+PASSENGER_AVAILABLE = False
+
+
 SCORE_NAMES = (
     "comfort", "foodScores", "playScores", "petScores", "fishScores",
     "plantScores", "medicalScores",
