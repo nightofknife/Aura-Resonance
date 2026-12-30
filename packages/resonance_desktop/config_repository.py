@@ -30,7 +30,7 @@ from packages.resonance_shared.freight_startup import PROFILE_DETAIL_LABELS, nor
 from packages.resonance_shared.freight_parameters import (
     DEFAULT_RECOVERY_THRESHOLDS, FREIGHT_RECOVERY_THRESHOLD_KEYS, normalize_fatigue_medicine_limits,
     DEFAULT_CAPE_ISLAND_ACTION, normalize_cape_island_actions, validate_book_limit_per_stop,
-    FREIGHT_MODES, JIAOZI_DEFAULTS, WULIN_CITY_ID, validate_jiaozi_options,
+    FREIGHT_MODES, JIAOZI_DEFAULTS, WULIN_CITY_ID, migrate_legacy_freight_inputs, validate_jiaozi_options,
 )
 from packages.resonance_shared.market_proxy import (
     DEFAULT_MARKET_REFRESH_INTERVAL_MINUTES,
@@ -365,7 +365,7 @@ class ResonanceConfigRepository:
                 # Invalid purchase settings must not silently reset all freight fields.
                 normalize_black_moon_settings(parsed)
                 validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
-                _migrate_saved_trade_mode(parsed)
+                migrate_legacy_freight_inputs(parsed)
                 validate_jiaozi_options(parsed, draft=True)
                 validate_allow_stale_market(parsed.get("allow_stale_market", False))
                 normalize_cape_island_actions(
@@ -476,7 +476,7 @@ class ResonanceConfigRepository:
             parsed = None
         if isinstance(parsed, dict):
             validate_city_tax_rates_bps(parsed.get("city_tax_rates_bps", {}))
-            _migrate_saved_trade_mode(parsed)
+            migrate_legacy_freight_inputs(parsed)
             validate_jiaozi_options(parsed, draft=True)
             try:
                 return _merge_trade_preview_inputs(parsed)
@@ -638,12 +638,6 @@ def normalize_book_limit_preference(value: Any) -> int:
     if limit > MAX_BOOK_LIMIT_PER_STOP:
         raise ValueError(f"单站用书上限必须为 0 到 {MAX_BOOK_LIMIT_PER_STOP} 之间的整数。")
     return limit
-
-
-def _migrate_saved_trade_mode(values: dict[str, Any]) -> None:
-    """Read the old free-route preference only when loading a saved form."""
-    if values.pop("profit_objective", None) == "jiaozi" and values.get("trade_mode", "free") == "free":
-        values["trade_mode"] = "jiaozi"
 
 
 def _merge_trade_inputs(values: dict[str, Any]) -> dict[str, Any]:

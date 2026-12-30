@@ -142,13 +142,19 @@ FREIGHT_PLANNING_KEYS = (
 )
 
 
+def migrate_legacy_freight_inputs(values: dict[str, Any]) -> None:
+    """Upgrade saved forms and old task calls before selecting the active fields."""
+    if values.pop("profit_objective", None) == "jiaozi" and values.get("trade_mode", "free") == "free":
+        values["trade_mode"] = "jiaozi"
+    for retired in ("target_profit", "target_profit_enabled",
+                    "target_jiaozi", "iron_purchase_limit", "opening_jiaozi_allowance"):
+        values.pop(retired, None)
+
+
 def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
     """Project a saved form onto active task fields without changing the form."""
     result = dict(source)
-    # Older task snapshots can bypass the saved-form migration.
-    for retired in ("target_profit", "target_profit_enabled", "profit_objective",
-                    "target_jiaozi", "iron_purchase_limit", "opening_jiaozi_allowance"):
-        result.pop(retired, None)
+    migrate_legacy_freight_inputs(result)
     mode = result.get("trade_mode", "free")
     if mode not in FREIGHT_MODES:
         raise ValueError("trade_mode must be free, fixed or jiaozi")

@@ -76,7 +76,7 @@ from ._freight_action_journal import FreightActionJournal
 from ._freight_carriage import COUNT_TASK, CarriageStock, validate_carriage_snapshot
 from ._freight_fatigue_medicine import consume_fatigue_medicine
 from packages.resonance_shared.freight_parameters import (
-    cape_island_phase, normalize_cape_island_actions, normalize_fatigue_medicine_limits,
+    cape_island_phase, migrate_legacy_freight_inputs, normalize_cape_island_actions, normalize_fatigue_medicine_limits,
 )
 from packages.resonance_shared.freight_startup import (
     normalize_startup_refresh, passenger_startup_skip_reason, recovery_snapshot_task_input,
@@ -301,6 +301,9 @@ def _sleep_with_cancel(duration: float) -> None:
 def _with_trade_progress(func: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(func)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        # Older callers can bypass both the desktop settings and the task schema.
+        legacy_jiaozi = kwargs.get("profit_objective") == "jiaozi"
+        migrate_legacy_freight_inputs(kwargs)
         event_bus = kwargs.get("event_bus")
         context = kwargs.get("context")
         cid = ""
@@ -324,6 +327,9 @@ def _with_trade_progress(func: Callable[..., Any]) -> Callable[..., Any]:
 
             with operation_progress(operation_observer if reporter is not None else None):
                 result = await func(*args, **kwargs)
+            if legacy_jiaozi and result.get("allow_empty_return") and "expected_iron_net" in result:
+                # Empty returns never sell for iron, so the debit is the entire spend.
+                result["expected_iron_spent"] = -result["expected_iron_net"]
             if (isinstance(result, dict) and result.get("success") is False
                     and str(result.get("status") or "").lower() in {"failed", "error"}
                     and "preview" not in func.__name__):
