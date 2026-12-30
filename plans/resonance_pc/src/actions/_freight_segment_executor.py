@@ -29,10 +29,10 @@ async def _main(page, options, trade_fields=None):
 class _VisitTrade:
     """Sell before the next choice. A confirmed shop menu can be reused for buying."""
 
-    def __init__(self, options, journal, jiaozi=None):
+    def __init__(self, options, journal, empty_return=None):
         self.options = options
         self.journal = journal
-        self.jiaozi = jiaozi
+        self.empty_return = empty_return
         self.common = {k: options[k] for k in ("app", "vision", "ocr", "city_shop_data",
                                                "negotiation_max_attempts", "engine")}
         self.common["context"] = options["recovery_context"]
@@ -66,7 +66,7 @@ class _VisitTrade:
                             "negotiation": {"skipped": True, "requested_to_cap": False}}}
             await self._entry(page)
             return await flow._execute_freight_city_trade(
-                auto_trade_goods_investment=bool(index and self.jiaozi is None
+                auto_trade_goods_investment=bool(index and self.empty_return is None
                                                  and self.options["auto_trade_goods_investment"]),
                 trade_goods_investment_mode=self.options["trade_goods_investment_mode"],
                 current_city=city, buy_products=[], books_used=0, sell_raise_to_cap=raise_to_cap,
@@ -87,19 +87,16 @@ class _VisitTrade:
         books = int(leg.get("books_used") or 0)
         bargain = bool(leg.get("bargain_to_cap"))
         intent = {"city": city, "products": products, "books": books, "bargain": bargain}
-        if self.jiaozi is not None:
-            returning = leg["from_city_id"] == WULIN_CITY_ID
-            delivering = leg["to_city_id"] == WULIN_CITY_ID
-            if returning and not products and not self.jiaozi.request.get("allow_empty_return", True):
-                flow._raise_error("jiaozi_empty_return_forbidden", "已禁止空货舱返程，未出发。", {"leg": leg})
+        if self.empty_return is not None:
             ids = leg.get("buy_product_ids") or []
             intent.update(destination=leg["to_city_id"], product_ids=ids)
-            if products:
-                if (returning == delivering or len(ids) != len(products)
-                        or len(set(ids)) != len(ids) or not self.jiaozi.affordable(leg)):
-                    flow._raise_error("jiaozi_invalid_order", "交子货单不完整或超出预计可用额度。", {"leg": leg})
-            elif delivering or ids or books or leg.get("buys") or (not returning and self.offset):
-                flow._raise_error("jiaozi_invalid_order", "仅允许开局调位或按设置从武林源空返。", {"leg": leg})
+            if leg["from_city_id"] == WULIN_CITY_ID:
+                if products or ids or books or leg.get("buys") or leg.get("loaded_quantity"):
+                    flow._raise_error("jiaozi_invalid_order", "空返模式禁止在武林源采购或用书。", {"leg": leg})
+                if (sale.get("sell") or {}).get("sell_result") == "no_sellable_goods":
+                    flow._raise_error("jiaozi_invalid_order", "武林源仍有本地货物，无法空返。", {"leg": leg})
+            elif not products or len(ids) != len(products) or len(set(ids)) != len(ids):
+                flow._raise_error("jiaozi_invalid_order", "前往武林源的货单为空或不完整。", {"leg": leg})
 
         async def purchase():
             if not products:
@@ -116,13 +113,13 @@ class _VisitTrade:
                 perform_sale=False, shop_entry=entry, progress_context=fields, **self.common)
         try:
             trade = await self.journal.run(self.segment, index, "buy", purchase, intent=intent)
-            if self.jiaozi is not None and products:
+            if self.empty_return is not None and products:
                 buy = trade.get("buy") or {}
                 # The sell page distinguishes local goods already on board from an empty train.
                 if (buy.get("success") is True and buy.get("buy_result") == "skipped"
                         and (sale.get("sell") or {}).get("sell_result") == "no_sellable_goods"):
                     trade["carrying_local_goods"] = True
-                elif not self.jiaozi.purchase_confirmed(buy):
+                elif not self.empty_return.purchase_confirmed(buy):
                     flow._raise_error("jiaozi_purchase_unconfirmed", "未确认买入或已有本地货物，已停止发车。",
                                       {"city_trade": trade, "leg": leg})
         except BaseException as exc:
@@ -144,7 +141,7 @@ def _fields(index, count, city):
 async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal, replan,
                                passenger_session=None, prepare_passenger=None, empty_start=False, **options):
     """The compiled plan is a preview except for the complete first segment."""
-    trade = _VisitTrade(options, journal, ledger.jiaozi)
+    trade = _VisitTrade(options, journal, ledger.empty_return)
     session = passenger_session
     trailer = options.get("trailer_plan")
     page = start_page_state
@@ -184,12 +181,13 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
             legs = segment["route"]
             if not legs or len(legs) != segment["leg_count"] or legs != plan["route"][:len(legs)]:
                 flow._raise_error("invalid_committed_segment", "本段与路线前缀不一致", segment)
-            if ledger.jiaozi is not None and (
+            if ledger.via_wulin and (
                 len(legs) != 1 or segment.get("to_city_id") != legs[0]["to_city_id"]
                 or segment.get("from_city_id") != legs[0]["from_city_id"]
+                or (legs[0]["from_city_id"] == WULIN_CITY_ID) == (legs[0]["to_city_id"] == WULIN_CITY_ID)
                 or (ledger.route and ledger.route[-1]["to_city_id"] != legs[0]["from_city_id"])
             ):
-                flow._raise_error("invalid_jiaozi_segment", "交子模式必须逐程核对出发地和目的地后结算。", segment)
+                flow._raise_error("invalid_jiaozi_segment", "交子模式每程必须在武林源和普通城市之间往返。", segment)
             count = ledger.visit_offset + len(plan["route"])
             trade.segment, trade.offset = len(history), ledger.visit_offset
             target = segment["formation_id"]
@@ -267,12 +265,12 @@ async def run_freight_segments(*, plan, start_page_state, ledger, stock, journal
                 # A confirmed empty cargo remains empty without a purchase. A local-goods
                 # marker at the last exchange is not evidence of an empty train.
                 previous = (trade.previous_sale or {}).get("sell") or {}
-                empty_leg = (ledger.jiaozi is not None and not last.get("buy_products")
+                empty_leg = (ledger.empty_return is not None and not last.get("buy_products")
                              and previous.get("sell_result") == "empty_cargo")
                 final_sale = await trade.sell(last["to_city"], index, bool(last.get("raise_to_cap")),
                                               page, _fields(index, count, last["to_city"]),
                                               **({"empty_start": True} if empty_leg else {}))
-                if (ledger.jiaozi is not None and last.get("buy_products")
+                if (ledger.empty_return is not None and last.get("buy_products")
                         and (final_sale.get("sell") or {}).get("sold_confirmed") is not True):
                     flow._raise_error("jiaozi_sale_unconfirmed", "交子货单未确认卖出，已停止后续交易。",
                                       {"city_trade": final_sale, "leg": last})

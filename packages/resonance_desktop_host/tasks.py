@@ -152,9 +152,6 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
     values.update({key: supplied.get(key, default) for key, default in market.items()})
     mode = values["trade_mode"]
     if mode == "fixed":
-        # The saved free-route preference may still be present in a partial form.
-        if "profit_objective" not in supplied:
-            values.pop("profit_objective", None)
         cities = values["fixed_route_city_ids"]
         if not isinstance(cities, list) or len(cities) < 2:
             raise ValueError("固定线路至少需要两个城市。")
@@ -164,10 +161,12 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
         values["auto_passenger"] = False
     else:
         cities = values["available_city_ids"]
-        jiaozi = values.get("profit_objective") == "jiaozi"
-        if jiaozi:
+        if mode == "jiaozi":
             cities = jiaozi_planning_cities(cities)
             values["available_city_ids"] = cities
+            values["auto_passenger"] = False
+            if values.get("allow_empty_return", True):
+                values.pop("required_end_city_ids", None)
         if not isinstance(cities, list) or len(cities) < 2:
             raise ValueError("参与规划城市至少需要两个。")
         required = values.get("required_arrivals", {})
@@ -180,11 +179,6 @@ def freight_inputs(settings: Settings, supplied: dict[str, Any], *, preview: boo
         ends = values.get("required_end_city_ids")
         if ends is not None and (not isinstance(ends, list) or not ends or any(city not in cities for city in ends)):
             raise ValueError("请从参与规划城市中指定至少一个终点，或选择自动终点。")
-        if "target_profit" in supplied and "target_profit_enabled" not in supplied:
-            values["target_profit_enabled"] = supplied["target_profit"] is not None
-        target = values.get("target_profit")
-        if not jiaozi and values.get("target_profit_enabled") and (type(target) is not int or target <= 0):
-            raise ValueError("请填写正的预计收益目标。")
     if "book_budget" not in supplied and "books_enabled" in supplied:
         values["book_budget"] = (None if values["books_unlimited"] else values["finite_book_budget"]) if values["books_enabled"] else 0
     if preview:

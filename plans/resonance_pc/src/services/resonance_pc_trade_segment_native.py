@@ -78,7 +78,7 @@ def _library():
     lib = ctypes.CDLL(str(_DLL))
     lib.aura_freight_abi.argtypes = []
     lib.aura_freight_abi.restype = ctypes.c_int
-    if lib.aura_freight_abi() != 3:
+    if lib.aura_freight_abi() not in (3, 4):
         raise RuntimeError("Unsupported Aura freight solver DLL ABI")
     lib.aura_freight_solve.argtypes = [
         _P64, _P64, _P64, _P32, _P64, _P64, _Row, _Progress, _Result, _P32, _P64, _P64, _P64,
@@ -129,7 +129,6 @@ def _native_search(graph, first_segment_only):
     edges, offers = graph["edges"], graph["offers"]
     cities, formations = graph["city_count"], graph["formation_count"]
     fixed = graph["fixed_route"] or ()
-    goal = graph["target_profit"]
     if max(cities, formations, len(edges), len(offers), len(fixed)) > _I32_MAX:
         raise _NativeRange("graph outside native index range")
     cost_unit = lcm(*(edge.fatigue.denominator for edge in edges))
@@ -147,10 +146,9 @@ def _native_search(graph, first_segment_only):
     if legs * max_resource > _I64_MAX or any(offer.spent + offer.used > _I64_MAX for offer in offers):
         raise _NativeRange("cumulative resource outside native counter range")
     price_unit = lcm(*(edge.profit.denominator for edge in edges),
-                     *(offer.revenue.denominator for offer in offers), goal.denominator if goal else 1)
+                     *(offer.revenue.denominator for offer in offers))
     profits = [int(edge.profit * price_unit) for edge in edges]
     fares = [int(offer.revenue * price_unit) for offer in offers]
-    threshold = int(goal * price_unit) if goal is not None else 0
     unit = min(min(costs), max(1, (budget + 511) // 512))
     buckets = budget // unit
     if buckets > 4096:
@@ -160,10 +158,10 @@ def _native_search(graph, first_segment_only):
     # instantaneous fare offers. Rounded-down bucket costs can admit up to
     # twice as many movements as the exact fatigue budget.
     earnings = legs * (max(map(abs, profits)) + max(map(abs, fares), default=0))
-    magnitude = max(budget + max(costs), abs(threshold),
-                    earnings + 2 * freight_bound + sum(map(abs, fares)))
+    magnitude = max(budget + max(costs), earnings + 2 * freight_bound + sum(map(abs, fares)))
     width = max(2, ((4 * magnitude + 1).bit_length() + 32) // 32)
-    values = chain((budget, threshold, unit, freight_bound),
+    # ABI 4 uses config slot 10 for the final freight leg. ABI 3 must receive zero.
+    values = chain((budget, 0, unit, freight_bound),
                    chain.from_iterable(zip(costs, profits)), fares)
     blob = bytearray().join(value.to_bytes(width * 4, "little", signed=True) for value in values)
     numbers = (_U32 * (len(blob) // 4)).from_buffer(blob)
@@ -175,9 +173,9 @@ def _native_search(graph, first_segment_only):
         len(fixed), graph["fixed_offset"],
         graph["book_budget"] if graph["book_budget"] is not None else -1,
         graph["negotiation_budget"] if graph["negotiation_budget"] is not None else -1,
-        int(goal is not None), int(graph["prefer_target_profit"]),
+        int(graph["require_profitable_finish"] and _library().aura_freight_abi() >= 4), 0,
         int(graph["recycling_cities"] is not None), width, buckets,
-        int(first_segment_only and not fixed and goal is None),
+        int(first_segment_only and not fixed),
     ))
     edge_rows = _longs(chain.from_iterable(
         (e.formation, e.source, e.destination, e.books, e.negotiations, e.signature_rank, int(e.has_buys),
@@ -259,9 +257,9 @@ def _native_search(graph, first_segment_only):
 
 def solve_segment_graph(*, city_count, formation_count, start_city, start_formation, fatigue_budget,
                         edges, offers, transitions, required_ends=None, required_arrivals=None,
-                        book_budget=None, negotiation_budget=None, target_profit=None,
-                        prefer_target_profit=False, fixed_route=None, fixed_offset=0,
-                        recycling_cities=None, initial_transitions=None, first_segment_only=False):
+                        book_budget=None, negotiation_budget=None, fixed_route=None, fixed_offset=0,
+                        recycling_cities=None, initial_transitions=None, first_segment_only=False,
+                        require_profitable_finish=False):
     """Solve a finite graph and return original edge/boarding indices in execution order."""
     graph = dict(city_count=city_count, formation_count=formation_count, start_city=start_city,
                  start_formation=start_formation, fatigue_budget=Fraction(fatigue_budget),
@@ -269,10 +267,9 @@ def solve_segment_graph(*, city_count, formation_count, start_city, start_format
                  required_ends=None if required_ends is None else frozenset(required_ends),
                  required_arrivals=required_arrivals, book_budget=book_budget,
                  negotiation_budget=negotiation_budget,
-                 target_profit=None if target_profit is None else Fraction(target_profit),
-                 prefer_target_profit=prefer_target_profit, fixed_route=fixed_route, fixed_offset=fixed_offset,
+                 fixed_route=fixed_route, fixed_offset=fixed_offset,
                  recycling_cities=None if recycling_cities is None else frozenset(recycling_cities),
-                 initial_transitions=initial_transitions)
+                 initial_transitions=initial_transitions, require_profitable_finish=require_profitable_finish)
     check_solver_cancelled()
     native = sys.platform == "win32" and _DLL.is_file()
     if not edges or fatigue_budget <= 0 or graph["required_ends"] == set() or graph["recycling_cities"] == set():
@@ -282,7 +279,11 @@ def solve_segment_graph(*, city_count, formation_count, start_city, start_format
     _check_indices(graph)
     if native:
         try:
-            return _native_search(graph, first_segment_only)
+            result = _native_search(graph, first_segment_only)
+            # Older DLLs can propose a final reposition. Search again with the
+            # constraint so that its fatigue is available for profitable trades.
+            if not require_profitable_finish or not result.steps or edges[result.steps[-1][0]].profit > 0:
+                return result
         except _NativeRange:
             pass
     from ._trade_segment_portable import solve_portable

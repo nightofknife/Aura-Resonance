@@ -1,6 +1,6 @@
-# PC 货运两模式现行契约
+# PC 货运线路与计价契约
 
-本规范取代四模式方案中的模式划分。用户入口只接受 `free`（不定线路）和 `fixed`（固定线路），默认 `free`。`profit / quick / target` 不再作为运行模式或兼容别名。本文对应代码与离线测试；不代表实机验证。
+货运与试算使用同一组线路模式。不定线路（默认）、固定线路和交子模式分别提交 `trade_mode=free`、`trade_mode=fixed` 和 `trade_mode=jiaozi`。加载旧桌面配置时，原来在不定线路中选择交子模式的配置会自动切换到交子模式。
 
 ## 线路与目标
 
@@ -8,12 +8,11 @@
 | --- | --- | --- |
 | 路线来源 | 在可选城市中自动规划完整路线 | 按有序城市列表推进，保留重复访问 |
 | 默认优化目标 | 最高预计收益，再少疲劳、少书、少协商、少航段、稳定顺序 | 最大化不超过预算的预计疲劳，再最高收益、少书、少协商、少航段、稳定顺序 |
-| 预计收益目标 | `target_profit=null` 或省略时不启用；正金额启用最低疲劳达标搜索 | 不参与规划，不提交 |
 | 结束城市 | 自动或指定允许的终点集合 | 选定的合法线路前缀末站 |
 | 循环 | 由精确搜索决定，可重复城市 | 闭环沿原顺序循环，允许最后部分圈；开放线路最多沿给定线路推进一次 |
 | 起点 | 正式运行识别实际城市 | 可选先定位至线路起点；定位疲劳计入整任务上限 |
 
-不定线路在开跑前冻结市场、账号数据。执行器按可用疲劳规划本段和余程，每段结束后用实际消耗更新下一段。启用收益目标后，在全部约束及合法终点条件内最小化预计疲劳，其后按用书策略的平局规则选择。不可达时返回当前可达的最高预计收益，执行路线为空。[段末重算与编组](resonance-pc-segmented-freight-design.md)
+不定线路开跑前冻结行情和账号数据。每段结束后，执行器按实际消耗更新剩余预算，再规划预计收益最高的可行路线。详见[段末重算与编组](resonance-pc-segmented-freight-design.md)。
 
 固定模式保留已有停止规则，不接收执行次数。至少有一段有效贸易才形成货运计划，可包含明确的空载导航段。零/负消耗线路显式拒绝；循环边界从正消耗和预算推导。
 
@@ -25,7 +24,7 @@
 - 用书策略：`profit` 显示“收益优先”，`fill` 显示“尽量满仓”。尽量满仓受书数和单本收益限制，首次满仓后停止加书，不为替换商品继续用书。
 - 协商策略：`auto / required / disabled`。与用书策略独立，尽量满仓不强制协商、不自动取消书数上限。
 - `negotiation_max_attempts` 限制每笔买入砍价、卖出抬价各自可尝试的次数，默认 5 次，可选 1 至 6 次。试算和正式货运均按这个值规划。
-- 不定线路：`available_city_ids / required_end_city_ids / target_profit`。
+- 不定线路：`available_city_ids / required_end_city_ids`。
 - 固定线路：`fixed_route_city_ids / reposition_to_route`；后者默认false。
 - 账号：声望、商品解锁、砍价/抬价成功率序列与幅度，复用既有模型。
 - 执行与附加：等待超时、投资/回收/拣货、用药、汽水/便当。蜃息岛投资默认开启；交易品投资沿用独立开关；恢复默认关闭。
@@ -38,7 +37,9 @@
 
 计算顺序为：协商后单价按游戏NumRound取整，乘数量汇总；买税=Round(买入价款×买税率)，卖税=Round(max(销售额−不含买税成本,0)×卖税率)，净收益=销售额−卖税−买入价款−买税。NumRound保留客户端严格1e-4容差，不再对单位税后利润取整再乘数量。每段`settlement`给出八项金额明细；`buys.expected_unit_profit`仅为未作整单税舍入的排序参考，不能据此重新汇总精确金额。
 
-`city_tax_rates_bps` 是可选城市最终实际税率映射（整数 0–10000，750 代表 7.5%），优先于静态推算。省略时按原生城市和势力规则计算。附属城市继承父城声望，塔图站使用基础 10%。不在 21 城名单的父城由其现有附属城市声望输入代理。显式实际税率可表达贡露城 7%、远星大桥 7.5% 的差异。武林源只在不定线路的[交子优先](resonance-pc-jiaozi-priority.md)下参与双币规划。常规收益和固定线路继续排除武林源。
+`city_tax_rates_bps` 是可选城市最终实际税率映射（整数 0–10000，750 代表 7.5%），优先于静态推算。省略时按原生城市和势力规则计算。附属城市继承父城声望，塔图站使用基础 10%。不在 21 城名单的父城由其现有附属城市声望输入代理。显式实际税率可表达贡露城 7%、远星大桥 7.5% 的差异。
+
+不定线路和固定线路默认不选武林源。加入后，买卖两侧直接使用行情中的铁盟币价格，不换算或跟踪交子余额。[交子模式](resonance-pc-jiaozi-priority.md)另有限定每段经过武林源的两种策略。
 
 商品装载使用整单结算优化，贪心仅提供初解，严格上界分支定界保证金额最优。收益优先逐本检查合法前缀，仅在有数学下界保证时跳过安全区间，不再假设取整后边际收益必然递减。尽量满仓保留现有总书数、浪费上限与最大可装合格商品数量约束。两模式目标、收益门槛和缓存均使用新模型净收益。
 
@@ -62,16 +63,15 @@ manifest由生成器同步，check/validate、git diff --check通过；Plan Doct
 | 不用书 | 本数、策略、阈值禁用；运行省略无效策略和阈值，后端使用规范默认值 |
 | 限量 | 本数、策略、阈值启用；额度覆盖整条路线 |
 | 无限 | 本数位置显示无限，策略和阈值仍可编辑 |
-| 固定模式 | 显示有序线路和定位，隐藏城市范围/终点/收益目标；保存值保留 |
-| 不定模式 | 显示城市范围、终点、收益目标开关；隐藏固定线路与定位 |
-| 收益目标关闭 | 金额禁用并保留；运行不传目标 |
-| 收益目标开启 | 必须正金额；疲劳预算仍生效 |
+| 固定线路 | 显示有序线路、定位和固定终点 |
+| 不定线路 | 显示城市范围、终点、最低到达次数 |
+| 交子模式 | 显示供货城市、空返或正常计算策略及对应的单本收益下限 |
 | 不协商 | 尝试次数禁用，运行不传该设置 |
 | 便当关闭 | 类别与排序禁用，运行不传优先级 |
 | 汽水、便当都关闭 | 恢复下限禁用，运行不传该设置 |
 | 用药关闭 | 药品及次数禁用，运行不传这些细项 |
 
-`target_profit_enabled / books_enabled / books_unlimited / finite_book_budget` 仅是持久化的界面状态，不是额外运行参数。隐藏/禁用不清空原值，重新启用恢复原值。用户明确不需要旧配置兼容：不做旧模式或Auto Book格式的映射、迁移或专用确认流程；只支持新配置内部的参数保存恢复，不删除用户已有配置文件。
+`books_enabled / books_unlimited / finite_book_budget` 仅用于保存界面状态。切换模式时保留草稿，只提交当前模式需要的参数。
 
 终点城市被移出可选城市时，保留冲突选择并提示；用户可取消该终点或重新选择城市。冲突解决前禁用试算/启动，不静默改终点或自动终点。固定线路显示闭环/开放提示。
 
@@ -79,20 +79,19 @@ manifest由生成器同步，check/validate、git diff --check通过；Plan Doct
 
 ## 服务、任务与结果
 
-服务入口仍为 `ResonancePcTradePlannerService.plan_optimal_route`，纯求解入口仍为 `ResonancePcExactTradeSolver.solve`。两者默认 `trade_mode="free"`；free 是否执行目标搜索由 `target_profit is not None` 决定。fixed 忽略非本模式字段，缓存也排除它们。
+`ResonancePcTradePlannerService.plan_optimal_route` 按 `trade_mode` 分派。不定线路和固定线路调用 `ResonancePcExactTradeSolver.solve`，交子模式调用 `JiaoziPlanner.solve`。
 
-任务 `auto_cycle_trade_pc.yaml`、`preview_trade_plan_pc.yaml` 以及保留的组合任务内嵌货运 schema 均只允许 `[free, fixed]`。`book_budget` 和 `target_profit` 明确允许 null；不用巨大预算或0金额伪装无限/目标关闭。
+任务 `auto_cycle_trade_pc.yaml` 和 `preview_trade_plan_pc.yaml` 均允许 `[free, fixed, jiaozi]`。`book_budget` 为 null 时整趟用书不限。
 
-返回保留 `route / buys / books_used / bargain_to_cap / raise_to_cap`、每段 `loaded_quantity / book_stop_reason` 和原 `*_exact` 字段。模式统一返回 free/fixed。
+返回保留 `route / buys / books_used / bargain_to_cap / raise_to_cap`、每段 `loaded_quantity / book_stop_reason` 和原 `*_exact` 字段。结果返回所选的 `trade_mode`。
 
-- 有目标的free结果继续带 `target_profit / target_reached / target_gap / maximum_reachable_profit`；没有目标不返回达标断言。
 - fixed结果继续带完整圈数、最后部分圈、结束位置和剩余预算。
 - `reposition_route` 与贸易route分离；总预计疲劳已经包含定位，不能再次相加。
 - 城市访问的卖货意图来自上一条贸易边，末站只卖不买，重复城市通过访问索引区分。
-- 规划状态保持 `ok / no_plan / target_unreachable / fixed_route_infeasible`；状态名中的target描述未达标原因，不是第三种路线模式。
+- 普通货运的主要规划状态包括 `ok / no_plan / fixed_route_infeasible`。
 - action适配器将 `no_plan` 映射为 `no_profitable_route`。起点不符且未开定位时入口返回 `fixed_start_mismatch`；直接solver仍报ValueError，service包装为参数错误。
 
-## 验证范围
+## 历史验证记录（旧版）
 
 保留并更新了250组小图独立全枚举对拍：不定最大收益、不定目标收益、尽量满仓配合协商、固定疲劳目标，共1000组目标/策略组合；适用场景对照dense/sparse，核对完整平局规则。
 
@@ -103,6 +102,6 @@ manifest由生成器同步，check/validate、git diff --check通过；Plan Doct
 
 ## v1.11.12 增量
 
-满仓策略新增 `book_waste_limit`（非负整数，默认 0）。浪费是首次满仓时合格商品可购总量超过货舱的数量，边界包含等号；超限保留此前合法未满仓方案，不回退单本收益阈值。收益优先或不用书时忽略此参数，GUI 保留其草稿。整趟用书预算、固定线路必须完成盈利交易及不追加空载尾段的约束保持。目标收益模式的满仓策略在相同最低疲劳下优先更高收益，再依原平局规则选择。
+满仓策略新增 `book_waste_limit`（非负整数，默认 0）。浪费是首次满仓时合格商品可购总量超过货舱的数量，边界包含等号；超限保留此前合法未满仓方案，不回退单本收益阈值。收益优先或不用书时忽略此参数，GUI 保留其草稿。整趟用书预算、固定线路必须完成盈利交易及不追加空载尾段的约束保持。
 
 执行选项新增 `auto_trailer=false`、`trailer_daily_first_n=1`、`trailer_payment=gold|mileage`，不进入求解器或试算输入。根据完成路线（含定位段）预选最长 X 段，实际执行时读取游戏当天配额；明确用尽或超出当天前 X 次资格后，本轮后续不再尝试。确认支付后未知出发或疲劳结果停止处理，不自动再次提交或普通驾驶。客运不使用拖车。详见 [拖车服务契约](resonance-pc-trailer-service.md)。

@@ -3,14 +3,10 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-FREIGHT_MODES = ("free", "fixed")
+FREIGHT_MODES = ("free", "fixed", "jiaozi")
 WULIN_CITY_ID = "21"
 JIAOZI_DEFAULTS = {
-    "profit_objective": "profit",
     "allow_empty_return": True,
-    "target_jiaozi": None,
-    "iron_purchase_limit": None,
-    "opening_jiaozi_allowance": 0,
     "book_min_jiaozi_gain": 0,
 }
 DEFAULT_CAPE_ISLAND_ACTION = "invest"
@@ -111,37 +107,26 @@ def validate_fixed_end_city(city_id: Any, route: list[str] | tuple[str, ...]) ->
     return normalized
 
 
-def validate_freight_objective(source: Mapping[str, Any], *, draft: bool = False) -> None:
-    """A saved form may retain the free-route settings while editing a fixed route."""
-    objective = source.get("profit_objective", "profit")
-    if objective not in ("profit", "jiaozi"):
-        raise ValueError("货运收益偏好必须为常规收益或交子优先。")
-    if not draft:
-        if objective != "jiaozi":
-            return
-        if source.get("trade_mode", "free") != "free":
-            raise ValueError("交子优先仅支持不定线路。")
+def validate_jiaozi_options(source: Mapping[str, Any], *, draft: bool = False) -> None:
+    """Drafts retain the settings for all three modes."""
+    if not draft and source.get("trade_mode") != "jiaozi":
+        return
     if type(source.get("allow_empty_return", True)) is not bool:
-        raise ValueError("允许空货舱返程必须为布尔值。")
-    for key, label in (("target_jiaozi", "本趟目标交子"), ("iron_purchase_limit", "预计铁盟币采购上限")):
-        value = source.get(key)
-        if value is not None and (type(value) is not int or value <= 0):
-            raise ValueError(f"{label}必须为正整数或留空。")
-    for key, label in (("opening_jiaozi_allowance", "可用开局交子"), ("book_min_jiaozi_gain", "每本最低交子增量")):
-        value = source.get(key, 0)
-        if type(value) is not int or value < 0:
-            raise ValueError(f"{label}必须为非负整数。")
+        raise ValueError("空返选项必须为布尔值。")
+    value = source.get("book_min_jiaozi_gain", 0)
+    if type(value) is not int or value < 0:
+        raise ValueError("去程单本收益下限（交子）必须为非负整数。")
 
 
 def jiaozi_planning_cities(cities: Any) -> list[str]:
     """Keep the chosen supplier order without mutating the saved selection."""
     if not isinstance(cities, list) or any(not isinstance(city, str) or not city.strip() for city in cities):
-        raise ValueError("交子优先的供货城市必须为城市 ID 列表。")
+        raise ValueError("交子模式的供货城市必须为城市 ID 列表。")
     selected = list(dict.fromkeys(city.strip() for city in cities))
     if WULIN_CITY_ID not in selected:
         selected.append(WULIN_CITY_ID)
     if len(selected) < 2:
-        raise ValueError("交子优先至少需要选择一座武林源以外的供货城市。")
+        raise ValueError("交子模式至少需要选择一座武林源以外的供货城市。")
     return selected
 
 
@@ -149,7 +134,7 @@ FREIGHT_PLANNING_KEYS = (
     *JIAOZI_DEFAULTS,
     "trade_mode", "fatigue_budget", "cargo_capacity", "book_budget", "book_limit_per_stop",
     "book_profit_threshold", "book_waste_limit", "book_policy", "negotiation_policy", "negotiation_max_attempts",
-    "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route", "target_profit",
+    "fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route",
     "available_city_ids", "required_end_city_ids", "city_prestige", "city_tax_rates_bps",
     "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling",
     "product_unlocks", "bargain_success_rates_bps", "bargain_step_bps",
@@ -157,21 +142,32 @@ FREIGHT_PLANNING_KEYS = (
 )
 
 
+def migrate_legacy_freight_inputs(values: dict[str, Any]) -> None:
+    """Upgrade saved forms and old task calls before selecting the active fields."""
+    if values.pop("profit_objective", None) == "jiaozi" and values.get("trade_mode", "free") == "free":
+        values["trade_mode"] = "jiaozi"
+    for retired in ("target_profit", "target_profit_enabled",
+                    "target_jiaozi", "iron_purchase_limit", "opening_jiaozi_allowance"):
+        values.pop(retired, None)
+
+
 def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
     """Project a saved form onto active task fields without changing the form."""
     result = dict(source)
+    migrate_legacy_freight_inputs(result)
     mode = result.get("trade_mode", "free")
     if mode not in FREIGHT_MODES:
-        raise ValueError("trade_mode must be free or fixed")
+        raise ValueError("trade_mode must be free, fixed or jiaozi")
     result["trade_mode"] = mode
-    validate_freight_objective(result)
-    if result.get("profit_objective") == "jiaozi":
+    if mode == "jiaozi":
+        validate_jiaozi_options(result)
         for key, default in JIAOZI_DEFAULTS.items():
             result.setdefault(key, default)
         if result.get("available_city_ids") is not None:
             result["available_city_ids"] = jiaozi_planning_cities(result["available_city_ids"])
-        result.pop("target_profit", None)
-        result.pop("book_profit_threshold", None)
+        if result["allow_empty_return"]:
+            result["required_end_city_ids"] = [WULIN_CITY_ID]
+            result.pop("book_profit_threshold", None)
     else:
         for key in JIAOZI_DEFAULTS:
             result.pop(key, None)
@@ -184,14 +180,12 @@ def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
     if not result.get("plan_sparkling_water"):
         result.pop("plan_sparkling_water", None)
     if mode == "fixed":
-        for key in ("available_city_ids", "required_end_city_ids", "target_profit",
+        for key in ("available_city_ids", "required_end_city_ids",
                     "required_arrivals", "ignore_unmet_arrivals", "require_rubbish_recycling"):
             result.pop(key, None)
     else:
         for key in ("fixed_route_city_ids", "fixed_end_city_id", "reposition_to_route"):
             result.pop(key, None)
-        if result.get("target_profit_enabled") is False or result.get("target_profit") is None:
-            result.pop("target_profit", None)
         if result.get("required_arrivals") in (None, {}):
             result.pop("required_arrivals", None)
             result.pop("ignore_unmet_arrivals", None)
@@ -200,15 +194,16 @@ def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError("倒一次垃圾开关必须为布尔值。")
         if not require_rubbish_recycling:
             result.pop("require_rubbish_recycling", None)
-    result.pop("target_profit_enabled", None)
     result.pop("book_limit_per_stop_draft", None)
     if type(result.get("book_budget")) is int and result["book_budget"] == 0:
         result.pop("book_policy", None)
         result.pop("book_profit_threshold", None)
+        result.pop("book_min_jiaozi_gain", None)
         result.pop("book_waste_limit", None)
         result.pop("book_limit_per_stop", None)
     elif result.get("book_policy", "profit") == "fill":
         result.pop("book_profit_threshold", None)
+        result.pop("book_min_jiaozi_gain", None)
     else:
         result.pop("book_waste_limit", None)
     if validate_book_limit_per_stop(result.get("book_limit_per_stop")) is None:
@@ -233,15 +228,16 @@ def effective_freight_inputs(source: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
-def freight_control_state(*, mode: str, book_usage: str, target_enabled: bool,
+def freight_control_state(*, mode: str, book_usage: str,
                           negotiation: str, water: bool, bento: bool, medicine: bool,
-                          book_policy: str = "profit") -> dict[str, bool]:
+                          book_policy: str = "profit", allow_empty_return: bool = True) -> dict[str, bool]:
     """All enable/visibility dependencies; a busy form applies one outer lock."""
-    return {"fixed": mode == "fixed", "free": mode == "free",
+    thresholds = book_usage != "none" and book_policy == "profit"
+    iron_threshold = thresholds and (mode != "jiaozi" or not allow_empty_return)
+    return {"fixed": mode == "fixed", "free": mode == "free", "jiaozi": mode == "jiaozi",
             "book_count": book_usage == "finite", "book_rules": book_usage != "none",
-            "book_threshold": book_usage != "none" and book_policy == "profit",
-            "book_profit_threshold": book_usage != "none" and book_policy == "profit",
+            "book_threshold": iron_threshold, "book_profit_threshold": iron_threshold,
+            "book_min_jiaozi_gain": thresholds and mode == "jiaozi",
             "book_waste_limit": book_usage != "none" and book_policy == "fill",
-            "target": mode == "free" and target_enabled,
             "negotiation_attempts": negotiation != "disabled",
             "water": water, "bento": bento, "medicine": medicine}

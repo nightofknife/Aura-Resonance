@@ -309,8 +309,9 @@ class Settings:
     def get(self, section: str, task_id: str = "") -> dict[str, Any]:
         if section == "freight_catalog":
             from packages.resonance_shared.carriage_parameters import CARRIAGE_TYPES
+            from packages.resonance_shared.passenger_parameters import PASSENGER_AVAILABLE
 
-            return {"carriage_types": list(CARRIAGE_TYPES)}
+            return {"carriage_types": list(CARRIAGE_TYPES), "passenger_available": PASSENGER_AVAILABLE}
         if section == "tools":
             return self._tool(task_id) if task_id else {key: self._tool(key) for key in TOOL_KEYS}
         if section == "settings":

@@ -24,9 +24,9 @@ class _Label:
 
 def solve_portable(*, city_count, formation_count, start_city, start_formation,
                    fatigue_budget, edges, offers, transitions, required_ends,
-                   required_arrivals, book_budget, negotiation_budget, target_profit,
-                   prefer_target_profit, fixed_route, fixed_offset, recycling_cities,
-                   initial_transitions=None):
+                   required_arrivals, book_budget, negotiation_budget,
+                   fixed_route, fixed_offset, recycling_cities,
+                   initial_transitions=None, require_profitable_finish=False):
     check_solver_cancelled()
     if not edges or fatigue_budget <= 0:
         return (), Fraction(0), 0, 0
@@ -43,12 +43,9 @@ def solve_portable(*, city_count, formation_count, start_city, start_formation,
     if budget < minimum:
         return (), Fraction(0), 0, 0
     money_unit = lcm(*(edge.profit.denominator for edge in edges),
-                     *(offer.revenue.denominator for offer in offers),
-                     target_profit.denominator if target_profit is not None else 1)
+                     *(offer.revenue.denominator for offer in offers))
     profits = [int(edge.profit * money_unit) for edge in edges]
     fares = [int(offer.revenue * money_unit) for offer in offers]
-    goal = None if target_profit is None else int(target_profit * money_unit)
-    plain_target = goal is not None and not prefer_target_profit
     fixed = bool(fixed_route)
     closed = fixed and fixed_route[0] == fixed_route[-1]
     ends = None if required_ends is None else frozenset(required_ends)
@@ -108,10 +105,7 @@ def solve_portable(*, city_count, formation_count, start_city, start_formation,
 
     def dominates(a, b):
         # Called only for equal fatigue and identical remaining hard resources.
-        # A lower-profit prefix can still win a target with a better tie order.
-        if a.score < b.score:
-            return False
-        return (not plain_target and a.score > b.score) or tie(a) <= tie(b)
+        return a.score > b.score or (a.score == b.score and tie(a) <= tie(b))
 
     @lru_cache(maxsize=128)
     def choices(source):
@@ -134,10 +128,10 @@ def solve_portable(*, city_count, formation_count, start_city, start_formation,
         check_solver_cancelled()
         progress.emit(ticks, expanded_labels=expanded)
         for state, labels in layers.pop(ticks).items():
-            city, formation, loaded, spent, offset, counts, _, _, tradable = state
+            city, formation, loaded, spent, offset, counts, _, _, can_finish = state
             earlier = settled.get(state)
             terminal = (loaded == -1 and counts == complete and (ends is None or city in ends)
-                        and (not fixed or tradable))
+                        and can_finish)
             next_offset = offset + 1 if fixed else offset
             required_dest = fixed_route[next_offset] if fixed and next_offset < len(fixed_route) else None
             if closed and next_offset == len(fixed_route) - 1:
@@ -146,16 +140,10 @@ def solve_portable(*, city_count, formation_count, start_city, start_formation,
                 pending_labels -= 1
                 if earlier is not None and earlier >= label.score:
                     continue
-                if terminal and label.steps and (label.score > 0 or (goal == 0 and label.score == 0)):
+                if terminal and label.steps and label.score > 0:
                     maximum = max(maximum, label.score)
-                    if goal is None:
-                        key = (-ticks, -label.score) if fixed else (-label.score, ticks)
-                    elif label.score >= goal:
-                        key = (ticks, -label.score) if prefer_target_profit else (ticks,)
-                    else:
-                        key = None
-                    if key is not None and (best_key is None or key < best_key
-                                            or (key == best_key and tie(label) < tie(chosen))):
+                    key = (-ticks, -label.score) if fixed else (-label.score, ticks)
+                    if best_key is None or key < best_key or (key == best_key and tie(label) < tie(chosen)):
                         chosen, best_key = label, key
                 remaining = budget - ticks
                 if (fixed and required_dest is None) or remaining < minimum:
@@ -163,9 +151,7 @@ def solve_portable(*, city_count, formation_count, start_city, start_formation,
                 if freight_bound is not None:
                     ceiling = (label.score + freight_bound(city, remaining)
                                + min(fare_bound.get(spent, 0), (remaining // minimum) * max_fare))
-                    can_improve_goal = (goal is not None and ceiling >= goal and
-                                        (best_key is None or ticks < best_key[0]))
-                    if ceiling < maximum and not can_improve_goal:
+                    if ceiling < maximum:
                         continue
                 if not label.steps:
                     available = first_choices
@@ -206,7 +192,8 @@ def solve_portable(*, city_count, formation_count, start_city, start_formation,
                             key = (destination, new_formation, next_loaded, next_spent, next_offset,
                                    next_counts, books if book_budget is not None else 0,
                                    negotiations if negotiation_budget is not None else 0,
-                                   fixed and edge.has_buys)
+                                   (not fixed or edge.has_buys) and
+                                   (not require_profitable_finish or profits[edge_index] > 0))
                             earlier_score = settled.get(key)
                             if earlier_score is not None and earlier_score >= score:
                                 continue

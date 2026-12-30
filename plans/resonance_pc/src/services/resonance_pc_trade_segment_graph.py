@@ -228,10 +228,10 @@ def _restore_trips(steps, offers, route_markets, summary, cities, city_name, rou
 
 def solve_formation_graph(*, formations, current_formation_id, options_by_formation, cities, start,
                           fatigue_budget, book_budget, negotiation_budget, ends, counts,
-                          recycling_cities, fixed_path, fixed_route_offset, target, prefer_target_profit,
+                          recycling_cities, fixed_path, fixed_route_offset,
                           passenger_options, passenger_inventory, passenger_target, passenger_max_flyers,
                           passenger_min_trip_revenue, city_prestige, city_name, first_segment_only=None,
-                          negotiation_fatigue_limit=None):
+                          negotiation_fatigue_limit=None, require_profitable_finish=False):
     """Solve across all supplied formations and restore selected exact lot objects."""
     started = perf_counter()
     # Native city indices compare in the same order as the public route tie
@@ -258,15 +258,14 @@ def solve_formation_graph(*, formations, current_formation_id, options_by_format
             "suffix_optimal": False,
             "search_ms": 0,
         }
-        return None, Fraction(0), Fraction(0), [], summary, None, stats
+        return None, Fraction(0), [], summary, None, stats
     max_legs = fatigue_budget // min(edge.fatigue for edge in edges)
     if fixed_path and fixed_path[0] != fixed_path[-1]:
         max_legs = min(max_legs, len(fixed_path) - fixed_route_offset - 1)
     offers = _compile_offers(markets, indices, max_legs)
     if first_segment_only is None:
         # A full route exposes the later swaps that can determine the first segment.
-        first_segment_only = (target is None and fixed_path is None
-                              and not has_unconfirmed_swaps(formations))
+        first_segment_only = fixed_path is None and not has_unconfirmed_swaps(formations)
     prep_ms = int((perf_counter() - started) * 1000)
     check_solver_cancelled()
     solution = solve_segment_graph(
@@ -277,10 +276,9 @@ def solve_formation_graph(*, formations, current_formation_id, options_by_format
         required_arrivals={indices[city]: count for city, count in counts.items()},
         recycling_cities=None if recycling_cities is None else [indices[city] for city in recycling_cities],
         book_budget=book_budget, negotiation_budget=negotiation_budget,
-        target_profit=target, prefer_target_profit=prefer_target_profit,
         fixed_route=None if fixed_path is None else [indices[city] for city in fixed_path],
         fixed_offset=fixed_route_offset,
-        first_segment_only=first_segment_only,
+        first_segment_only=first_segment_only, require_profitable_finish=require_profitable_finish,
     )
     stats = {
         "expanded_labels": solution.expanded,
@@ -293,7 +291,7 @@ def solve_formation_graph(*, formations, current_formation_id, options_by_format
     }
     if not solution.steps:
         stats["search_ms"] = int((perf_counter() - started) * 1000) - prep_ms
-        return None, Fraction(0), solution.maximum_profit, [], summary, solution.backend, stats
+        return None, Fraction(0), [], summary, solution.backend, stats
     route = tuple(options[edge] for edge, _ in solution.steps)
     picked_formations = [edges[edge].formation for edge, _ in solution.steps]
     picked_ids = [ids[form] for form in picked_formations]
@@ -308,4 +306,4 @@ def solve_formation_graph(*, formations, current_formation_id, options_by_format
         city_path=(start, *(option.to_city_id for option in route)), route=route, backend=solution.backend,
         stats=dict(stats, search_ms=int((perf_counter() - started) * 1000) - prep_ms),
     )
-    return result, freight_profit + fare, solution.maximum_profit, picked_ids, summary, result.backend, result.stats
+    return result, freight_profit + fare, picked_ids, summary, result.backend, result.stats

@@ -20,7 +20,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import lru_cache
-from itertools import chain, product
+from itertools import product
 import heapq
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -44,7 +44,7 @@ from .resonance_pc_trade_settlement import (
     game_round as game_round,
     optimal_load,
 )
-from .resonance_pc_trade_objective_solver import solve_fixed, solve_target
+from .resonance_pc_trade_objective_solver import solve_fixed
 from .resonance_pc_trade_solver_common import (
     check_solver_cancelled,
     prepare_search,
@@ -213,6 +213,9 @@ def _joint_price_probabilities(
 class ResonancePcExactTradeSolver:
     """Exact route solver for one frozen market snapshot."""
 
+    require_profitable_finish = False
+    plan_full_route = False
+
     def __init__(
         self,
         *,
@@ -273,7 +276,6 @@ class ResonancePcExactTradeSolver:
         rubbish_recycling_city_ids: Optional[Sequence[str]] = None,
         fixed_route_city_ids: Optional[Sequence[str]] = None,
         reposition_to_route: bool = False,
-        target_profit: Any = None,
         bargain_success_rates_bps: Optional[Sequence[Any]] = None,
         bargain_step_bps: Optional[Any] = None,
         raise_success_rates_bps: Optional[Sequence[Any]] = None,
@@ -290,7 +292,6 @@ class ResonancePcExactTradeSolver:
         formation_candidates: Optional[Sequence[Mapping[str, Any]]] = None,
         current_formation_id: Optional[str] = None,
         fixed_route_offset: int = 0,
-        remaining_target_profit_exact: Optional[str] = None,
         continuation_fill: bool = False,
         _backend: Optional[str] = None,
         fixed_end_city_id: Optional[str] = None,
@@ -397,20 +398,6 @@ class ResonancePcExactTradeSolver:
                 end_ids = tuple(dict.fromkeys(str(city).strip() for city in required_end_city_ids))
                 if not end_ids or any(city not in planning_cities for city in end_ids):
                     raise ValueError("required end cities must be selected planning cities")
-        has_target = mode == "free" and target_profit is not None
-        target = None
-        if has_target:
-            if isinstance(target_profit, bool):
-                raise ValueError("target_profit must be an amount, not a boolean")
-            target = _fraction(target_profit)
-            if target <= 0:
-                raise ValueError("target_profit must be greater than 0")
-        if remaining_target_profit_exact is not None:
-            if not segmented or not has_target:
-                raise ValueError("a remaining target requires segmented target planning")
-            target = _fraction(remaining_target_profit_exact)
-            if target < 0:
-                raise ValueError("remaining target must be nonnegative")
 
         unsupported = [city for city in planning_cities
                        if (city_rules.get(city) or {}).get("supported_currency") is False]
@@ -468,8 +455,8 @@ class ResonancePcExactTradeSolver:
                     passenger_target, max_flyers=passenger_max_flyers,
                     min_trip_revenue=passenger_min_trip_revenue,
                 )
-        joint_search = passenger_market is not None and (has_target or any(
-            passenger_market.offers(city, passenger_market.inventory) for city in planning_cities))
+        joint_search = passenger_market is not None and any(
+            passenger_market.offers(city, passenger_market.inventory) for city in planning_cities)
 
         def passenger_projection(route):
             visits = [{"from_city_id": edge.from_city_id, "to_city_id": edge.to_city_id} for edge in route]
@@ -515,7 +502,6 @@ class ResonancePcExactTradeSolver:
                 cargo: self._compile_book_options(
                     curves, mode=mode, plan_mode=plan_mode, books_limit=books_limit, internal_books=internal_books,
                     unconstrained_books=unconstrained_books, single_leg=single_leg,
-                    target=target if segmented else None, passenger_enabled=passenger_options is not None,
                     relaxed_books=relaxed_books,
                 ) for cargo, curves in curve_families.items()
             }
@@ -534,11 +520,13 @@ class ResonancePcExactTradeSolver:
                     book_budget=None if unconstrained_books or relaxed_books else internal_books,
                     negotiation_budget=negotiation_cap,
                     ends=end_ids, counts=counts, recycling_cities=recycling_cities, fixed_path=fixed_path,
-                    fixed_route_offset=cursor if fixed_path else 0, target=target, prefer_target_profit=policy == "fill",
+                    fixed_route_offset=cursor if fixed_path else 0,
                     passenger_options=passenger_options, passenger_inventory=passenger_inventory,
                     passenger_target=passenger_target, passenger_max_flyers=passenger_max_flyers,
                     passenger_min_trip_revenue=passenger_min_trip_revenue, city_prestige=city_prestige,
-                    city_name=self._city_name, first_segment_only=False if relaxed_books else None,
+                    city_name=self._city_name,
+                    first_segment_only=False if relaxed_books or self.plan_full_route else None,
+                    require_profitable_finish=self.require_profitable_finish,
                     negotiation_fatigue_limit=negotiation_fatigue_limit,
                 )
 
@@ -546,7 +534,7 @@ class ResonancePcExactTradeSolver:
             discarded_graph_seconds = 0.0
             # Only try the extra search when every individual allocation fits
             # and compiling the complete graph would price many extra counts.
-            if (mode == "free" and target is None and fixed_path is None and not single_leg
+            if (mode == "free" and fixed_path is None and not single_leg
                     and books_limit is not None and 256 <= books_limit < route_book_bound
                     and max(curve.legal_limit for curve in all_curves) <= books_limit
                     and sum(curve.legal_limit for curve in all_curves
@@ -586,7 +574,7 @@ class ResonancePcExactTradeSolver:
                 options_by_capacity = compile_options()
                 economics_prepare_ms = int((trade_perf_counter() - trade_started - discarded_graph_seconds) * 1000)
                 graph_solution = solve_graph(options_by_capacity)
-            (result, combined_profit, maximum_profit, leg_formations, passenger,
+            (result, combined_profit, leg_formations, passenger,
              graph_backend, graph_stats) = graph_solution
             if discarded_graph_seconds:
                 graph_stats = dict(graph_stats, discarded_relaxed_graph_ms=int(discarded_graph_seconds * 1000))
@@ -594,7 +582,6 @@ class ResonancePcExactTradeSolver:
         else:
             options_by_capacity = compile_options()
             options = options_by_capacity[current["cargo_capacity"]]
-            curves = curve_families[capacity]
             prepared = prepare_search(city_ids=planning_cities, start_city_id=start,
                         edge_options=options, fatigue_budget=route_fatigue_limit, book_budget=internal_books,
                         negotiation_budget=negotiation_limit, all_plan=plan_mode,
@@ -602,45 +589,28 @@ class ResonancePcExactTradeSolver:
                         arrivals=arrivals)
             result = None
             combined_profit = Fraction(0)
-            maximum_profit = Fraction(0)
             if prepared is not None and reposition_fatigue <= fatigue_limit:
                 if mode == "fixed":
                     result = solve_fixed(prepared, city_path=fixed_path, options=options)
                 elif joint_search:
                     joint = (try_joint_dense(prepared, passenger_market)
-                             if target is None and _backend != "sparse" else None)
+                             if _backend != "sparse" else None)
                     if joint is None:
                         # A legal cargo-only optimum gives the sparse search an incumbent;
                         # its passenger batches are evaluated with the same objective.
                         seed = solve_prepared_search(prepared, backend=_backend)
                         seed_revenue = (Fraction(passenger_projection(seed.route)["expected_revenue_micros"], 1_000_000)
                                         if seed is not None else Fraction(0))
-                        joint = solve_joint(prepared, passenger_market, seed, seed_revenue, target=target)
-                    result, combined_profit, maximum_profit = joint
+                        joint = solve_joint(prepared, passenger_market, seed, seed_revenue)
+                    result, combined_profit = joint
                 else:
-                    maximum = solve_prepared_search(prepared, backend=_backend)
-                    if maximum is not None:
-                        maximum_profit = maximum.expected_profit
-                    if not has_target:
-                        result = maximum
-                    elif maximum is not None and maximum_profit >= target:
-                        base_options = {}
-                        for curve in curves:
-                            base_options.setdefault((curve.baseline.from_city_id, curve.baseline.to_city_id), []).append(curve.baseline)
-                        target_prepared = prepare_search(city_ids=planning_cities, start_city_id=start,
-                                    edge_options=base_options, fatigue_budget=fatigue_limit,
-                                    book_budget=internal_books, negotiation_budget=negotiation_limit,
-                                    all_plan=plan_mode, required_end_city_ids=end_ids,
-                                    unbounded_books=unconstrained_books, arrivals=arrivals)
-                        result = solve_target(target_prepared, curves=curves,
-                                              target=target, incumbent=maximum)
+                    result = solve_prepared_search(prepared, backend=_backend)
             if not joint_search and result is not None:
                 combined_profit = result.expected_profit
-        status = "ok" if result is not None and (mode == "fixed" or combined_profit > 0 or target == 0) else (
+        status = "ok" if result is not None and (mode == "fixed" or combined_profit > 0) else (
                  "fixed_route_infeasible" if mode == "fixed" else
                  RUBBISH_RECYCLING_UNREACHABLE if recycling_cities is not None else
-                 "arrival_requirements_unmet" if counts else
-                 "target_unreachable" if has_target else "no_plan")
+                 "arrival_requirements_unmet" if counts else "no_plan")
         actual_profit = Fraction(0) if status != "ok" else result.expected_profit
         route_fatigue_used = Fraction(0) if status != "ok" else result.expected_fatigue_used
         fatigue_used = route_fatigue_used + (reposition_fatigue if status == "ok" else 0)
@@ -693,8 +663,6 @@ class ResonancePcExactTradeSolver:
         if mode == "fixed":
             request.update(fixed_route_city_ids=list(fixed_path), fixed_end_city_id=fixed_end_city_id,
                            reposition_to_route=reposition_to_route)
-        if has_target:
-            request["target_profit_exact"] = self._fraction_text(target)
         if counts:
             request["required_arrivals"] = counts
         if recycling_cities is not None:
@@ -745,21 +713,9 @@ class ResonancePcExactTradeSolver:
             response.update(passenger=passenger, expected_passenger_revenue=self._fraction_number(fare),
                             expected_combined_profit=self._fraction_number(combined_profit),
                             expected_combined_profit_exact=self._fraction_text(combined_profit))
-        if has_target:
-            response.update(target_profit=self._fraction_number(target),
-                            target_profit_exact=self._fraction_text(target), target_reached=status == "ok",
-                            target_gap=self._fraction_number(max(target - (combined_profit if status == "ok" else maximum_profit), Fraction(0))),
-                            target_gap_exact=self._fraction_text(max(target - (combined_profit if status == "ok" else maximum_profit), Fraction(0))),
-                            maximum_reachable_profit=self._fraction_number(maximum_profit),
-                            maximum_reachable_profit_exact=self._fraction_text(maximum_profit))
-            if status == "target_unreachable":
-                response["diagnostics"] = {"code": "target_unreachable",
-                                          "maximum_reachable_profit_exact": self._fraction_text(maximum_profit),
-                                          "execution_allowed": False}
         if counts:
             if status != "ok" and not arrival_detail.get("code"):
-                arrival_detail["code"] = ("arrival_profit_target_unreachable" if has_target and maximum_profit > 0
-                                          else "arrival_no_profitable_route")
+                arrival_detail["code"] = "arrival_no_profitable_route"
             response["arrival_requirements"] = {
                 **arrival_detail,
                 "status": "met" if status == "ok" else "unmet",
@@ -857,24 +813,14 @@ class ResonancePcExactTradeSolver:
         return response
 
     def _compile_book_options(self, curves, *, mode, plan_mode, books_limit, internal_books,
-                              unconstrained_books, single_leg, target, passenger_enabled, relaxed_books=False):
+                              unconstrained_books, single_leg, relaxed_books=False):
         options = {}
         curves_by_pair = {} if relaxed_books else None
-        has_target = target is not None
         for curve in curves:
             check_solver_cancelled()
             limit = curve.legal_limit if books_limit is None else min(curve.legal_limit, internal_books)
             if limit == 0:
                 book_counts = (0,)
-            elif has_target and curve.policy == "profit" and (unconstrained_books or single_leg):
-                # Beyond the first allocation that alone reaches the goal, only the
-                # maximum is needed for maximum-reachable-income diagnostics.
-                minimum = curve.minimum_books_for_profit(target, limit)
-                upper = limit if minimum is None else minimum
-                if single_leg and not passenger_enabled:
-                    book_counts = sorted({0, upper, limit})
-                else:
-                    book_counts = range(upper + 1) if upper == limit else chain(range(upper + 1), (limit,))
             elif unconstrained_books or single_leg or relaxed_books:
                 book_counts = (curve.best_book_count(limit),)
             else:
@@ -886,7 +832,7 @@ class ResonancePcExactTradeSolver:
             for count in book_counts:
                 if count % 256 == 0:
                     check_solver_cancelled()
-                family.append(curve.option(count, budget=books_limit, target=has_target))
+                family.append(curve.option(count, budget=books_limit))
         for pair, family in options.items():
             if mode == "fixed":
                 # Only an executable, profitable load requires a stop to trade.
@@ -895,8 +841,7 @@ class ResonancePcExactTradeSolver:
                 options[pair] = trades or [option for option in family
                                            if not option.buys and not option.full_negotiation_used
                                            and not option.books_used]
-            elif not has_target and len(family) > 1:
-                # When surplus is irrelevant a lower-profit edge can still win a stable tie.
+            elif len(family) > 1:
                 if curves_by_pair is None:
                     options[pair] = self._prune_edge_options(family, all_plan=plan_mode)
                 else:

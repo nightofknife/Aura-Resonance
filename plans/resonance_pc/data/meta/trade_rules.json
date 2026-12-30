@@ -47,7 +47,7 @@
       "18": {"prestige_city_id":"18","native_prestige_station_id":83000008,"delta_bps":0,"currency_id":11400001,"supported_currency":true},
       "19": {"prestige_city_id":"19","native_prestige_station_id":83000052,"delta_bps":0,"currency_id":11400001,"supported_currency":true},
       "20": {"prestige_city_id":"19","native_prestige_station_id":83000052,"delta_bps":0,"currency_id":11400001,"supported_currency":true},
-      "21": {"prestige_city_id":"21","native_prestige_station_id":83000046,"delta_bps":0,"fixed_tax_bps":1500,"currency_id":11401048,"supported_currency":false}
+      "21": {"prestige_city_id":"21","native_prestige_station_id":83000046,"delta_bps":0,"fixed_tax_bps":1500,"fixed_extra_buy_bps":0,"currency_id":11401048,"supported_currency":true}
     }
   },
   "jiaozi": {
