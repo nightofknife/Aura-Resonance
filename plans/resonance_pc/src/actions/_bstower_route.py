@@ -112,14 +112,17 @@ def _remember_shops(s: dict, state: dict) -> None:
         seat = next((row[k] for row in rows for k in ('shop', 'returnShop') if type(row.get(k)) is int), None)
     # The root menu and each service page share one visit. Remember the
     # available and visited tabs until the player returns to the board.
+    shop_menu = False
     if rows and type(seat) is int and 0 <= seat < len(tiles) and tiles[seat]['kind'] in _VENDORS:
         if state.get('shop_seat') != (floor, seat):
             state['shop_seat'] = (floor, seat)
             state['tabs'], state['visited_tabs'] = [], []
         for row in rows:
             tab = row.get('tab')
-            if row.get('shop') is not None and tab and tab not in state['tabs']:
-                state['tabs'].append(tab)
+            if row.get('shop') == seat and tab:
+                shop_menu = True
+                if tab not in state['tabs']:
+                    state['tabs'].append(tab)
         tab = ui.get('service_tab')
         if tab and tab not in state['visited_tabs']:
             state['visited_tabs'].append(tab)
@@ -143,7 +146,9 @@ def _remember_shops(s: dict, state: dict) -> None:
         balance = supplies.get('candies', 0) if candy else player.get('gold', 0)
         gear = weapon if kind in ('mabelRest', 'polarBear') else None
         key = (floor, p)
-        if ui.get('service_tab') and seat == p:
+        # With nothing to buy or forge we leave from the root menu. The
+        # farewell resets walk retries, so remember this visit here too.
+        if seat == p and (shop_menu or ui.get('service_tab')):
             shops[key] = (balance, gear, stock)
         if key in shops:
             previous, old_gear, old_stock = shops[key]
@@ -769,6 +774,27 @@ def _reserve_side_keys(s: dict, scores: dict, losses: dict, doors: dict, reserve
                 scores.pop(door)
 
 
+def _lesson_orb_step(s: dict, target: int, steps: int) -> int:
+    """Walk around Emma's remnant before asking the client to resume the orb route."""
+    lesson = (s.get('progress') or {}).get('firstOrbLesson') or {}
+    if lesson.get('stage') != 'waiting' or steps <= 1:
+        return target
+    tiles = s['map']['tiles']
+    nearby = tuple(_neighbors(s['pos']))
+    # Native routing sees the empty tile under the remnant, but stepping
+    # onto it stops the walk for inspection. Send one legal step instead.
+    if not any(tiles[p]['kind'] == 'emmaRemnant' for p in nearby):
+        return target
+    avoid = s.get('avoid_cells') or ()
+    spots = {p: 1 for p in nearby if p not in avoid and tiles[p]['kind'] in ('empty', 'orb')
+             and tiles[p].get('can_transit') and not tiles[p].get('decoration')
+             and tiles[p].get('anchor', p) == p and type(tiles[p].get('guard')) is not int}
+    # Search backwards without allowing doors or enemies. Only take a
+    # neighbor on a shortest passable path, never a step back into a loop.
+    onward = _routes(tiles, target, spots, {}, 1)
+    return next((p for p, (n, _, _) in onward.items() if n == steps - 1), target)
+
+
 def _approach_exit(s: dict) -> str | None:
     """Recover from a long walk interrupted by a late clue or reward dialog."""
     board = s['map']
@@ -1359,5 +1385,7 @@ def choose_route(s: dict) -> str | None:
             and not (s.get('floor') == 0 and (s.get('progress') or {}).get('firstOrbLesson'))):
         candidates = _fast_candidates(s, targets, candidates, losses)
     target = max(candidates, key=candidates.get)
+    if s.get('floor') == 0 and tiles[target]['kind'] == 'orb':
+        return f"cell{_lesson_orb_step(s, target, targets[target][0])}"
     pickup = _orb_before_supply(s, target)
     return f"cell{pickup if pickup is not None else target}"
